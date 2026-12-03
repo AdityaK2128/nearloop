@@ -115,6 +115,21 @@ enum Prefs {
         get { (defaults.stringArray(forKey: "recentProjects") ?? []).filter { FileManager.default.fileExists(atPath: $0) } }
         set { defaults.set(Array(newValue.prefix(8)), forKey: "recentProjects") }
     }
+    /// The model each engine last loaded or was chosen with, by engine ("kapitsa", "splash"), so switching engines on
+    /// Home comes back to the model used with that one.
+    static var lastModelByEngine: [String: String] {
+        get { defaults.dictionary(forKey: "lastModelByEngine") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "lastModelByEngine") }
+    }
+
+    /// The model Load starts next, remembered for its engine too.
+    static func choose(_ model: LocalModel) {
+        lastModel = model.path
+        var byEngine = lastModelByEngine
+        byEngine[model.engine.rawValue] = model.path
+        lastModelByEngine = byEngine
+    }
+
     static func rememberProject(_ path: String) {
         recentProjects = [path] + recentProjects.filter { $0 != path }
     }

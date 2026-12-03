@@ -155,6 +155,29 @@ final class AppStore: ObservableObject {
 
     var downloadsPath: String { Kapitsa.downloads.path }
     var runnable: [LocalModel] { models.filter(\.loadable) }
+    /// The engines that have a model ready to load, Kapitsa first.
+    var engines: [Engine] { [Engine.kapitsa, .splash].filter { engine in runnable.contains { $0.engine == engine } } }
+
+    /// The model to load when switching `model` to another engine: the same model in that engine's files when
+    /// there is one, else the model last used with that engine, else its first. A Splash installation names its
+    /// family ("Inkling-2-Mini"); a model of the other engine is the same one when its name holds that family's
+    /// letters and digits ("thinkingmachines--Inkling-2-Mini", "qwen3.8-27b-4bit"). Nothing is listed by model.
+    func model(like model: LocalModel?, for engine: Engine) -> LocalModel? {
+        let choices = runnable.filter { $0.engine == engine }
+        guard !choices.isEmpty else { return nil }
+        if let model, model.engine == engine { return model }
+        let key = { (text: String) in text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        if let model {
+            let same = choices.filter { other in
+                let (splash, plain) = model.engine == .splash ? (model, other) : (other, model)
+                let family = key(splash.architecture)
+                return !family.isEmpty && key(plain.name).contains(family)
+            }
+            if let best = same.first(where: \.verified) ?? same.first { return best }
+        }
+        if let path = Prefs.lastModelByEngine[engine.rawValue], let last = choices.first(where: { $0.path == path }) { return last }
+        return choices.first(where: \.verified) ?? choices.first
+    }
     var selected: LocalModel? { models.first { $0.id == selectedModelID } }
     func model(at path: String) -> LocalModel? { models.first { $0.path == path } }
     func libraryTitle(_ path: String) -> String {

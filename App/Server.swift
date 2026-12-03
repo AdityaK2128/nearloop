@@ -414,7 +414,7 @@ final class ServerController: ObservableObject {
         trackEngine(of: process.processIdentifier)
         memoryWarning = nil
         swapAtStart = SystemMemory.swapUsedGB()
-        Prefs.lastModel = model.path
+        Prefs.choose(model)
         Prefs.lastContext = context
     }
 
@@ -469,7 +469,7 @@ final class ServerController: ObservableObject {
         phase = .starting
         memoryWarning = nil
         swapAtStart = SystemMemory.swapUsedGB()
-        Prefs.lastModel = model.path
+        Prefs.choose(model)
         Prefs.lastContext = context
     }
 

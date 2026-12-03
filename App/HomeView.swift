@@ -55,6 +55,8 @@ private struct ServerCard: View {
     @ObservedObject var store: AppStore
     @ObservedObject var server: ServerController
     @AppStorage("fastProfile") private var fastProfile = false
+    /// The model Load starts (Prefs.lastModel), observed so choosing one here updates the card.
+    @AppStorage("lastModelPath") private var nextPath = ""
 
     var title: String {
         switch server.phase {
@@ -68,8 +70,34 @@ private struct ServerCard: View {
     }
 
     var suggestion: LocalModel? {
-        if let path = Prefs.lastModel, let model = store.model(at: path) { return model }
+        if let model = store.model(at: nextPath) { return model }
         return store.agentModel
+    }
+
+    /// Kapitsa or Splash for the next load: switching picks the same model in the other engine when it has one.
+    private var engineChoice: Binding<Engine> {
+        Binding(get: { suggestion?.engine ?? .kapitsa }, set: { engine in
+            if let model = store.model(like: suggestion, for: engine) { Prefs.choose(model); nextPath = model.path }
+        })
+    }
+
+    /// Every model ready to load, by engine, to pick the next one without leaving Home.
+    private var modelMenu: some View {
+        Menu("Choose Model") {
+            ForEach(store.engines, id: \.self) { engine in
+                Section(engine.name) {
+                    ForEach(store.runnable.filter { $0.engine == engine }) { model in
+                        Button { Prefs.choose(model); nextPath = model.path } label: {
+                            if model.path == suggestion?.path { Label(model.name, systemImage: "checkmark") } else { Text(model.name) }
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("Open Library…") { store.page = .models }
+        }
+        .fixedSize()
+        .help("Pick the model Load starts, with Kapitsa or Splash")
     }
 
     var body: some View {
@@ -161,10 +189,18 @@ private struct ServerCard: View {
                 Button("Stop", role: .destructive) { Offload.shared.stop() }
             }
             if server.canLoad {
-                Button("Choose Model…") { store.page = .models }
+                // The engine switch shows when more than one engine has a model to load.
+                if store.engines.count > 1 {
+                    Picker("Engine", selection: engineChoice) {
+                        ForEach(store.engines, id: \.self) { Text($0.name).tag($0) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .help("The engine the next load uses. Switching picks the same model in that engine when it has one.")
+                }
+                if store.runnable.isEmpty { Button("Choose Model…") { store.page = .models } } else { modelMenu }
                 if let model = suggestion {
                     Button("Load with \(model.engine.name)") { store.load(model, context: model.accepts(Prefs.lastContext) ? Prefs.lastContext : nil) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.borderedProminent).fixedSize()
                 }
             }
         }.controlSize(.large)
