@@ -108,6 +108,24 @@ enum Prefs {
         get { defaults.string(forKey: "lastContext") ?? "64k" }
         set { defaults.set(newValue, forKey: "lastContext") }
     }
+    /// The context each model was last loaded with, by model path.
+    static var contextByModel: [String: String] {
+        get { defaults.dictionary(forKey: "contextByModel") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "contextByModel") }
+    }
+    /// The context a model loads with when none is picked: the one it was last loaded with, else 64K, which coding
+    /// agents need, when the model offers it, else its largest preset. Never another model's: a small model's 8K
+    /// must not carry over to a large one.
+    static func context(for model: LocalModel) -> String {
+        if let last = contextByModel[model.path], model.accepts(last) { return last }
+        return model.contexts.contains("64k") ? "64k" : model.largestPreset
+    }
+    static func remember(context: String, for model: LocalModel) {
+        lastContext = context
+        var byModel = contextByModel
+        byModel[model.path] = context
+        contextByModel = byModel
+    }
     static var agentModel: String? {
         get { defaults.string(forKey: "agentModelPath").flatMap { $0.isEmpty ? nil : $0 } }
         set { defaults.set(newValue, forKey: "agentModelPath") }

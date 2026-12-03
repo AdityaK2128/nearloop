@@ -158,9 +158,11 @@ private struct ServerCard: View {
             Text(([ "Port \(String(server.externalPort))", holder.isEmpty ? nil : holder ].compactMap { $0 }).joined(separator: "  ·  "))
         } else if let model = suggestion {
             // Before anything loads: what Load Model will start, and with which engine and context.
-            let context = model.accepts(Prefs.lastContext) ? Prefs.lastContext : store.context
+            let context = Prefs.context(for: model)
             Text(([model.name, "Loads with " + model.engine.name, model.contextLabel(context).replacingOccurrences(of: " (Max)", with: "") + " context"]
                   .joined(separator: "  ·  ")) + speedNote(model))
+                // Wraps rather than cutting off the engine and context in a narrow window.
+                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
         } else {
             Text("Load a model to start the local API server.")
         }
@@ -206,7 +208,7 @@ private struct ServerCard: View {
                 }
                 if store.runnable.isEmpty { Button("Choose Model…") { store.page = .models } } else { modelMenu }
                 if let model = suggestion {
-                    Button("Load with \(model.engine.name)") { store.load(model, context: model.accepts(Prefs.lastContext) ? Prefs.lastContext : nil) }
+                    Button("Load with \(model.engine.name)") { store.load(model, context: Prefs.context(for: model)) }
                         .buttonStyle(.borderedProminent).fixedSize()
                 }
             }

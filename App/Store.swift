@@ -147,7 +147,7 @@ final class AppStore: ObservableObject {
         await scan()
         await loadCatalog()
         if Prefs.autoStart, !server.running, let path = Prefs.lastModel, let model = model(at: path) {
-            load(model, context: model.accepts(Prefs.lastContext) ? Prefs.lastContext : model.largestPreset)
+            load(model, context: Prefs.context(for: model))
         }
     }
 
@@ -470,7 +470,7 @@ final class AppStore: ObservableObject {
 
     func loadLast() {
         guard let path = Prefs.lastModel, let model = model(at: path) else { page = .models; return }
-        load(model, context: model.accepts(Prefs.lastContext) ? Prefs.lastContext : nil)
+        load(model, context: Prefs.context(for: model))
     }
 
     func verify(_ model: LocalModel) async {
@@ -608,11 +608,13 @@ final class AppStore: ObservableObject {
         }
         let wanted = agentContext(agent, model)
         let loaded = server.stats.effectiveContext ?? model.contextTokens(record.context) ?? 0
-        guard let wantedTokens = model.contextTokens(wanted), loaded < wantedTokens, wanted != record.context else {
+        // Asked only when the agent can't really work on what's loaded: its first request leaves under 16K for files
+        // and replies. A context that is merely below the agent's best is said on its card, not asked about.
+        let (need, measured) = Agents.promptTokens(agent)
+        guard loaded < need + 16_384, let wantedTokens = model.contextTokens(wanted), loaded < wantedTokens, wanted != record.context else {
             return fit?.level == .overflow ? LaunchWarning(agent: agent, project: project, message: fit!.message) : nil
         }
         let name = Agents.displayName(agent), label = model.contextLabel(wanted).replacingOccurrences(of: " (Max)", with: "")
-        let (need, measured) = Agents.promptTokens(agent)
         var message = "\(model.name) is loaded with a \(shortTokens(loaded))-token context. \(name) sends \(measured ? "" : "about ")\(shortTokens(need)) tokens before you type, and every file it reads and command it runs adds more, so on this context it runs out of room within a few steps and its replies get cut off. \(name) works best with \(label)."
         if let fits = SystemMemory.tokensThatFit(model), fits < wantedTokens {
             message += " About \(shortTokens(fits)) tokens fit in the memory free now; \(model.engine.name) will use as much as fits."

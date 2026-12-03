@@ -414,7 +414,7 @@ final class ServerController: ObservableObject {
         memoryWarning = nil
         swapAtStart = SystemMemory.swapUsedGB()
         Prefs.choose(model)
-        Prefs.lastContext = context
+        Prefs.remember(context: context, for: model)
     }
 
     /// With Memory Protection on, the GPU memory the engine may use, after checking the model fits in it.
