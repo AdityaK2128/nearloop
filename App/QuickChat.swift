@@ -420,7 +420,7 @@ struct QuickChatSettings: View {
             Section {
                 Picker("Model", selection: $quickModel) {
                     Text("Default Model" + (store.agentModel.map { " (\($0.name))" } ?? "")).tag("")
-                    ForEach(store.runnable) { Text($0.name).tag($0.path) }
+                    ForEach(store.runnable) { Text($0.nameWithEngine).tag($0.path) }
                 }
                 LabeledContent("Right Now") {
                     Text(current).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing)

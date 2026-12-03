@@ -98,14 +98,14 @@ struct AgentsView: View {
 
     private var automaticLabel: String {
         guard let model = store.agentModel else { return "Automatic" }
-        return "Automatic (\(model.name))"
+        return "Automatic (\(model.nameWithEngine))"
     }
 
     private func label(for model: LocalModel) -> String {
-        guard let result = store.benchmark(for: model) else { return model.name }
-        guard result.toolsPass else { return model.name + "  (no tool calling)" }
-        guard let speed = result.writing else { return model.name }
-        return model.name + String(format: "  (%.0f tok/s)", speed)
+        guard let result = store.benchmark(for: model) else { return model.nameWithEngine }
+        guard result.toolsPass else { return model.nameWithEngine + "  (no tool calling)" }
+        guard let speed = result.writing else { return model.nameWithEngine }
+        return model.nameWithEngine + String(format: "  (%.0f tok/s)", speed)
     }
 
     private var binOnPath: Bool {

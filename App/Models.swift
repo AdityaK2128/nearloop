@@ -43,6 +43,8 @@ struct LocalModel: Identifiable, Hashable {
     var engineDraft = ""
 
     var loadable: Bool { status == .verified || status == .candidate }
+    /// The name with the engine it loads with, for pickers and menus: "Inkling-2-Mini · Splash".
+    var nameWithEngine: String { name + "  ·  " + engine.name }
     /// Listed under Compatible: loadable, convertible, or loadable with another engine.
     var available: Bool { loadable || status == .importable || needsEngine }
     var verified: Bool { status == .verified }

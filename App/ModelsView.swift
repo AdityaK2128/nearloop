@@ -96,6 +96,7 @@ private struct ModelRow: View {
             HStack(spacing: 6) {
                 Circle().fill(tint).frame(width: 6, height: 6)
                 Text(model.statusLabel).foregroundStyle(.secondary)
+                if model.loadable { Text("· " + model.engine.name).foregroundStyle(model.engine == .splash ? Color.teal : Color.secondary) }
                 if let result = store.benchmark(for: model), let speed = result.writing {
                     Text(String(format: "· %.0f tok/s", speed)).foregroundStyle(.secondary)
                 }
@@ -181,7 +182,7 @@ private struct ModelDetail: View {
                 if isLoaded {
                     Button("Stop", role: .destructive) { server.stop() }.controlSize(.large)
                 } else {
-                    Button { store.load(model) } label: { Label("Load Model", systemImage: "play.fill") }
+                    Button { store.load(model) } label: { Label("Load with \(model.engine.name)", systemImage: "play.fill") }
                         .buttonStyle(.borderedProminent).controlSize(.large).disabled(!server.canLoad || relocating || bench.running != nil)
                         .help(bench.running != nil ? "A benchmark is running" : "")
                 }
