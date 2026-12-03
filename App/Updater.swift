@@ -298,6 +298,7 @@ final class Updater: ObservableObject {
         BenchmarkRunner.shared.cancel()
         // Downloads pause, as the update window says, rather than carry on without the app.
         Downloads.shared.pauseAllAndWait()
+        SplashDownloads.shared.pauseAllAndWait()
         // macOS won't quit while a window has a sheet open, so close this one first.
         showSheet = false
         try? await Task.sleep(for: .milliseconds(500))

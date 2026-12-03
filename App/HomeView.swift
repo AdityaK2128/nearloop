@@ -123,6 +123,7 @@ private struct ServerCard: View {
             }
             Divider()
             Button("Open Library…") { store.page = .models }
+            Button("Download Models…") { store.page = .discover }
         }
         .fixedSize()
         .help("Pick the model Load starts, with \(Engines.list(store.engines.map(\.name), joiner: "or"))")

@@ -145,11 +145,11 @@ enum Splash {
             row.engineDraft = draft ?? ""
         }
         // Splash reads the files where the Hugging Face cache keeps them; one that's gone (a pruned cache) means
-        // Splash has to download it again, which Nearloop leaves to Splash.
+        // Splash has to download it again (Discover › Splash does it with Splash's installer).
         let missing = files.values.compactMap { $0["path"] as? String }.filter { !fm.fileExists(atPath: $0) }
         guard missing.isEmpty else {
             row.status = .incomplete
-            row.reason = "Some of its files are no longer in the Hugging Face cache. Open it in Splash once to download them again."
+            row.reason = "Some of its files are no longer in the Hugging Face cache. Download it again in Discover › Splash."
             return row
         }
         guard let family = families[familyName] else {

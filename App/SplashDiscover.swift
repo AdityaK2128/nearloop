@@ -1,0 +1,496 @@
+import SwiftUI
+
+extension Splash {
+    /// A model the Splash runtime suggests (its install/suggested-models.tsv, best first): what the Splash app offers too.
+    struct Suggestion: Identifiable, Equatable {
+        /// What `splash serve --model` takes: "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M".
+        let id: String
+        let name: String
+        /// The smallest Mac memory, in GB, the variant is meant for.
+        let memoryGB: Int
+        /// Its download in whole GB: the model, its vision part and its DFlash2 draft.
+        let downloadGB: Int
+        let about: String
+        /// A GGUF variant follows a colon; an MLX model is a whole repository.
+        var format: String { id.contains(":") ? "GGUF" : "MLX" }
+        /// The GGUF variant, or an MLX model's repository name.
+        var variant: String { id.contains(":") ? String(id.split(separator: ":").last!) : String(id.split(separator: "/").last ?? Substring(id)) }
+        var repository: String { String(id.split(separator: ":").first ?? Substring(id)) }
+        var fits: Bool { Double(memoryGB) <= SystemMemory.totalGB.rounded() }
+    }
+
+    /// The models this runtime suggests, in its own order. Empty when it ships no list.
+    static func suggestions(of runtime: Runtime) -> [Suggestion] {
+        let file = runtime.root.appendingPathComponent("install/suggested-models.tsv")
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n").compactMap { line in
+            guard !line.hasPrefix("#") else { return nil }
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard fields.count >= 5, fields[0].contains("/"), let memory = Int(fields[2]), let size = Int(fields[3]) else { return nil }
+            return Suggestion(id: fields[0], name: fields[1], memoryGB: memory, downloadGB: size, about: fields[4])
+        }
+    }
+
+    /// Per name, the variant Splash offers this Mac: the one meant for the most memory the Mac has (as the Splash app
+    /// picks it).
+    static func pick(_ variants: [Suggestion]) -> Suggestion? {
+        variants.filter(\.fits).max { $0.memoryGB < $1.memoryGB }
+    }
+}
+
+/// Downloads and removes Splash models with Splash's own installer (`install/models.py`), as the Splash app and
+/// `splash serve` do: the files go where Splash keeps them, and the model shows in the Library under Splash.
+final class SplashDownloads: ObservableObject {
+    enum State: Equatable { case waiting, running, pausing, paused, failed(String), finished }
+
+    struct Job {
+        var state = State.waiting
+        /// Bytes per repository the installer fetches (the model, its vision part, its draft).
+        var repositories: [String: (done: Int64, total: Int64)] = [:]
+        /// The suggestion's size, until the installer has said what it fetches.
+        var estimate: Int64 = 0
+        var message = ""
+        var done: Int64 { repositories.values.reduce(0) { $0 + $1.done } }
+        /// What Splash says it fetches once it has said; files already cached aren't fetched again, so the estimate
+        /// can be well above it.
+        var total: Int64 { repositories.isEmpty ? estimate : repositories.values.reduce(0) { $0 + $1.total } }
+        var fraction: Double { total > 0 ? min(0.99, Double(done) / Double(total)) : 0 }
+        var busy: Bool { [.waiting, .running, .pausing].contains(state) }
+    }
+
+    static let shared = SplashDownloads()
+    @Published private(set) var jobs: [String: Job] = [:]
+    @Published private(set) var removing: Set<String> = []
+    private var processes: [String: Process] = [:]
+
+    private func installer(_ runtime: Splash.Runtime, _ arguments: [String]) -> Process {
+        let process = Process()
+        process.executableURL = runtime.python
+        process.arguments = ["-u", runtime.root.appendingPathComponent("install/models.py").path,
+                             "--models", Splash.library] + arguments
+        var environment = Splash.environment()
+        environment["PYTHONPATH"] = runtime.root.path
+        process.environment = environment
+        process.currentDirectoryURL = runtime.root
+        process.standardInput = FileHandle.nullDevice
+        return process
+    }
+
+    /// Starts or resumes a download; Splash picks up from the files it already has.
+    func start(_ model: String, estimateGB: Int = 0) {
+        guard processes[model] == nil, jobs[model]?.busy != true else { return }
+        guard let runtime = Splash.runtime ?? Splash.findRuntime() else {
+            jobs[model, default: Job()].state = .failed("Splash isn’t installed on this Mac.")
+            return
+        }
+        var job = jobs[model] ?? Job()
+        job.state = .waiting
+        job.message = ""
+        if estimateGB > 0 { job.estimate = Int64(estimateGB) * 1_000_000_000 }
+        jobs[model] = job
+        let process = installer(runtime, ["--model", model, "prepare", "--json-progress"])
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        var pending = ""
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            pending += String(decoding: handle.availableData, as: UTF8.self)
+            let lines = pending.components(separatedBy: "\n")
+            pending = lines.last ?? ""
+            for line in lines.dropLast() where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                Task { @MainActor in self?.read(line, for: model) }
+            }
+        }
+        process.terminationHandler = { [weak self] finished in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            Task { @MainActor in
+                guard let self else { return }
+                self.processes[model] = nil
+                let status = finished.terminationStatus
+                if status == 0 {
+                    self.jobs[model]?.state = .finished
+                    await AppStore.shared.scan()
+                } else if self.jobs[model]?.state == .pausing || status == 130 || status == 143 {
+                    self.jobs[model]?.state = .paused
+                } else if case .failed = self.jobs[model]?.state {
+                    // The installer's own error event already said why.
+                } else {
+                    let last = self.jobs[model]?.message ?? ""
+                    self.jobs[model]?.state = .failed(last.isEmpty ? "Splash couldn’t download it (code \(status))." : last)
+                }
+            }
+        }
+        do {
+            try process.run()
+            processes[model] = process
+        } catch {
+            jobs[model]?.state = .failed(error.localizedDescription)
+        }
+    }
+
+    /// One line of the installer's output: its JSON events (download, error, prepared), or a message of its own.
+    private func read(_ line: String, for model: String) {
+        guard let event = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+              let kind = event["event"] as? String else {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if !text.hasPrefix("error:") { jobs[model]?.message = text }
+            return
+        }
+        switch kind {
+        case "download":
+            guard let repo = event["repo"] as? String else { return }
+            let done = Int64((event["done"] as? NSNumber)?.int64Value ?? 0), total = Int64((event["total"] as? NSNumber)?.int64Value ?? 0)
+            jobs[model]?.repositories[repo] = (done, total)
+            if jobs[model]?.state == .waiting { jobs[model]?.state = .running }
+            jobs[model]?.message = ""
+        case "error":
+            jobs[model]?.state = .failed((event["message"] as? String) ?? "Splash couldn’t download it.")
+        default:
+            break
+        }
+    }
+
+    /// Stops a download; starting it again resumes it.
+    func pause(_ model: String) {
+        guard let process = processes[model], jobs[model]?.busy == true else { return }
+        jobs[model]?.state = .pausing
+        process.interrupt()
+    }
+
+    func dismiss(_ model: String) { if processes[model] == nil { jobs[model] = nil } }
+
+    /// Before the app quits: stops every download (up to 10 s), each resumable on the next launch.
+    func pauseAllAndWait() {
+        for (model, process) in processes {
+            jobs[model]?.state = .pausing
+            process.interrupt()
+        }
+        for _ in 0..<100 where processes.values.contains(where: \.isRunning) { usleep(100_000) }
+        for process in processes.values where process.isRunning { process.terminate() }
+    }
+
+    /// Removes a model Splash installed, with the downloaded files no other Splash model uses (Splash's own `remove`).
+    func remove(_ model: String) async throws {
+        guard let runtime = Splash.runtime ?? Splash.findRuntime() else {
+            throw Kapitsa.Failure(errorDescription: "Splash isn’t installed on this Mac.")
+        }
+        removing.insert(model)
+        defer { removing.remove(model) }
+        let process = installer(runtime, ["--model", model, "remove"])
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        let output: String = try await withCheckedThrowingContinuation { continuation in
+            process.terminationHandler = { _ in
+                continuation.resume(returning: String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+            }
+            do { try process.run() } catch { continuation.resume(throwing: error) }
+        }
+        if process.terminationStatus != 0 {
+            let lines = output.split(separator: "\n").map(String.init)
+            let message = lines.compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+                .first { $0["event"] as? String == "error" }?["message"] as? String
+            throw Kapitsa.Failure(errorDescription: message ?? lines.last ?? "Splash couldn’t remove it.")
+        }
+        jobs[model] = nil
+        await AppStore.shared.scan()
+    }
+}
+
+/// Discover's Splash page: the models the installed Splash suggests, downloaded and removed with Splash itself.
+struct SplashSection: View {
+    @ObservedObject var store = AppStore.shared
+    @ObservedObject var downloads = SplashDownloads.shared
+    @State private var runtime: Splash.Runtime?
+    @State private var runs = true
+    @State private var suggestions: [Splash.Suggestion] = []
+    @State private var checked = false
+    @State private var other = ""
+
+    /// Names in the order Splash lists them, each with its variants.
+    private var groups: [(name: String, variants: [Splash.Suggestion])] {
+        var order: [String] = [], byName: [String: [Splash.Suggestion]] = [:]
+        for suggestion in suggestions {
+            if byName[suggestion.name] == nil { order.append(suggestion.name) }
+            byName[suggestion.name, default: []].append(suggestion)
+        }
+        return order.map { ($0, byName[$0]!) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Metrics.section) {
+            if !checked {
+                ProgressView("Looking for Splash…").frame(maxWidth: .infinity).padding(40)
+            } else if runtime == nil {
+                notInstalled
+            } else if !runs {
+                Label("Splash \(runtime!.version) is installed but can’t run on this Mac, so its models can’t load here.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).card()
+            } else {
+                if !others.isEmpty { otherDownloads }
+                if suggestions.isEmpty {
+                    Text("This Splash (\(runtime!.version)) ships no list of suggested models. Download one by its Hugging Face ID below.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 14) {
+                        SectionHeader(title: "Suggested by Splash",
+                                      detail: "Splash \(runtime!.version)’s own picks · download sizes include the vision part and the DFlash2 draft")
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
+                            ForEach(groups, id: \.name) { group in SplashModelCard(name: group.name, variants: group.variants) }
+                        }
+                    }
+                }
+                byID
+                Text("Splash keeps its models in \((Splash.library as NSString).abbreviatingWithTildeInPath), with their files in the Hugging Face cache. Downloaded models appear in Library › Splash.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task { await look() }
+    }
+
+    private func look() async {
+        let found = await Task.detached { () -> (Splash.Runtime?, Bool, [Splash.Suggestion]) in
+            guard let runtime = Splash.findRuntime() else { return (nil, false, []) }
+            return (runtime, !Splash.families(of: runtime).isEmpty, Splash.suggestions(of: runtime))
+        }.value
+        (runtime, runs, suggestions) = found
+        checked = true
+    }
+
+    private var notInstalled: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Splash isn’t installed").font(.headline)
+            Text("Splash is a second engine Nearloop can run, with its own models (GGUF and MLX). Install it, then come back here to download its models.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                Link("Get the Splash App ↗", destination: URL(string: "https://github.com/incoai/splash")!)
+                Text("or").foregroundStyle(.secondary)
+                Text("brew install incoai/tap/splash").font(.callout.monospaced()).textSelection(.enabled)
+                Spacer()
+                Button("Check Again") { checked = false; Task { await look() } }
+            }
+        }.card()
+    }
+
+    /// Downloads of models not on Splash's list, started by ID: shown here, since no card shows them.
+    private var others: [String] {
+        let listed = Set(suggestions.map(\.id))
+        return downloads.jobs.keys.filter { !listed.contains($0) && downloads.jobs[$0]?.state != .finished }.sorted()
+    }
+
+    private var otherDownloads: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Downloads").font(.headline)
+            ForEach(others, id: \.self) { model in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(model).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        SplashDownloadAction(model: model, estimateGB: 0)
+                    }
+                    if let job = downloads.jobs[model] { SplashProgress(job: job) }
+                }
+            }
+        }.card()
+    }
+
+    /// Any model Splash can serve, by its Hugging Face ID.
+    private var byID: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "Another Model", detail: "Any GGUF or MLX model of a family Splash serves, by its Hugging Face ID")
+            HStack(spacing: 10) {
+                TextField("owner/repo:VARIANT for GGUF, owner/repo for MLX", text: $other)
+                    .textFieldStyle(.roundedBorder).font(.callout.monospaced())
+                    .onSubmit(download)
+                Button("Download", action: download).disabled(!valid)
+            }
+            Text("Splash checks the model and says so if it can’t serve it.").font(.caption).foregroundStyle(.secondary)
+        }.card()
+    }
+
+    private var trimmed: String { other.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var valid: Bool {
+        let repo = trimmed.split(separator: ":").first.map(String.init) ?? ""
+        return HuggingFace.repositoryID(repo) == repo && repo.contains("/") && !trimmed.contains(" ")
+    }
+
+    private func download() {
+        guard valid else { return }
+        downloads.start(trimmed)
+        other = ""
+    }
+}
+
+/// One model Splash suggests, with its variants: the one for this Mac first, the rest on request.
+private struct SplashModelCard: View {
+    let name: String
+    let variants: [Splash.Suggestion]
+    @ObservedObject var store = AppStore.shared
+    @ObservedObject var downloads = SplashDownloads.shared
+    @State private var expanded = false
+
+    private var pick: Splash.Suggestion? { Splash.pick(variants) }
+
+    private func row(_ variant: Splash.Suggestion) -> LocalModel? {
+        store.models.first { $0.engine == .splash && $0.engineModel == variant.id }
+    }
+
+    /// Installed with all its files: one whose files have left the Hugging Face cache downloads again.
+    private func installed(_ variant: Splash.Suggestion) -> Bool { row(variant).map { $0.status != .incomplete } ?? false }
+
+    private var visible: [Splash.Suggestion] {
+        expanded ? variants : variants.filter { $0 == pick || installed($0) || downloads.jobs[$0.id] != nil }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(name).font(.headline)
+                Spacer()
+                Badge(text: "Splash", color: Engine.splash.tint)
+            }
+            Text(variants.first?.about ?? "").font(.callout).foregroundStyle(.secondary)
+            if let page = URL(string: "https://huggingface.co/\((pick ?? variants[0]).repository)") {
+                Link("Model card ↗", destination: page).font(.caption).help(page.absoluteString)
+            }
+            Divider()
+            if visible.isEmpty {
+                Text("Every variant needs more memory than this Mac has (\(Int(SystemMemory.totalGB.rounded())) GB).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            VStack(spacing: 12) {
+                ForEach(visible) { variant in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(variant.variant).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                                    Badge(text: variant.format)
+                                    if variant == pick { Text("for this Mac").font(.caption2).foregroundStyle(.tertiary) }
+                                }
+                                HStack(spacing: 10) {
+                                    Text("\(variant.downloadGB) GB download").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                    HStack(spacing: 5) {
+                                        Circle().fill(variant.fits ? Color.green : Color.red).frame(width: 6, height: 6)
+                                        Text(variant.fits ? "Fits" : "Needs \(variant.memoryGB) GB").font(.caption).foregroundStyle(.secondary)
+                                    }.help("Splash means it for Macs with \(variant.memoryGB) GB of memory or more. This Mac has \(Int(SystemMemory.totalGB.rounded())) GB.")
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            if installed(variant) {
+                                SplashInstalledAction(model: variant.id)
+                            } else {
+                                SplashDownloadAction(model: variant.id, estimateGB: variant.downloadGB, again: row(variant) != nil)
+                            }
+                        }
+                        if !installed(variant), let job = downloads.jobs[variant.id], job.state != .finished { SplashProgress(job: job) }
+                    }
+                }
+            }
+            if variants.count > visible.count || expanded {
+                Button(expanded ? "Show Less" : "Show All Variants (\(variants.count))") { withAnimation(.snappy) { expanded.toggle() } }
+                    .buttonStyle(.link).font(.caption)
+            }
+        }.card()
+    }
+}
+
+/// Download, Pause, Resume or Retry for a Splash model not yet installed.
+private struct SplashDownloadAction: View {
+    let model: String
+    let estimateGB: Int
+    /// Installed once, with files that have gone since.
+    var again = false
+    @ObservedObject var downloads = SplashDownloads.shared
+
+    var body: some View {
+        switch downloads.jobs[model]?.state {
+        case nil, .finished?:
+            Button(again ? "Download Again" : "Download") { downloads.start(model, estimateGB: estimateGB) }
+                .help(again ? "Some of its files are no longer on this Mac. Splash downloads them again." : "Download it with Splash.")
+        case .waiting?, .running?:
+            Button("Pause") { downloads.pause(model) }
+        case .pausing?:
+            Button("Pausing…") {}.disabled(true)
+        case .paused?:
+            HStack(spacing: 6) {
+                Button("Resume") { downloads.start(model, estimateGB: estimateGB) }
+                Button { downloads.dismiss(model) } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+                    .help("Remove from this list. The files downloaded so far are kept, so downloading it again picks up where it stopped.")
+            }
+        case .failed?:
+            HStack(spacing: 6) {
+                Button("Retry") { downloads.start(model, estimateGB: estimateGB) }
+                Button { downloads.dismiss(model) } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+                    .help("Remove from this list.")
+            }
+        }
+    }
+}
+
+/// An installed Splash model: Load it, or remove it.
+private struct SplashInstalledAction: View {
+    let model: String
+    @ObservedObject var store = AppStore.shared
+    @ObservedObject var server = ServerController.shared
+    @ObservedObject var downloads = SplashDownloads.shared
+    @State private var confirming = false
+    @State private var error: String?
+
+    private var row: LocalModel? { store.models.first { $0.engine == .splash && $0.engineModel == model } }
+    private var serving: Bool { row != nil && server.record?.modelPath == row?.path && server.phase != .stopped }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label("Installed", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green).labelStyle(.titleAndIcon)
+            if downloads.removing.contains(model) {
+                ProgressView().controlSize(.small)
+            } else {
+                Button("Remove") { confirming = true }
+                    .disabled(serving)
+                    .help(serving ? "Stop the model before removing it." : "Delete it from Splash, with the downloaded files no other Splash model uses.")
+            }
+        }
+        .confirmationDialog("Remove \(model)?", isPresented: $confirming) {
+            Button("Remove", role: .destructive) {
+                Task {
+                    do { try await downloads.remove(model) } catch { self.error = error.localizedDescription }
+                }
+            }
+        } message: {
+            Text("Splash deletes the model and the downloaded files no other Splash model uses. Downloading it again takes the full download.")
+        }
+        .alert("Couldn’t Remove It", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") { error = nil }
+        } message: { Text(error ?? "") }
+    }
+}
+
+private struct SplashProgress: View {
+    let job: SplashDownloads.Job
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView(value: job.fraction)
+            Text(status).font(.caption).monospacedDigit().foregroundStyle(job.state.isFailure ? .orange : .secondary)
+                .lineLimit(2).truncationMode(.tail).help(status).frame(width: 170, alignment: .trailing)
+        }
+    }
+
+    private var status: String {
+        switch job.state {
+        case .waiting: return job.message.isEmpty ? "Starting…" : job.message
+        case .pausing: return "Pausing…"
+        case .paused: return "Paused"
+        case .failed(let why): return why
+        case .finished: return "Done"
+        case .running:
+            let done = String(format: "%.1f", Double(job.done) / 1e9), total = String(format: "%.1f GB", Double(job.total) / 1e9)
+            return job.total > 0 ? String(format: "%.0f%% · %@ of %@", job.fraction * 100, done, total) : "\(done) GB"
+        }
+    }
+}
+
+private extension SplashDownloads.State {
+    var isFailure: Bool { if case .failed = self { return true }; return false }
+}

@@ -3,19 +3,41 @@ import SwiftUI
 struct DiscoverView: View {
     @ObservedObject var store = AppStore.shared
     @State private var source = 0
+    /// Whose models are shown: each engine downloads its own, into its own place.
+    @AppStorage("discoverEngine") private var engine = Engine.kapitsa
+
+    private var subtitle: String {
+        switch engine {
+        case .kapitsa: return "Models for Kapitsa, the engine built into Nearloop. Downloads include speculative-decoding companions and resume automatically."
+        case .splash: return "Models for Splash, the second engine, downloaded with the Splash installed on this Mac. Downloads include the DFlash2 draft and resume where they stopped."
+        }
+    }
 
     var body: some View {
-        PageScaffold(title: "Discover", subtitle: "Models optimized for Kapitsa. Downloads include speculative-decoding companions and resume automatically.") {
-            Picker("Source", selection: $source) {
-                Text("Kapitsa Catalog").tag(0)
-                Text("Hugging Face").tag(1)
-            }.pickerStyle(.segmented).labelsHidden().fixedSize()
-            if source == 0 {
-                // Catalog downloads show under their variant already.
-                ActiveDownloads(excluding: Set(store.catalog.flatMap { $0.variants.map(\.id) }))
-                CatalogSection(store: store)
-            } else {
-                HuggingFaceSection()
+        PageScaffold(title: "Discover", subtitle: subtitle) {
+            HStack(spacing: 12) {
+                Picker("Engine", selection: $engine) {
+                    ForEach(Engine.allCases, id: \.self) { Text($0.name).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .help("Each engine runs its own models: pick whose models to download.")
+                if engine == .kapitsa {
+                    Picker("Source", selection: $source) {
+                        Text("Kapitsa Catalog").tag(0)
+                        Text("Hugging Face").tag(1)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+            }
+            switch engine {
+            case .kapitsa:
+                if source == 0 {
+                    // Catalog downloads show under their variant already.
+                    ActiveDownloads(excluding: Set(store.catalog.flatMap { $0.variants.map(\.id) }))
+                    CatalogSection(store: store)
+                } else {
+                    HuggingFaceSection()
+                }
+            case .splash:
+                SplashSection()
             }
         }
         .task { await store.loadCatalogDetails() }
