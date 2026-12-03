@@ -114,7 +114,7 @@ private struct ServerCard: View {
 
     @ViewBuilder private var subtitle: some View {
         if let record = server.record {
-            Text(([contextSummary(record), profileLabel(record), "127.0.0.1:\(String(record.port))", record.apiId]
+            Text(([(record.engine ?? .kapitsa).name, contextSummary(record), profileLabel(record), "127.0.0.1:\(String(record.port))", record.apiId]
                   .compactMap { $0 }).joined(separator: "  ·  "))
         } else if case .failed(let reason) = server.phase {
             Text(reason)

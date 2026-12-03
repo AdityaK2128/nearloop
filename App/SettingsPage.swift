@@ -376,6 +376,7 @@ struct EngineSettings: View {
                      : "Kapitsa's default: every output matches the model's reference within its measured noise. Fast adds the speedups Kapitsa found to change the output no more than the fastest other engine does, for the Macs and models each was measured on. Takes effect when a model is next loaded.")
                     .foregroundStyle(.secondary)
             }
+            SplashEngineSection()
         }
         .formStyle(.grouped)
         .onAppear { selection = engine }
@@ -732,5 +733,50 @@ struct ImagesSettings: View {
     private func checkServer() async {
         let up = await ImageSidecar.serverRunning()
         serverUp = up
+    }
+}
+
+/// Splash, the optional second engine: which one Nearloop found and the model families it serves, as its own report
+/// says, so it's clear what to install in Splash before it shows up in the Library.
+struct SplashEngineSection: View {
+    @State private var runtime: Splash.Runtime?
+    @State private var families: [(name: String, context: Int)] = []
+    @State private var checked = false
+
+    var body: some View {
+        Section {
+            if !checked {
+                HStack { ProgressView().controlSize(.small); Text("Looking for Splash…").foregroundStyle(.secondary) }
+            } else if let runtime {
+                LabeledContent("Splash", value: "\(runtime.version) · " + (runtime.root.path.contains(".app/") ? "Splash app" : "Homebrew"))
+                LabeledContent("Runtime Path", value: (runtime.root.path as NSString).abbreviatingWithTildeInPath)
+                if families.isEmpty {
+                    Text("This Splash doesn’t run on this Mac, so its models aren’t offered.").foregroundStyle(.orange)
+                } else {
+                    ForEach(families, id: \.name) { family in
+                        LabeledContent(family.name, value: shortTokens(family.context) + " context")
+                    }
+                }
+            } else {
+                LabeledContent("Splash", value: "Not installed")
+            }
+        } header: {
+            Text("Splash")
+        } footer: {
+            Text(runtime == nil
+                 ? "Splash is an optional second engine (github.com/incoai/splash). Install the Splash app or run brew install incoai/tap/splash, install a model in it, then refresh the Library."
+                 : "Models of these families run with Splash. One appears in the Library under Splash once it is installed in Splash: install it in the Splash app, or run splash serve --model OWNER/REPO:VARIANT once, then refresh the Library.")
+                .foregroundStyle(.secondary)
+        }
+        .task {
+            let (found, served) = await Task.detached { () -> (Splash.Runtime?, [(name: String, context: Int)]) in
+                guard let runtime = Splash.findRuntime() else { return (nil, []) }
+                let served = Splash.families(of: runtime).map { (name: $0.key, context: $0.value.contextTokens) }
+                return (runtime, served.sorted { $0.name < $1.name })
+            }.value
+            runtime = found
+            families = served
+            checked = true
+        }
     }
 }
