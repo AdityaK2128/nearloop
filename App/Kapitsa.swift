@@ -120,6 +120,12 @@ enum Prefs {
         if let last = contextByModel[model.path], model.accepts(last) { return last }
         return model.contexts.contains("64k") ? "64k" : model.largestPreset
     }
+    /// Picks the context a model loads with next, without loading it.
+    static func choose(context: String, for model: LocalModel) {
+        var byModel = contextByModel
+        byModel[model.path] = context
+        contextByModel = byModel
+    }
     static func remember(context: String, for model: LocalModel) {
         lastContext = context
         var byModel = contextByModel

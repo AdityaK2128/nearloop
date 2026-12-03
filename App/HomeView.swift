@@ -64,6 +64,8 @@ private struct ServerCard: View {
     @AppStorage("fastProfile") private var fastProfile = false
     /// The model Load starts (Prefs.lastModel), observed so choosing one here updates the card.
     @AppStorage("lastModelPath") private var nextPath = ""
+    /// Bumped when a context is picked here, so the card reads the new choice.
+    @State private var contextPicks = 0
 
     var title: String {
         switch server.phase {
@@ -86,6 +88,25 @@ private struct ServerCard: View {
         Binding(get: { suggestion?.engine ?? .kapitsa }, set: { engine in
             if let model = store.model(like: suggestion, for: engine) { Prefs.choose(model); nextPath = model.path }
         })
+    }
+
+    /// The context the next load uses, from the sizes the model offers, each with the memory it needs; remembered
+    /// for that model.
+    private func contextPicker(_ model: LocalModel) -> some View {
+        let choice = Binding<String>(get: { _ = contextPicks; return Prefs.context(for: model) },
+                                     set: { Prefs.choose(context: $0, for: model); contextPicks += 1 })
+        return Picker("Context", selection: choice) {
+            ForEach(model.contexts, id: \.self) { context in
+                let label = model.contextLabel(context)
+                if let tokens = model.contextTokens(context), let need = SystemMemory.estimatedNeedGB(model, tokens: tokens) {
+                    Text(label + String(format: "  ·  about %.1f GB", need)).tag(context)
+                } else {
+                    Text(label).tag(context)
+                }
+            }
+        }
+        .labelsHidden().fixedSize()
+        .help("The context the next load uses. Larger holds longer conversations and takes more memory.")
     }
 
     /// Every model ready to load, by engine, to pick the next one without leaving Home.
@@ -208,6 +229,7 @@ private struct ServerCard: View {
                 }
                 if store.runnable.isEmpty { Button("Choose Model…") { store.page = .models } } else { modelMenu }
                 if let model = suggestion {
+                    if !model.contexts.isEmpty { contextPicker(model) }
                     Button("Load with \(model.engine.name)") { store.load(model, context: Prefs.context(for: model)) }
                         .buttonStyle(.borderedProminent).fixedSize()
                 }
