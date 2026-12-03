@@ -157,15 +157,20 @@ final class AppStore: ObservableObject {
     var runnable: [LocalModel] { models.filter(\.loadable) }
     var selected: LocalModel? { models.first { $0.id == selectedModelID } }
     func model(at path: String) -> LocalModel? { models.first { $0.path == path } }
-    func libraryTitle(_ path: String) -> String { path == downloadsPath ? "Downloaded" : URL(fileURLWithPath: path).lastPathComponent }
+    func libraryTitle(_ path: String) -> String {
+        path == downloadsPath ? "Downloaded" : path == Splash.library ? "Splash" : URL(fileURLWithPath: path).lastPathComponent
+    }
     var allLibraries: [String] { [downloadsPath] + libraries }
+    /// The Library's sections: the folders, then Splash's installations when there are any.
+    var listedLibraries: [String] { models.contains { $0.engine == .splash } ? allLibraries + [Splash.library] : allLibraries }
 
     func scan() async {
         guard !scanning else { return }
         scanning = true
         defer { scanning = false }
         let roots = allLibraries, verified = Registry.load()
-        models = await Task.detached { ModelScanner.scan(libraries: roots, verified: verified) }.value
+        // Splash's installed models follow the folders' own; the search for a Splash runs here, off the main thread.
+        models = await Task.detached { ModelScanner.scan(libraries: roots, verified: verified) + Splash.installedModels() }.value
         // Re-read the shell's PATH each scan, so Refresh finds an agent installed while the app was open.
         let previous = Agents.supported
         let (supported, found) = await Task.detached { () -> ([(id: String, name: String)], [String: String]) in
@@ -274,6 +279,10 @@ final class AppStore: ObservableObject {
     /// The Hugging Face page of a library model, when where it came from is known: a catalog download (its family's
     /// repository), or a Hub download, which Kapitsa saves in a folder named owner--name.
     func modelCard(for model: LocalModel) -> URL? {
+        // A Splash installation names its repository: "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M".
+        if model.engine == .splash, let repo = model.engineModel.split(separator: ":").first, repo.contains("/") {
+            return URL(string: "https://huggingface.co/\(repo)")
+        }
         let folder = URL(fileURLWithPath: model.path).standardizedFileURL.path
         if let family = catalog.first(where: { $0.variants.contains { $0.folder.standardizedFileURL.path == folder } }),
            let card = catalogDetails[family.id]?.modelCard { return card }
@@ -312,6 +321,8 @@ final class AppStore: ObservableObject {
 
     /// Why a model's files can't be moved or deleted right now: something running reads or writes them.
     func busyReason(_ model: LocalModel) -> String? {
+        // Splash's installations are Splash's to move or remove.
+        if model.engine == .splash { return "Splash manages this model’s files. Remove or move it in Splash." }
         func uses(_ path: String?) -> Bool {
             guard let path, !path.isEmpty else { return false }
             return path == model.path || path.hasPrefix(model.path + "/")
@@ -439,6 +450,7 @@ final class AppStore: ObservableObject {
     }
 
     func runBenchmark(_ model: LocalModel) {
+        guard model.engine == .kapitsa else { errorMessage = "Benchmarks run with Kapitsa, so they can’t measure a Splash model."; return }
         do {
             try BenchmarkRunner.shared.run(model) { [weak self] in Task { await self?.scan() } }
             page = .benchmarks

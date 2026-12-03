@@ -20,7 +20,7 @@ struct ModelsView: View {
                     }.pickerStyle(.segmented).labelsHidden()
                 }.padding(12)
                 List(selection: $store.selectedModelID) {
-                    ForEach(store.allLibraries, id: \.self) { library in
+                    ForEach(store.listedLibraries, id: \.self) { library in
                         let rows = visible.filter { $0.library == library }
                         if !rows.isEmpty {
                             Section {
@@ -28,7 +28,7 @@ struct ModelsView: View {
                             } header: {
                                 Text(store.libraryTitle(library)).help(library).contextMenu {
                                     Button("Show in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: library)) }
-                                    if library != store.downloadsPath { Button("Remove from Library") { store.removeLibrary(library) } }
+                                    if library != store.downloadsPath && library != Splash.library { Button("Remove from Library") { store.removeLibrary(library) } }
                                 }
                             }
                         }
@@ -128,7 +128,8 @@ private struct ModelDetail: View {
                           symbol: model.verified ? "checkmark.seal.fill" : nil)
                     Badge(text: model.format + " · " + model.architecture)
                     if !model.drafter.isEmpty { Badge(text: "DFlash2", color: .purple, symbol: "bolt") }
-                    if model.loadable, model.format == "MLX" {
+                    if model.engine == .splash { Badge(text: "Splash Engine", color: .teal, symbol: "drop") }
+                    if model.loadable, model.format == "MLX" || model.engine == .splash {
                         Badge(text: model.vision ? "Vision" : "Text only", color: model.vision ? .blue : .secondary, symbol: model.vision ? "eye" : "text.alignleft")
                             .help(model.vision ? "The folder keeps the model’s vision tower, so the chat can take images." : "A text-only conversion: the vision tower was left out.")
                     }
@@ -156,7 +157,7 @@ private struct ModelDetail: View {
                     }
                 }
             }
-            if model.loadable { loadCard; performanceCard }
+            if model.loadable { loadCard; if model.engine == .kapitsa { performanceCard } }
             else if model.status == .importable { convertCard }
             infoCard
         }
@@ -300,6 +301,10 @@ private struct ModelDetail: View {
 
     @ViewBuilder private var fileButtons: some View {
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.path)]) }
+        if model.engine == .kapitsa { moveButtons }
+    }
+
+    @ViewBuilder private var moveButtons: some View {
         let busy = store.busyReason(model)
         Button("Move To…") { store.relocate(model) }
             .disabled(busy != nil)
@@ -328,7 +333,7 @@ private struct ModelDetail: View {
                 let selected = model.contextTokens(store.context) ?? 0
                 let fits = SystemMemory.tokensThatFit(model)
                 Text("\(kv.bytes / 1024) KB of memory per token of context, " + (kv.measured ? "measured when this model last loaded." : "estimated from the model’s configuration until it loads.") +
-                     (fits.map { $0 < selected ? " About \(shortTokens($0)) tokens fit in the memory free now; Kapitsa limits the context to that." : "" } ?? ""))
+                     (fits.map { $0 < selected ? " About \(shortTokens($0)) tokens fit in the memory free now; \(model.engine.name) limits the context to that." : "" } ?? ""))
                     .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -378,7 +383,7 @@ private struct ModelDetail: View {
         Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 12) {
             GridRow { Text("Size").foregroundStyle(.secondary); Text(model.sizeLabel).monospacedDigit() }
             if let native = model.nativeContext { GridRow { Text("Context Length").foregroundStyle(.secondary); Text("\(native.formatted()) tokens") } }
-            if !model.drafter.isEmpty { GridRow { Text("Drafter").foregroundStyle(.secondary); Text(URL(fileURLWithPath: model.drafter).lastPathComponent) } }
+            if !model.drafter.isEmpty { GridRow { Text("Drafter").foregroundStyle(.secondary); Text(model.engineDraft.isEmpty ? URL(fileURLWithPath: model.drafter).lastPathComponent : model.engineDraft) } }
             GridRow { Text("Location").foregroundStyle(.secondary); Text((model.path as NSString).abbreviatingWithTildeInPath).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(3) }
             GridRow {
                 Text("")

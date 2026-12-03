@@ -17,6 +17,7 @@ A Mac app for running language models locally and using them with coding agents:
 - **Never run out of memory.** Kapitsa is capped below the memory that is free when a model loads, so loading never pushes macOS into swap; a model that doesn't fit is refused with a clear message.
 - **Measure** writing and reading speed, time to first token, tool-call support and peak memory with Kapitsa's own benchmark. The benchmark stops itself if memory pressure turns critical.
 - **Use your existing models.** Add any folders, on any drive; MLX folders and GGUF files are detected from their config and file header. GGUFs can be converted for Kapitsa. Move a model to another folder or drive, or to the Trash, from Library.
+- **Run Splash's models too.** If [Splash](https://github.com/incoai/splash) is on your Mac (its app or `brew install incoai/tap/splash`), the models it has installed appear in Library under Splash and load with Splash's engine, on the same port and with the same Chat, agents and Usage. Nearloop asks Splash which models it serves and whether it runs on this Mac, and doesn't bundle or change it. Benchmarks, conversion and iPhone Offload stay with Kapitsa.
 - **Stays out of the way.** A menu bar icon keeps the server one click away after you close the window. Optionally open at login and load your last model automatically.
 - **Updates itself.** Nearloop checks GitHub Releases each time it opens (and once a day while open, or when you choose Check for Updates) and offers a new version: install it, choose Later, Skip This Version, or Don’t Remind Me to turn off the automatic checks. It installs in place after verifying the new version is signed by the same developer.
 
@@ -119,6 +120,7 @@ Nearloop is licensed under the [Apache License 2.0](LICENSE). The bundled Kapits
 ## Credits
 
 - **Inference engine:** [Kapitsa](https://github.com/nace-ai/kapitsa) by Nace AI, Apache License 2.0. Its license and third-party notices ship in the app at `Contents/Resources/kapitsa-licenses`. Nearloop is an independent front end and is not affiliated with or endorsed by the Kapitsa project.
+- **Splash** ([incoai/splash](https://github.com/incoai/splash), Apache License 2.0) is an optional second engine: Nearloop runs the Splash already installed on your Mac and is not affiliated with the Splash project.
 - **Benchmark data** in this README is published by the Kapitsa project (sources above).
 - **iPhone Offload** comes from the getFaster project: its Tail Worker app, shard format and prefill hook for [oMLX](https://github.com/jundot/omlx) (Apache License 2.0).
 - **Chat web search** follows the design of [oMLX](https://github.com/jundot/omlx)'s built-in web search (Apache License 2.0), written again in Swift.

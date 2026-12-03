@@ -7,6 +7,12 @@ enum ModelStatus: String, Codable {
     var order: Int { [.verified, .candidate, .importable, .unsupported, .incomplete, .companion].firstIndex(of: self)! }
 }
 
+/// The engine a model runs with: the bundled Kapitsa, or a Splash already on this Mac (Splash.swift).
+enum Engine: String, Codable {
+    case kapitsa, splash
+    var name: String { self == .splash ? "Splash" : "Kapitsa" }
+}
+
 struct LocalModel: Identifiable, Hashable {
     let id: String
     let name: String
@@ -31,6 +37,10 @@ struct LocalModel: Identifiable, Hashable {
     var kvBytesPerToken: Int?
     var targetSignature: [Int]?
     var drafterSignature: [Int]?
+    var engine = Engine.kapitsa
+    /// For a Splash model, the ID Splash installed it under ("unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M") and its draft's repository.
+    var engineModel = ""
+    var engineDraft = ""
 
     var loadable: Bool { status == .verified || status == .candidate }
     /// Listed under Compatible: loadable, convertible, or loadable with another engine.

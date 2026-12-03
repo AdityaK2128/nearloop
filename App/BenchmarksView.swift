@@ -161,7 +161,8 @@ struct BenchmarksView: View {
         HStack(spacing: 10) {
             Picker("Model", selection: $pick) {
                 Text("Select Model").tag("")
-                ForEach(store.runnable) { Text(pickerLabel($0)).tag($0.path) }
+                // Benchmarks run Kapitsa's own bench, so Splash's models aren't offered.
+                ForEach(store.runnable.filter { $0.engine == .kapitsa }) { Text(pickerLabel($0)).tag($0.path) }
             }.labelsHidden().fixedSize()
             Button("Run") {
                 if let model = store.model(at: pick) { store.runBenchmark(model) }

@@ -200,8 +200,9 @@ struct LiveStats: View {
                      server.live.memory == nil ? (stats.budget.isEmpty ? "allocated" : "of \(stats.budget) budget") : "used by Kapitsa")
             }
             if !stats.requests.isEmpty { RequestsTable(requests: Array(stats.requests.suffix(6).reversed())) }
-            Text(server.processLabel.isEmpty ? "Live figures come from Kapitsa’s dashboard; the table lists finished requests."
-                 : server.processLabel + "  ·  Live figures come from Kapitsa’s dashboard; the table lists finished requests.")
+            let source = server.record?.engine == .splash ? "Figures come from Splash’s log; the table lists finished requests."
+                                                          : "Live figures come from Kapitsa’s dashboard; the table lists finished requests."
+            Text(server.processLabel.isEmpty ? source : server.processLabel + "  ·  " + source)
                 .font(.caption2).foregroundStyle(.tertiary)
         }
     }
