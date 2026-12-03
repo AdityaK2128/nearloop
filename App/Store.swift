@@ -155,23 +155,25 @@ final class AppStore: ObservableObject {
 
     var downloadsPath: String { Kapitsa.downloads.path }
     var runnable: [LocalModel] { models.filter(\.loadable) }
-    /// The engines that have a model ready to load, Kapitsa first.
-    var engines: [Engine] { [Engine.kapitsa, .splash].filter { engine in runnable.contains { $0.engine == engine } } }
+    /// The engines that have a model ready to load, in Engine order.
+    var engines: [Engine] { Engine.allCases.filter { engine in runnable.contains { $0.engine == engine } } }
 
     /// The model to load when switching `model` to another engine: the same model in that engine's files when
-    /// there is one, else the model last used with that engine, else its first. A Splash installation names its
-    /// family ("Inkling-2-Mini"); a model of the other engine is the same one when its name holds that family's
-    /// letters and digits ("thinkingmachines--Inkling-2-Mini", "qwen3.8-27b-4bit"). Nothing is listed by model.
+    /// there is one, else the model last used with that engine, else its first. An engine that installs models
+    /// itself names each one's family ("Inkling-2-Mini"); a model of another engine is the same one when its name
+    /// holds that family's letters and digits ("thinkingmachines--Inkling-2-Mini", "qwen3.8-27b-4bit"). Nothing is
+    /// listed by model.
     func model(like model: LocalModel?, for engine: Engine) -> LocalModel? {
         let choices = runnable.filter { $0.engine == engine }
         guard !choices.isEmpty else { return nil }
         if let model, model.engine == engine { return model }
         let key = { (text: String) in text.lowercased().filter { $0.isLetter || $0.isNumber } }
         if let model {
+            // Whichever of the two an engine installed itself has a family; the other's name holds it.
+            let family = { (m: LocalModel) in m.engine.driver.library == nil ? "" : key(m.architecture) }
             let same = choices.filter { other in
-                let (splash, plain) = model.engine == .splash ? (model, other) : (other, model)
-                let family = key(splash.architecture)
-                return !family.isEmpty && key(plain.name).contains(family)
+                let (a, b) = (family(model), family(other))
+                return (!a.isEmpty && key(other.name).contains(a)) || (!b.isEmpty && key(model.name).contains(b))
             }
             if let best = same.first(where: \.verified) ?? same.first { return best }
         }
@@ -181,25 +183,35 @@ final class AppStore: ObservableObject {
     var selected: LocalModel? { models.first { $0.id == selectedModelID } }
     func model(at path: String) -> LocalModel? { models.first { $0.path == path } }
     func libraryTitle(_ path: String) -> String {
-        path == downloadsPath ? "Downloaded" : path == Splash.library ? "Splash" : URL(fileURLWithPath: path).lastPathComponent
+        if path == downloadsPath { return "Downloaded" }
+        return Engine.allCases.lazy.compactMap(\.driver.library).first { $0.path == path }?.title ?? URL(fileURLWithPath: path).lastPathComponent
     }
     var allLibraries: [String] { [downloadsPath] + libraries }
-    /// The Library's sections: the folders, then Splash's installations when there are any.
-    var listedLibraries: [String] { models.contains { $0.engine == .splash } ? allLibraries + [Splash.library] : allLibraries }
+    /// A Library section an engine keeps itself, which can't be removed from the Library.
+    func isEngineLibrary(_ path: String) -> Bool { Engine.allCases.contains { $0.driver.library?.path == path } }
+    /// The Library's sections: the folders, then each engine's own installations when it has any.
+    var listedLibraries: [String] {
+        allLibraries + Engine.allCases.compactMap { engine in
+            engine.driver.library.flatMap { library in models.contains { $0.library == library.path } ? library.path : nil }
+        }
+    }
 
     func scan() async {
         guard !scanning else { return }
         scanning = true
         defer { scanning = false }
         let roots = allLibraries, verified = Registry.load()
-        // Splash's installed models follow the folders' own; the search for a Splash runs here, off the main thread.
-        models = await Task.detached { ModelScanner.scan(libraries: roots, verified: verified) + Splash.installedModels() }.value
+        // The models engines installed themselves follow the folders' own; the search for those engines runs here,
+        // off the main thread.
+        models = await Task.detached { ModelScanner.scan(libraries: roots, verified: verified) + Engine.allCases.flatMap { $0.driver.installedModels() } }.value
         // Re-read the shell's PATH each scan, so Refresh finds an agent installed while the app was open.
         let previous = Agents.supported
-        let (supported, found) = await Task.detached { () -> ([(id: String, name: String)], [String: String]) in
+        let (supported, found) = await Task.detached { () -> ([Engine: [(id: String, name: String)]], [String: String]) in
             Kapitsa.refreshShellPath()
-            let list = Agents.readSupported() ?? previous
-            return (list, Agents.installed(supported: list))
+            let lists = Agents.readSupported(previous: previous)
+            var ids: [String] = []
+            for engine in Engine.allCases { for (id, _) in lists[engine] ?? [] where !ids.contains(id) { ids.append(id) } }
+            return (lists, Agents.installed(supported: ids))
         }.value
         Agents.setSupported(supported)
         agents = found
@@ -302,10 +314,7 @@ final class AppStore: ObservableObject {
     /// The Hugging Face page of a library model, when where it came from is known: a catalog download (its family's
     /// repository), or a Hub download, which Kapitsa saves in a folder named owner--name.
     func modelCard(for model: LocalModel) -> URL? {
-        // A Splash installation names its repository: "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M".
-        if model.engine == .splash, let repo = model.engineModel.split(separator: ":").first, repo.contains("/") {
-            return URL(string: "https://huggingface.co/\(repo)")
-        }
+        if let page = model.engine.driver.modelPage(model) { return page }
         let folder = URL(fileURLWithPath: model.path).standardizedFileURL.path
         if let family = catalog.first(where: { $0.variants.contains { $0.folder.standardizedFileURL.path == folder } }),
            let card = catalogDetails[family.id]?.modelCard { return card }
@@ -344,8 +353,8 @@ final class AppStore: ObservableObject {
 
     /// Why a model's files can't be moved or deleted right now: something running reads or writes them.
     func busyReason(_ model: LocalModel) -> String? {
-        // Splash's installations are Splash's to move or remove.
-        if model.engine == .splash { return "Splash manages this model’s files. Remove or move it in Splash." }
+        // An engine that installed a model itself moves or removes it.
+        if !model.engine.supports(.manageFiles) { return "\(model.engine.name) manages this model’s files. Remove or move it in \(model.engine.name)." }
         func uses(_ path: String?) -> Bool {
             guard let path, !path.isEmpty else { return false }
             return path == model.path || path.hasPrefix(model.path + "/")
@@ -473,7 +482,10 @@ final class AppStore: ObservableObject {
     }
 
     func runBenchmark(_ model: LocalModel) {
-        guard model.engine == .kapitsa else { errorMessage = "Benchmarks run with Kapitsa, so they can’t measure a Splash model."; return }
+        guard model.engine.supports(.benchmark) else {
+            errorMessage = "Benchmarks run with \(Engines.list(Engine.allCases.filter { $0.supports(.benchmark) }.map(\.name), joiner: "or")), so they can’t measure a \(model.engine.name) model."
+            return
+        }
         do {
             try BenchmarkRunner.shared.run(model) { [weak self] in Task { await self?.scan() } }
             page = .benchmarks
@@ -509,6 +521,8 @@ final class AppStore: ObservableObject {
     }
 
     func launch(_ agent: String, project: URL? = nil, force: Bool = false) {
+        // Before a project is asked for or anything loads: an engine's agent needs an engine whose launcher starts it.
+        if let reason = agentBlocker(agent) { errorMessage = reason; return }
         guard let project = project ?? chooseProject() else { return }
         guard agents[agent] != nil else {
             errorMessage = "\(Agents.displayName(agent)) is not installed. See Coding Agents to install it."
@@ -533,12 +547,29 @@ final class AppStore: ObservableObject {
                     model = await Agents.servedModel(port: server.port, apiKey: server.apiKey) ?? ""
                 }
                 try Agents.launch(agent, project: project, server: .init(port: server.port, apiKey: server.apiKey, model: model,
-                                                                          context: server.stats.effectiveContext))
+                                                                          context: server.stats.effectiveContext),
+                                  engine: server.engine)
                 notice = "\(Agents.displayName(agent)) launched in \(project.lastPathComponent)."
             } catch is CancellationError {
                 // (the port choice was cancelled: nothing started)
             } catch { errorMessage = error.localizedDescription }
         }
+    }
+
+    /// The engine an agent would start on now: the one serving, else the default model's, which loads first.
+    var agentEngine: Engine? { server.running ? server.engine : agentModel?.engine }
+
+    /// Why an agent can't start on the engine it would start on now, or nil when it can (a custom agent always can).
+    func agentBlocker(_ agent: String) -> String? {
+        guard Agents.custom(agent) == nil, let engine = agentEngine else { return nil }
+        guard !Agents.engines(for: agent).contains(engine) else { return nil }
+        let others = Engines.list(Agents.engines(for: agent).map(\.name), joiner: "or"), name = Agents.displayName(agent)
+        if server.running {
+            return "The running model is served by \(engine.name), whose launcher doesn’t start \(name)."
+                + (others.isEmpty ? "" : " \(others) does: stop this model and load one that runs with it.")
+        }
+        return "The default model runs with \(engine.name), whose launcher doesn’t start \(name)."
+            + (others.isEmpty ? "" : " \(others) does: choose a model that runs with it as the Default Model, or load one first.")
     }
 
     /// Loads the agent model when nothing is serving, and waits until it answers.
@@ -584,7 +615,7 @@ final class AppStore: ObservableObject {
         let (need, measured) = Agents.promptTokens(agent)
         var message = "\(model.name) is loaded with a \(shortTokens(loaded))-token context. \(name) sends \(measured ? "" : "about ")\(shortTokens(need)) tokens before you type, and every file it reads and command it runs adds more, so on this context it runs out of room within a few steps and its replies get cut off. \(name) works best with \(label)."
         if let fits = SystemMemory.tokensThatFit(model), fits < wantedTokens {
-            message += " About \(shortTokens(fits)) tokens fit in the memory free now; Kapitsa will use as much as fits."
+            message += " About \(shortTokens(fits)) tokens fit in the memory free now; \(model.engine.name) will use as much as fits."
         }
         message += " Reloading takes a moment, and anything else using the model disconnects."
         return LaunchWarning(agent: agent, project: project, message: message, reload: wanted, reloadLabel: label)

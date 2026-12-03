@@ -197,11 +197,10 @@ struct LiveStats: View {
                 Tile("Tokens Written", stats.outputTokens > 0 ? stats.outputTokens.formatted() : nil, "this session")
                 Tile("Draft Step", last?.draftYield.map { String(format: "%.2f", $0) }, stats.drafter.isEmpty ? "tokens per step" : stats.drafter)
                 Tile("Memory", server.live.memory ?? (stats.allocated.isEmpty ? nil : stats.allocated),
-                     server.live.memory == nil ? (stats.budget.isEmpty ? "allocated" : "of \(stats.budget) budget") : "used by Kapitsa")
+                     server.live.memory == nil ? (stats.budget.isEmpty ? "allocated" : "of \(stats.budget) budget") : "used by \(server.engine?.name ?? "the engine")")
             }
             if !stats.requests.isEmpty { RequestsTable(requests: Array(stats.requests.suffix(6).reversed())) }
-            let source = server.record?.engine == .splash ? "Figures come from Splash’s log; the table lists finished requests."
-                                                          : "Live figures come from Kapitsa’s dashboard; the table lists finished requests."
+            let source = (server.engine ?? .kapitsa).driver.statsSource
             Text(server.processLabel.isEmpty ? source : server.processLabel + "  ·  " + source)
                 .font(.caption2).foregroundStyle(.tertiary)
         }

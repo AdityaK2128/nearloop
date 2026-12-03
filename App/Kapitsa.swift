@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SwiftUI
 
 enum AppPaths {
     static let support: URL = {
@@ -611,5 +612,109 @@ final class StreamingCommand: ObservableObject {
 
     func cancel() {
         if let process, process.isRunning { process.interrupt() }
+    }
+}
+
+/// Kapitsa, the engine Nearloop ships with (Engines.swift): it loads the models in the Library's folders.
+struct KapitsaEngine: EngineDriver {
+    var engine: Engine { .kapitsa }
+    var name: String { "Kapitsa" }
+    var features: EngineFeatures { [.benchmark, .offload, .manageFiles] }
+    var tint: Color { .secondary }
+    var owner: String { "nace" }
+    var readiness: (path: String, status: String) { ("health", "ok") }
+    var statsSource: String { "Live figures come from Kapitsa’s dashboard; the table lists finished requests." }
+
+    func launch(_ model: LocalModel, _ settings: ServeSettings) throws -> ServeLaunch {
+        guard let binary = Kapitsa.binary else { throw Kapitsa.Failure(errorDescription: "Kapitsa engine not found. Reinstall Nearloop.") }
+        if let problem = Kapitsa.storageProblem() { throw Kapitsa.Failure(errorDescription: problem) }
+        var arguments = ["serve", "--model", Kapitsa.loadPath(for: model.path), "--model-id", settings.apiId,
+                         "--port", String(settings.port), "--context", settings.context,
+                         "--disk-cache", settings.diskCache]
+        if let slots = settings.concurrent { arguments += ["--slots", String(slots)] }
+        if !settings.shareOnNetwork { arguments.append("--private") }
+        if !settings.apiKey.isEmpty { arguments += ["--api-key", settings.apiKey] }
+        if let budget = settings.memoryBudgetGB { arguments += ["--mem-budget", String(format: "%.1f", budget)] }
+        if !model.drafter.isEmpty { arguments += ["--dflash", Kapitsa.loadPath(for: model.drafter)] }
+        let environment = Kapitsa.environment()
+        // Kapitsa writes its own log under its data folder, and draws a live dashboard in a terminal.
+        return ServeLaunch(executable: binary, arguments: arguments, environment: environment,
+                           log: Kapitsa.home.appendingPathComponent("logs/serve-\(settings.port).log"),
+                           writesOwnLog: true, dashboard: true, fast: environment["KAPITSA_PROFILE"] == "fast")
+    }
+
+    func failure(in lines: [String]) -> String? {
+        Kapitsa.reason(in: lines) ?? lines.last?.replacingOccurrences(of: "[kapitsa] ", with: "")
+    }
+
+    // Kapitsa's log lines; mirrors kapitsa_metrics.py.
+    private static let request = LogStats.regex(#"\[kapitsa\] (?:chat|messages|responses): prompt (\d+) \(cached (\d+)\) in ([\d.]+|[-–]) ms.*?, (\d+) tokens in ([\d.]+) ms \(([\d.]+) tok/s\), ([^,]+)"#)
+    private static let ready = LogStats.regex(#"engine ready: ([^,]+), context (\d+), [^,]+, ([^,]+)"#)
+    private static let memory = LogStats.regex(#"memory: ([\d.]+ GB) allocated.*?budget ([\d.]+ GB)"#)
+    private static let promptCache = LogStats.regex(#"SSD prefix cache: .*?, up to ([\d.]+ [KMGT]iB).*?: (\d+) conversations? taken back"#)
+    private static let cycle = LogStats.regex(#"([\d.]+) tok/cycle"#)
+    private static let fit = LogStats.regex(#"one conversation up to (\d+) of (\d+) tokens"#)
+    private static let perToken = LogStats.regex(#"\((\d+) KB per token\)"#)
+
+    func read(_ line: String, into stats: inout LogStats) -> FinishedRequest? {
+        if let g = LogStats.groups(Self.ready, line) {
+            stats.model = g[0]; stats.context = Int(g[1]); stats.decoding = g[2]; stats.readsImages = line.contains(", images on")
+        }
+        if line.contains("left out: this model can't read images") || line.contains("left out: this model can’t read images") {
+            stats.imagesRefused += 1; stats.readsImages = false
+        }
+        if let g = LogStats.groups(Self.memory, line) { stats.allocated = g[0]; stats.budget = g[1] }
+        if let g = LogStats.groups(Self.fit, line) { stats.usableContext = Int(g[0]) }
+        if let g = LogStats.groups(Self.perToken, line) { stats.kvPerTokenKB = Int(g[0]) }
+        if let g = LogStats.groups(Self.promptCache, line) { stats.promptCacheLimit = g[0]; stats.promptCacheRestored = Int(g[1]) ?? 0 }
+        if line.contains("SSD prefix cache: no room") { stats.promptCacheNoRoom = true }
+        if let range = line.range(of: "drafter: ") {
+            stats.drafter = String(line[range.upperBound...].prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces)
+        }
+        guard let g = LogStats.groups(Self.request, line) else { return nil }
+        return FinishedRequest(prompt: Int(g[0]) ?? 0, cached: Int(g[1]) ?? 0, prefillMs: Double(g[2]), output: Int(g[3]) ?? 0,
+                               decodeMs: Double(g[4]) ?? 0, tokensPerSecond: Double(g[5]) ?? 0,
+                               finish: g[6].trimmingCharacters(in: .whitespaces),
+                               draftYield: LogStats.groups(Self.cycle, line).flatMap { Double($0[0]) })
+    }
+
+    /// Kapitsa refused the model itself while loading (a `fatal:` line): the Library shows the folder as Unsupported.
+    func rememberRefusal(of modelPath: String, from lines: [String]) -> Bool {
+        ModelScanner.rememberRefusal(of: modelPath, from: lines)
+        return true
+    }
+
+    /// The help's command list has a line `  claude, codex, opencode, … [--model M] …`; the lines
+    /// `  kapitsa <agent>   <Name>` give the names.
+    func readAgents() -> [(id: String, name: String)]? {
+        guard let binary = Kapitsa.binary,
+              let help = try? Kapitsa.runSync(binary.path, ["--help"], env: Kapitsa.environment(), timeout: 10).output,
+              let parsed = Self.parseAgents(help), !parsed.isEmpty else { return nil }
+        return parsed
+    }
+
+    static func parseAgents(_ help: String) -> [(id: String, name: String)]? {
+        let lines = help.split(separator: "\n").map(String.init)
+        guard let list = lines.first(where: { $0.range(of: "^\\s+[a-z0-9][a-z0-9-]*(, [a-z0-9][a-z0-9-]*)+ \\[--model", options: .regularExpression) != nil })
+        else { return nil }
+        let ids = list.trimmingCharacters(in: .whitespaces).components(separatedBy: " [")[0].components(separatedBy: ", ")
+        return ids.map { id in
+            let prefix = "kapitsa \(id) "
+            let name = lines.lazy.map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { $0.hasPrefix(prefix) }
+                .map { String($0.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces) }
+            return (id, (name?.isEmpty == false ? name : nil) ?? id)
+        }
+    }
+
+    /// `kapitsa <agent> --port P`, which connects the agent to Kapitsa's server and starts it.
+    func agentLaunch(_ agent: String, port: Int, apiKey: String, arguments: [String]) throws -> AgentLaunch {
+        guard let binary = Kapitsa.binary else { throw Kapitsa.Failure(errorDescription: "Kapitsa engine not found. Reinstall Nearloop.") }
+        var command = [binary.path, agent, "--port", String(port)]
+        if !apiKey.isEmpty { command += ["--api-key", apiKey] }
+        if !arguments.isEmpty { command += ["--"] + arguments }
+        let env = Kapitsa.environment()
+        let keys = ["KAPITSA_NO_AUTO_UPDATE", "KAPITSA_HOME", "HF_HOME", "HF_HUB_CACHE", "XDG_CACHE_HOME"]
+        return AgentLaunch(command: command, environment: keys.compactMap { key in env[key].map { (key, $0) } })
     }
 }

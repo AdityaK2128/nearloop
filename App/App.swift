@@ -151,7 +151,7 @@ struct MainWindow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(server.record?.modelName ?? (server.phase == .external ? Offload.shared.externalName : "No Model Loaded"))
                         .font(.caption.weight(.medium)).lineLimit(1)
-                    Text(server.phase == .ready || server.phase == .external ? [server.record?.engine.map(\.name) ?? (server.owned ? "Kapitsa" : nil), "Port \(String(server.port))"].compactMap { $0 }.joined(separator: " · ") : server.phase == .starting ? "Loading…" : "Idle")
+                    Text(server.phase == .ready || server.phase == .external ? [server.owned || !Offload.shared.serving ? server.engine?.name : nil, "Port \(String(server.port))"].compactMap { $0 }.joined(separator: " · ") : server.phase == .starting ? "Loading…" : "Idle")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()

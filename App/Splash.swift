@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 
 /// Splash (github.com/incoai/splash, Apache 2.0), a second engine for the models it serves. Nearloop doesn't bundle it:
 /// it runs the runtime of a Splash already on this Mac (the Splash app's, or Homebrew's), and only the models Splash
@@ -172,27 +173,119 @@ enum Splash {
         return row
     }
 
-    /// The arguments of `splash serve` for a model, after the launcher.
-    static func serveArguments(_ model: LocalModel, apiId: String, port: Int, contextTokens: Int?, memoryGB: Double?) -> [String] {
-        var arguments = ["serve", "--model", model.engineModel, "--offline", "--port", String(port),
-                         "--served-model-name", apiId, "--announce-served-name", "--no-webui",
-                         "--max-cache-disk", Prefs.diskCache]
-        if let contextTokens { arguments += ["--max-context", String(contextTokens)] }
-        if let memoryGB { arguments += ["--max-memory", "\(Int(memoryGB * 1024))M"] }
-        if Prefs.shareOnNetwork { arguments += ["--host", "0.0.0.0"] }
-        if !Prefs.apiKey.isEmpty { arguments += ["--api-key", Prefs.apiKey] }
+    /// The arguments of `splash serve` for a model, after the launcher. "max" context leaves it to Splash: the
+    /// model's native window when memory holds it.
+    static func serveArguments(_ model: LocalModel, _ settings: ServeSettings) -> [String] {
+        var arguments = ["serve", "--model", model.engineModel, "--offline", "--port", String(settings.port),
+                         "--served-model-name", settings.apiId, "--announce-served-name", "--no-webui",
+                         "--max-cache-disk", settings.diskCache]
+        if let tokens = settings.contextTokens { arguments += ["--max-context", String(tokens)] }
+        if let budget = settings.memoryBudgetGB { arguments += ["--max-memory", "\(Int(budget * 1024))M"] }
+        if let concurrent = settings.concurrent { arguments += ["--max-concurrent-requests", String(concurrent)] }
+        if settings.shareOnNetwork { arguments += ["--host", "0.0.0.0"] }
+        if !settings.apiKey.isEmpty { arguments += ["--api-key", settings.apiKey] }
         return arguments
     }
 
+    private static var agentLists: [String: [(id: String, name: String)]] = [:]
+
+    /// The agents this runtime's launcher connects, from its own help: the usage line lists its commands,
+    /// `{serve,claude,opencode,…}`, and every one but serve starts an agent. Asked once per runtime version.
+    static func agents(of runtime: Runtime) -> [(id: String, name: String)]? {
+        let key = runtime.root.path + "@" + runtime.version
+        lock.lock()
+        if let cached = agentLists[key] { lock.unlock(); return cached }
+        lock.unlock()
+        guard let help = try? Kapitsa.runSync(runtime.python.path, ["-u", runtime.launcher.path, "--help"], env: environment(), timeout: 30).output,
+              let usage = help.split(separator: "\n").first(where: { $0.hasPrefix("usage:") }),
+              let open = usage.firstIndex(of: "{"), let close = usage[open...].firstIndex(of: "}") else { return nil }
+        let list = usage[usage.index(after: open)..<close].split(separator: ",").map(String.init).filter { $0 != "serve" }
+            .map { (id: $0, name: $0) }
+        guard !list.isEmpty else { return nil }
+        lock.lock(); agentLists[key] = list; lock.unlock()
+        return list
+    }
+
     /// What the running server reports once it's ready (`/status`): the context it serves and the memory it holds.
-    static func servedStatus(port: Int, apiKey: String) async -> (context: Int?, allocated: String?) {
-        guard let url = URL(string: "http://127.0.0.1:\(port)/status") else { return (nil, nil) }
+    static func servedStatus(port: Int, apiKey: String) async -> ServedStatus {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/status") else { return ServedStatus() }
         var request = URLRequest(url: url)
         request.timeoutInterval = 3
         if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
         guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (nil, nil) }
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ServedStatus() }
         let bytes = (object["memory_actual"] as? [String: Any])?["allocated_bytes"] as? Int
-        return (object["maximum_context_tokens"] as? Int, bytes.map { String(format: "%.1f GB", Double($0) / 1_073_741_824) })
+        return ServedStatus(usableContext: object["maximum_context_tokens"] as? Int,
+                            allocated: bytes.map { String(format: "%.1f GB", Double($0) / 1_073_741_824) })
+    }
+}
+
+/// Splash as an engine (Engines.swift): the models Splash installed, run with the Splash runtime on this Mac.
+struct SplashEngine: EngineDriver {
+    var engine: Engine { .splash }
+    var name: String { "Splash" }
+    var features: EngineFeatures { [.recordsVision] }
+    var tint: Color { .teal }
+    var owner: String { "splash" }
+    /// Splash's /health answers while its engine still loads; /ready answers once it serves.
+    var readiness: (path: String, status: String) { ("ready", "ready") }
+    var statsSource: String { "Figures come from Splash’s log; the table lists finished requests." }
+
+    func installedModels() -> [LocalModel] { Splash.installedModels() }
+    var library: (path: String, title: String)? { (Splash.library, "Splash") }
+
+    /// A Splash installation names its repository: "unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M".
+    func modelPage(_ model: LocalModel) -> URL? {
+        guard let repo = model.engineModel.split(separator: ":").first, repo.contains("/") else { return nil }
+        return URL(string: "https://huggingface.co/\(repo)")
+    }
+
+    private func runtime() throws -> Splash.Runtime {
+        guard let runtime = Splash.runtime ?? Splash.findRuntime() else {
+            throw Kapitsa.Failure(errorDescription: "Splash isn’t installed on this Mac anymore. Install the Splash app or `brew install incoai/tap/splash`, then refresh the Library.")
+        }
+        return runtime
+    }
+
+    /// Splash prints its log; Nearloop keeps it in a log of its own, which it reads as it reads Kapitsa's.
+    func launch(_ model: LocalModel, _ settings: ServeSettings) throws -> ServeLaunch {
+        let runtime = try runtime()
+        return ServeLaunch(executable: runtime.python,
+                           arguments: ["-u", runtime.launcher.path] + Splash.serveArguments(model, settings),
+                           environment: Splash.environment(),
+                           log: AppPaths.folder("logs").appendingPathComponent("splash-\(settings.port).log"),
+                           writesOwnLog: false, dashboard: false)
+    }
+
+    func servedStatus(port: Int, apiKey: String) async -> ServedStatus { await Splash.servedStatus(port: port, apiKey: apiKey) }
+
+    /// Splash's line for a finished request: "12:04:31 Done · request 3 · input 1,234 · cached 0 · output 56 · TTFT 0.4s · 41.2 tok/s · 3.1 tok/cycle".
+    private static let request = LogStats.regex(#"^\d\d:\d\d:\d\d (Done|Cancelled)(?: · request \d+)? · input ([\d,]+) · cached ([\d,]+)(?: · deduplicated [\d,]+)? · output ([\d,]+)(?: · tools \S*)?(?: · TTFT ([\d.]+)s)?(?: · ([\d.]+) tok/s)?"#)
+    private static let cycle = LogStats.regex(#"([\d.]+) tok/cycle"#)
+
+    /// Its speed is the stream's after the first token, which TTFT covers. Context and memory come from /status.
+    func read(_ line: String, into stats: inout LogStats) -> FinishedRequest? {
+        guard let g = LogStats.groups(Self.request, line) else { return nil }
+        let number = { (text: String) in Int(text.replacingOccurrences(of: ",", with: "")) ?? 0 }
+        let output = number(g[3]), speed = Double(g[5]) ?? 0
+        return FinishedRequest(prompt: number(g[1]), cached: number(g[2]), prefillMs: Double(g[4]).map { $0 * 1000 }, output: output,
+                               decodeMs: speed > 0 ? Double(max(0, output - 1)) / speed * 1000 : 0, tokensPerSecond: speed,
+                               finish: g[0].lowercased(), draftYield: LogStats.groups(Self.cycle, line).flatMap { Double($0[0]) })
+    }
+
+    func readAgents() -> [(id: String, name: String)]? {
+        guard let runtime = Splash.runtime ?? Splash.findRuntime() else { return nil }
+        return Splash.agents(of: runtime)
+    }
+
+    /// `splash <agent> --port P`, which connects the agent to Splash's server and starts it; the key goes in
+    /// SPLASH_API_KEY, where Splash's launcher reads it.
+    func agentLaunch(_ agent: String, port: Int, apiKey: String, arguments: [String]) throws -> AgentLaunch {
+        let runtime = try runtime()
+        var command = [runtime.python.path, "-u", runtime.launcher.path, agent, "--port", String(port)]
+        if !arguments.isEmpty { command += ["--"] + arguments }
+        var environment = [("PYTHONDONTWRITEBYTECODE", "1")]
+        if !apiKey.isEmpty { environment.append(("SPLASH_API_KEY", apiKey)) }
+        return AgentLaunch(command: command, environment: environment)
     }
 }

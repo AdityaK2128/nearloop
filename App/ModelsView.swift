@@ -28,7 +28,7 @@ struct ModelsView: View {
                             } header: {
                                 Text(store.libraryTitle(library)).help(library).contextMenu {
                                     Button("Show in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: library)) }
-                                    if library != store.downloadsPath && library != Splash.library { Button("Remove from Library") { store.removeLibrary(library) } }
+                                    if library != store.downloadsPath && !store.isEngineLibrary(library) { Button("Remove from Library") { store.removeLibrary(library) } }
                                 }
                             }
                         }
@@ -96,7 +96,7 @@ private struct ModelRow: View {
             HStack(spacing: 6) {
                 Circle().fill(tint).frame(width: 6, height: 6)
                 Text(model.statusLabel).foregroundStyle(.secondary)
-                if model.loadable { Text("· " + model.engine.name).foregroundStyle(model.engine == .splash ? Color.teal : Color.secondary) }
+                if model.loadable { Text("· " + model.engine.name).foregroundStyle(model.engine.tint) }
                 if let result = store.benchmark(for: model), let speed = result.writing {
                     Text(String(format: "· %.0f tok/s", speed)).foregroundStyle(.secondary)
                 }
@@ -129,8 +129,8 @@ private struct ModelDetail: View {
                           symbol: model.verified ? "checkmark.seal.fill" : nil)
                     Badge(text: model.format + " · " + model.architecture)
                     if !model.drafter.isEmpty { Badge(text: "DFlash2", color: .purple, symbol: "bolt") }
-                    if model.engine == .splash { Badge(text: "Splash Engine", color: .teal, symbol: "drop") }
-                    if model.loadable, model.format == "MLX" || model.engine == .splash {
+                    if model.engine.driver.library != nil { Badge(text: "\(model.engine.name) Engine", color: model.engine.tint, symbol: "shippingbox") }
+                    if model.loadable, model.format == "MLX" || model.engine.supports(.recordsVision) {
                         Badge(text: model.vision ? "Vision" : "Text only", color: model.vision ? .blue : .secondary, symbol: model.vision ? "eye" : "text.alignleft")
                             .help(model.vision ? "The folder keeps the model’s vision tower, so the chat can take images." : "A text-only conversion: the vision tower was left out.")
                     }
@@ -158,7 +158,7 @@ private struct ModelDetail: View {
                     }
                 }
             }
-            if model.loadable { loadCard; if model.engine == .kapitsa { performanceCard } }
+            if model.loadable { loadCard; if model.engine.supports(.benchmark) { performanceCard } }
             else if model.status == .importable { convertCard }
             infoCard
         }
@@ -302,7 +302,7 @@ private struct ModelDetail: View {
 
     @ViewBuilder private var fileButtons: some View {
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.path)]) }
-        if model.engine == .kapitsa { moveButtons }
+        if model.engine.supports(.manageFiles) { moveButtons }
     }
 
     @ViewBuilder private var moveButtons: some View {

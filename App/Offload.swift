@@ -446,7 +446,7 @@ final class Offload: ObservableObject {
     // MARK: - Models
 
     /// Library models oMLX can load: MLX folders.
-    var candidates: [LocalModel] { AppStore.shared.models.filter { $0.loadable && $0.format == "MLX" && $0.engine == .kapitsa } }
+    var candidates: [LocalModel] { AppStore.shared.models.filter { $0.loadable && $0.format == "MLX" && $0.engine.supports(.offload) } }
     /// The chosen model, else the first one the iPhone can share (once checked), else the first.
     var model: LocalModel? {
         candidates.first { $0.path == modelPath }

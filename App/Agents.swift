@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 struct AgentInfo: Identifiable, Hashable {
-    let id: String          // the command Kapitsa starts it with, or "custom-…" for one the user added
+    let id: String          // the command the engines start it with, or "custom-…" for one the user added
     let name: String
     let maker: String
     let summary: String
@@ -15,9 +15,13 @@ struct AgentInfo: Identifiable, Hashable {
     /// The agent compacts a conversation only once it reaches this many tokens, so less context than this
     /// can run out before it does.
     var compactsAt: Int? = nil
-    /// A user-added agent: the shell command run in the project folder. Nil for an agent Kapitsa starts.
+    /// A user-added agent: the shell command run in the project folder. Nil for an agent an engine starts.
     var command: String? = nil
     var isCustom: Bool { command != nil }
+    /// Arguments Nearloop gives the agent itself, after the engine's own.
+    var arguments: [String] = []
+    /// The engines whose launcher starts it, in Engine order; empty for a custom agent, which any server can run.
+    var engines: [Engine] = []
 }
 
 /// An agent the user added on the Agents page: any command that talks to an OpenAI- or Anthropic-compatible
@@ -81,8 +85,9 @@ struct CustomAgent: Codable, Identifiable, Hashable {
 }
 
 enum Agents {
-    /// What Nearloop knows about the agents Kapitsa can start. Which of them Kapitsa can start comes from the
-    /// engine itself (`kapitsa --help`), so an engine that adds one lists it and an older one hides what it lacks.
+    /// What Nearloop knows about the agents the engines can start. Which of them each engine starts comes from the
+    /// engine's launcher itself (`EngineDriver.readAgents`), so an engine that adds one lists it and an older one
+    /// hides what it lacks.
     static let known: [AgentInfo] = [
         AgentInfo(id: "claude", name: "Claude Code", maker: "Anthropic", summary: "Anthropic’s agentic coding tool, connected through the Messages API.",
                   symbol: "sparkles", install: "curl -fsSL https://claude.ai/install.sh | bash",
@@ -96,7 +101,7 @@ enum Agents {
                   homepage: URL(string: "https://github.com/openai/codex"), promptEstimate: 10_000),
         AgentInfo(id: "pi", name: "Pi", maker: "Mario Zechner", summary: "Minimal, extensible coding agent. Launches with thinking disabled for faster responses.",
                   symbol: "pi", install: "curl -fsSL https://pi.dev/install.sh | sh",
-                  homepage: URL(string: "https://pi.dev"), promptEstimate: 5_600),
+                  homepage: URL(string: "https://pi.dev"), promptEstimate: 5_600, arguments: ["--thinking", "off"]),
         AgentInfo(id: "hermes", name: "Hermes", maker: "Nous Research", summary: "Nous Research’s agent for code and everyday tasks, with memory across sessions.",
                   symbol: "bolt", install: "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash",
                   homepage: URL(string: "https://hermes-agent.nousresearch.com"), promptEstimate: 10_000),
@@ -113,45 +118,44 @@ enum Agents {
     // OpenCode 1.19 and Pi 1.4 were measured on Kapitsa 0.2.26; the others are estimates. Each is replaced by
     // what this Mac sees on the agent's first launch (`Prefs.agentPrompts`).
 
-    /// The agents Kapitsa can start, by id with the name its help gives, in its order. Set on the main thread
-    /// from `readSupported` by each scan; until the first, the four every Kapitsa that Nearloop runs has.
-    private(set) static var supported: [(id: String, name: String)] = ["claude", "opencode", "codex", "pi"].map { ($0, $0) }
+    /// The agents each engine's launcher starts, by id with the name its help gives, in its order. Set on the main
+    /// thread from `readSupported` by each scan; until the first, the four every Kapitsa that Nearloop runs has.
+    private(set) static var supported: [Engine: [(id: String, name: String)]] = [.kapitsa: ["claude", "opencode", "codex", "pi"].map { ($0, $0) }]
 
-    /// The agents the current engine can start, from its help; nil when it can't be read. Safe off the main thread.
-    static func readSupported() -> [(id: String, name: String)]? {
-        guard let binary = Kapitsa.binary,
-              let help = try? Kapitsa.runSync(binary.path, ["--help"], env: Kapitsa.environment(), timeout: 10).output,
-              let parsed = parseSupported(help), !parsed.isEmpty else { return nil }
-        return parsed
+    /// The agents each engine's launcher starts. An engine whose list can't be read now keeps `previous`'s. Safe off
+    /// the main thread.
+    static func readSupported(previous: [Engine: [(id: String, name: String)]]) -> [Engine: [(id: String, name: String)]] {
+        var lists: [Engine: [(id: String, name: String)]] = [:]
+        for engine in Engine.allCases { lists[engine] = engine.driver.readAgents() ?? previous[engine] }
+        return lists
     }
 
-    @MainActor static func setSupported(_ list: [(id: String, name: String)]) { supported = list }
+    @MainActor static func setSupported(_ lists: [Engine: [(id: String, name: String)]]) { supported = lists }
 
-    /// The help's command list has a line `  claude, codex, opencode, … [--model M] …`; the lines
-    /// `  kapitsa <agent>   <Name>` give the names.
-    static func parseSupported(_ help: String) -> [(id: String, name: String)]? {
-        let lines = help.split(separator: "\n").map(String.init)
-        guard let list = lines.first(where: { $0.range(of: "^\\s+[a-z0-9][a-z0-9-]*(, [a-z0-9][a-z0-9-]*)+ \\[--model", options: .regularExpression) != nil })
-        else { return nil }
-        let ids = list.trimmingCharacters(in: .whitespaces).components(separatedBy: " [")[0].components(separatedBy: ", ")
-        return ids.map { id in
-            let prefix = "kapitsa \(id) "
-            let name = lines.lazy.map { $0.trimmingCharacters(in: .whitespaces) }
-                .first { $0.hasPrefix(prefix) }
-                .map { String($0.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces) }
-            return (id, (name?.isEmpty == false ? name : nil) ?? id)
-        }
+    /// Every agent id an engine starts, Kapitsa's first.
+    static var supportedIDs: [String] {
+        var ids: [String] = []
+        for engine in Engine.allCases { for (id, _) in supported[engine] ?? [] where !ids.contains(id) { ids.append(id) } }
+        return ids
     }
 
-    /// Every agent to show: the ones Kapitsa starts (Nearloop's order for those it knows, then any others), then
+    /// The engines whose launcher starts an agent.
+    static func engines(for id: String) -> [Engine] {
+        Engine.allCases.filter { supported[$0]?.contains { $0.id == id } == true }
+    }
+
+    /// Every agent to show: the ones the engines start (Nearloop's order for those it knows, then any others), then
     /// the user's own.
     static var catalog: [AgentInfo] {
-        let ids = Set(supported.map(\.id))
+        let ids = supportedIDs
         var list = known.filter { ids.contains($0.id) }
-        for (id, name) in supported where !known.contains(where: { $0.id == id }) {
-            list.append(AgentInfo(id: id, name: name, maker: "Supported by Kapitsa", summary: "Started through `kapitsa \(id)`, connected to the running model.",
+        for id in ids where !known.contains(where: { $0.id == id }) {
+            let engines = engines(for: id), name = engines.lazy.compactMap { supported[$0]?.first { $0.id == id }?.name }.first ?? id
+            list.append(AgentInfo(id: id, name: name, maker: "Supported by " + Engines.list(engines.map(\.name)),
+                                  summary: "Started by \(Engines.list(engines.map(\.name), joiner: "or")), connected to the running model.",
                                   symbol: "terminal", install: "", homepage: nil, promptEstimate: 10_000))
         }
+        for index in list.indices { list[index].engines = engines(for: list[index].id) }
         return list + Prefs.customAgents.map(\.info)
     }
 
@@ -173,11 +177,11 @@ enum Agents {
         return (custom.executable as NSString).lastPathComponent
     }
 
-    /// Installed agents by id, with the executable's path: Kapitsa's on the user's login PATH (`kapitsa <agent>`
-    /// starts them from there), and custom ones whose command is found there or at the path given.
-    static func installed(supported: [(id: String, name: String)]) -> [String: String] {
+    /// Installed agents by id, with the executable's path: the engines' on the user's login PATH (their launchers
+    /// start them from there), and custom ones whose command is found there or at the path given.
+    static func installed(supported ids: [String]) -> [String: String] {
         var found: [String: String] = [:]
-        for (id, _) in supported { if let path = locate(id) { found[id] = path } }
+        for id in ids { if let path = locate(id) { found[id] = path } }
         for agent in Prefs.customAgents { if let path = locate(agent.executable) { found[agent.id] = path } }
         return found
     }
@@ -240,15 +244,12 @@ enum Agents {
             .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Contents/MacOS/ghostty").path) }
     }
 
-    /// Writes a small launcher script and opens it in the user's terminal of choice. Kapitsa's agents start
-    /// through `kapitsa <agent>`, which connects them; a custom one runs its own command with the server in its
-    /// environment.
-    static func launch(_ name: String, project: URL, server: Server) throws {
-        let env = Kapitsa.environment()
+    /// Writes a small launcher script and opens it in the user's terminal of choice. An engine's agent starts through
+    /// the launcher of the engine serving (`kapitsa <agent>`, `splash <agent>`), which connects it to that server; a
+    /// custom one runs its own command with the server in its environment.
+    static func launch(_ name: String, project: URL, server: Server, engine: Engine?) throws {
         var script = "#!/bin/zsh\nset -uo pipefail\n"
-        for key in ["PATH", "KAPITSA_NO_AUTO_UPDATE", "KAPITSA_HOME", "HF_HOME", "HF_HUB_CACHE", "XDG_CACHE_HOME"] {
-            if let value = env[key] { script += "export \(key)=\(quote(value))\n" }
-        }
+        script += "export PATH=\(quote(Kapitsa.loginPath))\n"
         let run: String
         if let custom = custom(name) {
             let values = server.placeholders
@@ -257,14 +258,17 @@ enum Agents {
             // The user's own shell text, with each placeholder filled in as one quoted word.
             run = fill(custom.command, values, quoting: true)
         } else {
-            guard let binary = Kapitsa.binary else { throw Kapitsa.Failure(errorDescription: "Kapitsa engine not found. Reinstall Nearloop.") }
-            var command = [binary.path, name, "--port", String(server.port)]
-            if !server.apiKey.isEmpty { command += ["--api-key", server.apiKey] }
-            if name == "pi" { command += ["--", "--thinking", "off"] }
-            run = command.map(quote).joined(separator: " ")
+            guard let engine else {
+                throw Kapitsa.Failure(errorDescription: "The server on port \(server.port) isn’t run by \(Engines.list(Engine.allCases.map(\.name), joiner: "or")), so neither can connect \(displayName(name)) to it. Add it under Add Your Own with the command that starts it; Nearloop gives it the server’s address.")
+            }
+            guard engines(for: name).contains(engine) else { throw Failure.unsupported(name, engine) }
+            let launch = try engine.driver.agentLaunch(name, port: server.port, apiKey: server.apiKey, arguments: info(name)?.arguments ?? [])
+            for (key, value) in launch.environment { script += "export \(key)=\(quote(value))\n" }
+            run = launch.command.map(quote).joined(separator: " ")
         }
         script += "cd \(quote(project.path))\n"
-        script += "clear\nprint -r -- \(quote("\(displayName(name)) on Kapitsa · \(project.lastPathComponent)"))\n"
+        let on = engine?.name ?? "port \(server.port)"
+        script += "clear\nprint -r -- \(quote("\(displayName(name)) on \(on) · \(project.lastPathComponent)"))\n"
         // Not exec: when the agent can't start, the window stays open so its message can be read.
         script += run + "\n"
         script += "code=$?\nif (( code != 0 )); then\n"
@@ -289,6 +293,16 @@ enum Agents {
         } else {
             let terminal = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
             NSWorkspace.shared.open([file], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
+
+    enum Failure {
+        /// Why an engine can't start an agent: its launcher doesn't include it.
+        static func unsupported(_ agent: String, _ engine: Engine) -> Kapitsa.Failure {
+            let others = engines(for: agent).map(\.name)
+            return Kapitsa.Failure(errorDescription: "\(engine.name) can’t start \(displayName(agent)): its launcher doesn’t include it. "
+                + (others.isEmpty ? "" : "Load a model that runs with \(Engines.list(others, joiner: "or")) to use it, or add it under Add Your Own.")
+                + (others.isEmpty ? "Add it under Add Your Own with the command that starts it." : ""))
         }
     }
 

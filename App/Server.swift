@@ -22,29 +22,46 @@ struct RequestStat: Identifiable {
     var cachePercent: Double { prompt > 0 ? Double(cached) / Double(prompt) * 100 : 0 }
 }
 
-/// Parses the lines Kapitsa writes to its log; mirrors kapitsa_metrics.py.
+/// A finished request as an engine's log line reports it (`EngineDriver.read`).
+struct FinishedRequest {
+    let prompt: Int
+    let cached: Int
+    let prefillMs: Double?
+    let output: Int
+    /// Time spent writing after the first token, and the tokens written in it.
+    let decodeMs: Double
+    let tokensPerSecond: Double
+    let finish: String
+    let draftYield: Double?
+}
+
+/// What the serving engine's log says: its settings, and the finished requests (the Requests table). The engine
+/// reads its own lines (`EngineDriver.read`); this keeps the figures.
 struct LogStats {
+    /// The engine whose log this is.
+    var engine = Engine.kapitsa
     var model = ""
     var context: Int?
     var decoding = ""
     var allocated = ""
     var budget = ""
     var drafter = ""
-    /// The longest conversation that fits in Kapitsa's memory budget, and what each token of it costs.
+    /// The longest conversation that fits in the engine's memory budget, and what each token of it costs.
     var usableContext: Int?
     var kvPerTokenKB: Int?
-    /// Kapitsa's SSD prompt cache: its size cap, conversations restored at load, and whether the disk is too full.
+    /// The SSD prompt cache: its size cap, conversations restored at load, and whether the disk is too full.
     var promptCacheLimit: String?
     var promptCacheRestored = 0
     var promptCacheNoRoom = false
-    /// Whether the loaded model reads images: ", images on" at engine ready says yes, its absence no; a request
-    /// whose images were "left out: this model can't read images" says no too.
+    /// Whether the loaded model reads images, when the engine says; nil until then.
     var readsImages: Bool?
     /// Requests whose images the engine dropped, so far.
     var imagesRefused = 0
     var lastLine = ""
 
-    /// The context a conversation can actually use: Kapitsa's fit, else the configured context.
+    init(engine: Engine = .kapitsa) { self.engine = engine }
+
+    /// The context a conversation can actually use: the engine's fit, else the configured context.
     var effectiveContext: Int? { usableContext.map { min($0, context ?? $0) } ?? context }
     var requests: [RequestStat] = []
     /// Request IDs keep counting after old rows drop off the 50-row history.
@@ -55,18 +72,9 @@ struct LogStats {
 
     var meanSpeed: Double? { decodeMs > 0 ? Double(decodeTokens) * 1000 / decodeMs : nil }
 
-    private static func regex(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
-    private static let request = regex(#"\[kapitsa\] (?:chat|messages|responses): prompt (\d+) \(cached (\d+)\) in ([\d.]+|[-–]) ms.*?, (\d+) tokens in ([\d.]+) ms \(([\d.]+) tok/s\), ([^,]+)"#)
-    private static let engine = regex(#"engine ready: ([^,]+), context (\d+), [^,]+, ([^,]+)"#)
-    private static let memory = regex(#"memory: ([\d.]+ GB) allocated.*?budget ([\d.]+ GB)"#)
-    private static let promptCache = regex(#"SSD prefix cache: .*?, up to ([\d.]+ [KMGT]iB).*?: (\d+) conversations? taken back"#)
-    private static let cycle = regex(#"([\d.]+) tok/cycle"#)
-    private static let fit = regex(#"one conversation up to (\d+) of (\d+) tokens"#)
-    private static let perToken = regex(#"\((\d+) KB per token\)"#)
-    /// Splash's line for a finished request: "12:04:31 Done · request 3 · input 1,234 · cached 0 · output 56 · TTFT 0.4s · 41.2 tok/s · 3.1 tok/cycle".
-    private static let splashRequest = regex(#"^\d\d:\d\d:\d\d (Done|Cancelled)(?: · request \d+)? · input ([\d,]+) · cached ([\d,]+)(?: · deduplicated [\d,]+)? · output ([\d,]+)(?: · tools \S*)?(?: · TTFT ([\d.]+)s)?(?: · ([\d.]+) tok/s)?"#)
+    static func regex(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
 
-    private static func groups(_ pattern: NSRegularExpression, _ line: String) -> [String]? {
+    static func groups(_ pattern: NSRegularExpression, _ line: String) -> [String]? {
         guard let match = pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
         return (1..<match.numberOfRanges).map { i in
             Range(match.range(at: i), in: line).map { String(line[$0]) } ?? ""
@@ -78,44 +86,16 @@ struct LogStats {
     mutating func consume(_ line: String) -> Bool {
         guard !line.isEmpty else { return false }
         lastLine = line
-        if let g = Self.groups(Self.engine, line) { model = g[0]; context = Int(g[1]); decoding = g[2]; readsImages = line.contains(", images on") }
-        if line.contains("left out: this model can't read images") || line.contains("left out: this model can’t read images") { imagesRefused += 1; readsImages = false }
-        if let g = Self.groups(Self.memory, line) { allocated = g[0]; budget = g[1] }
-        if let g = Self.groups(Self.fit, line) { usableContext = Int(g[0]) }
-        if let g = Self.groups(Self.perToken, line) { kvPerTokenKB = Int(g[0]) }
-        if let g = Self.groups(Self.promptCache, line) { promptCacheLimit = g[0]; promptCacheRestored = Int(g[1]) ?? 0 }
-        if line.contains("SSD prefix cache: no room") { promptCacheNoRoom = true }
-        if let range = line.range(of: "drafter: ") { drafter = String(line[range.upperBound...].prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces) }
-        if let g = Self.groups(Self.splashRequest, line) { return record(splash: g, line: line) }
-        guard let g = Self.groups(Self.request, line) else { return false }
-        let stat = RequestStat(id: nextID, prompt: Int(g[0]) ?? 0, cached: Int(g[1]) ?? 0,
-                               prefillMs: Double(g[2]), output: Int(g[3]) ?? 0, decodeMs: Double(g[4]) ?? 0,
-                               tokensPerSecond: Double(g[5]) ?? 0, finish: g[6].trimmingCharacters(in: .whitespaces),
-                               draftYield: Self.groups(Self.cycle, line).flatMap { Double($0[0]) })
+        guard let finished = engine.driver.read(line, into: &self) else { return false }
+        let stat = RequestStat(id: nextID, prompt: finished.prompt, cached: finished.cached, prefillMs: finished.prefillMs,
+                               output: finished.output, decodeMs: finished.decodeMs, tokensPerSecond: finished.tokensPerSecond,
+                               finish: finished.finish, draftYield: finished.draftYield)
         nextID += 1
         requests.append(stat)
         if requests.count > 50 { requests.removeFirst() }
         outputTokens += stat.output
-        // Kapitsa's decode interval starts after the first output token.
-        decodeTokens += max(0, stat.output - 1)
-        decodeMs += stat.decodeMs
-        return true
-    }
-
-    /// A finished Splash request. Its speed is the stream's after the first token, which TTFT covers.
-    private mutating func record(splash g: [String], line: String) -> Bool {
-        let number = { (text: String) in Int(text.replacingOccurrences(of: ",", with: "")) ?? 0 }
-        let output = number(g[3]), speed = Double(g[5]) ?? 0
-        let stat = RequestStat(id: nextID, prompt: number(g[1]), cached: number(g[2]),
-                               prefillMs: Double(g[4]).map { $0 * 1000 }, output: output,
-                               decodeMs: speed > 0 ? Double(max(0, output - 1)) / speed * 1000 : 0,
-                               tokensPerSecond: speed, finish: g[0].lowercased(),
-                               draftYield: Self.groups(Self.cycle, line).flatMap { Double($0[0]) })
-        nextID += 1
-        requests.append(stat)
-        if requests.count > 50 { requests.removeFirst() }
-        outputTokens += stat.output
-        if stat.decodeMs > 0 { decodeTokens += max(0, output - 1); decodeMs += stat.decodeMs }
+        // The decode interval starts after the first output token.
+        if stat.decodeMs > 0 { decodeTokens += max(0, stat.output - 1); decodeMs += stat.decodeMs }
         return true
     }
 }
@@ -291,6 +271,8 @@ final class ServerController: ObservableObject {
     /// What runs the server on externalPort that Nearloop didn't start: an app's name ("SomeApp"), else its program
     /// ("kapitsa" from a terminal); empty for iPhone Offload, which is Nearloop's own.
     @Published private(set) var externalHolder = ""
+    /// The engine serving on externalPort, by what its server says of itself; nil when it isn't one Nearloop knows.
+    @Published private(set) var externalEngine: Engine?
     @Published private(set) var memoryWarning: String?
     @Published private(set) var live = LiveActivity()
     private var swapAtStart = 0.0
@@ -302,6 +284,8 @@ final class ServerController: ObservableObject {
     func measurePrompt(of agent: String) { measuring = (agent, Date()) }
 
     private var process: Process?
+    /// The context the loaded model was asked for, in tokens.
+    private var requestedContext: Int?
     private var logOffset: UInt64 = 0
     private var monitor: Task<Void, Never>?
     private static var recordURL: URL { AppPaths.support.appendingPathComponent("server.json") }
@@ -314,6 +298,9 @@ final class ServerController: ObservableObject {
     /// The port everything talks to: the loaded model's (which can differ from Settings › Server when another app
     /// held that), else the server found running (iPhone Offload's may be another one too), else the setting.
     var port: Int { record?.port ?? (phase == .external && externalPort != 0 ? externalPort : Prefs.port) }
+    /// The engine serving: the loaded model's, else the one found running; nil when nothing serves or it isn't an
+    /// engine Nearloop knows.
+    var engine: Engine? { record.map { $0.engine ?? .kapitsa } ?? (phase == .external ? externalEngine : nil) }
 
     init() {
         adoptExisting()
@@ -330,8 +317,8 @@ final class ServerController: ObservableObject {
     /// The key clients must send: the one the running server started with, else the current setting.
     var apiKey: String { record?.apiKey ?? Prefs.apiKey }
 
-    /// Starts Kapitsa on `port`, or on the port in Settings › Server when none is given (choosePort picks one
-    /// that is free when another app holds that).
+    /// Starts the model's engine on `port`, or on the port in Settings › Server when none is given (choosePort picks
+    /// one that is free when another app holds that). What to run comes from the engine (`EngineDriver.launch`).
     func start(_ model: LocalModel, context: String, port chosen: Int? = nil) throws {
         guard !owned else { throw Kapitsa.Failure(errorDescription: "A model is already running. Stop it before loading another.") }
         if Offload.shared.serving {
@@ -347,71 +334,83 @@ final class ServerController: ObservableObject {
             throw Kapitsa.Failure(errorDescription: "Port \(port) is in use by \(Self.holder(holder)). Free the port or change it in Settings › Server.")
         }
         let apiId = model.name.replacingOccurrences(of: #"[^A-Za-z0-9_.-]+"#, with: "-", options: .regularExpression) + "-" + model.id.prefix(6)
-        let budget = try memoryBudget(for: model)
-        if model.engine == .splash {
-            try startSplash(model, context: context, port: port, apiId: apiId, budget: budget)
-            return
-        }
-        guard let binary = Kapitsa.binary else { throw Kapitsa.Failure(errorDescription: "Kapitsa engine not found. Reinstall Nearloop.") }
-        if let problem = Kapitsa.storageProblem() { throw Kapitsa.Failure(errorDescription: problem) }
-        var arguments = ["serve", "--model", Kapitsa.loadPath(for: model.path), "--model-id", apiId,
-                         "--port", String(port), "--context", context,
-                         "--disk-cache", Prefs.diskCache]
-        if let slots = Prefs.slots { arguments += ["--slots", String(slots)] }
-        if !Prefs.shareOnNetwork { arguments.append("--private") }
-        let key = Prefs.apiKey
-        if !key.isEmpty { arguments += ["--api-key", key] }
-        if let budget { arguments += ["--mem-budget", String(format: "%.1f", budget)] }
-        if !model.drafter.isEmpty { arguments += ["--dflash", Kapitsa.loadPath(for: model.drafter)] }
+        let settings = ServeSettings(model: model, context: context, port: port, apiId: apiId, memoryBudgetGB: try memoryBudget(for: model))
+        let engine = model.engine
+        let launch = try engine.driver.launch(model, settings)
 
-        // Kapitsa writes its own log under its data folder; the app reads finished requests from it.
-        let log = Kapitsa.home.appendingPathComponent("logs/serve-\(port).log")
-        let existing = ((try? FileManager.default.attributesOfItem(atPath: log.path)[.size]) as? NSNumber)?.uint64Value ?? 0
-
-        // A pseudo-terminal, so Kapitsa draws its live dashboard; the app reads the live figures from it.
-        var master: Int32 = 0, slave: Int32 = 0
-        var size = winsize(ws_row: 40, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0)
-        guard openpty(&master, &slave, nil, nil, &size) == 0 else { throw Kapitsa.Failure(errorDescription: "Could not open a terminal for Kapitsa.") }
-        let terminal = FileHandle(fileDescriptor: master, closeOnDealloc: true)
-        let device = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
-        let reader = DashboardReader { [weak self] activity in
-            Task { @MainActor in self?.update(activity) }
-        }
-        terminal.readabilityHandler = { handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil } else { reader.feed(data) }
-        }
-        var environment = Kapitsa.environment()
-        environment["TERM"] = "xterm-256color"
-        environment["COLUMNS"] = "120"
-        environment["LINES"] = "40"
-        // /usr/bin/script gives Kapitsa a terminal of its own as its controlling terminal (sized from this
-        // one); without that, Kapitsa draws a one-line status instead of its full dashboard.
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/script")
-        process.arguments = ["-q", "/dev/null", binary.path] + arguments
-        process.environment = environment
-        process.standardInput = device
-        process.standardOutput = device
-        process.standardError = device
         process.terminationHandler = { [weak self] finished in
             Task { @MainActor in self?.processEnded(finished.terminationStatus) }
         }
-        stats = LogStats()
+        // Where this run's lines start in the log: an engine's own log keeps earlier runs above them, and so does
+        // the log Nearloop keeps for an engine that only prints.
+        let existing: UInt64
+        var output: FileHandle?
+        if launch.writesOwnLog {
+            existing = ((try? FileManager.default.attributesOfItem(atPath: launch.log.path)[.size]) as? NSNumber)?.uint64Value ?? 0
+        } else {
+            if !FileManager.default.fileExists(atPath: launch.log.path) { FileManager.default.createFile(atPath: launch.log.path, contents: nil) }
+            guard let handle = FileHandle(forWritingAtPath: launch.log.path) else {
+                throw Kapitsa.Failure(errorDescription: "Could not open \(engine.name)’s log at \(launch.log.path).")
+            }
+            existing = (try? handle.seekToEnd()) ?? 0
+            output = handle
+        }
+        var terminal: FileHandle?, device: FileHandle?
+        if launch.dashboard {
+            // A pseudo-terminal, so the engine draws its live dashboard; the app reads the live figures from it.
+            var master: Int32 = 0, slave: Int32 = 0
+            var size = winsize(ws_row: 40, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0)
+            guard openpty(&master, &slave, nil, nil, &size) == 0 else { throw Kapitsa.Failure(errorDescription: "Could not open a terminal for \(engine.name).") }
+            terminal = FileHandle(fileDescriptor: master, closeOnDealloc: true)
+            device = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
+            let reader = DashboardReader { [weak self] activity in
+                Task { @MainActor in self?.update(activity) }
+            }
+            terminal?.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty { handle.readabilityHandler = nil } else { reader.feed(data) }
+            }
+            var environment = launch.environment
+            environment["TERM"] = "xterm-256color"
+            environment["COLUMNS"] = "120"
+            environment["LINES"] = "40"
+            // /usr/bin/script gives the engine a terminal of its own as its controlling terminal (sized from this
+            // one); without that, Kapitsa draws a one-line status instead of its full dashboard.
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+            process.arguments = ["-q", "/dev/null", launch.executable.path] + launch.arguments
+            process.environment = environment
+            process.standardInput = device
+            process.standardOutput = device
+            process.standardError = device
+        } else {
+            process.executableURL = launch.executable
+            process.arguments = launch.arguments
+            process.environment = launch.environment
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output ?? FileHandle.nullDevice
+            process.standardError = output ?? FileHandle.nullDevice
+        }
+        stats = LogStats(engine: engine)
+        // An engine whose models record their vision part says no more about images than that.
+        if engine.supports(.recordsVision) { stats.readsImages = model.vision }
         logLines = []
         logOffset = existing
         clients.reset()
         live = LiveActivity()
+        requestedContext = settings.contextTokens ?? model.contextTokens(context)
         try process.run()
-        try? device.close()
+        try? device?.close()
+        try? output?.close()
         self.process = process
         self.terminal = terminal
-        record = ServerRecord(pid: process.processIdentifier, executable: binary.path, modelPath: model.path,
-                              modelName: model.name, apiId: apiId, context: context, port: port, log: log.path,
-                              logStart: existing, apiKey: key, fast: environment["KAPITSA_PROFILE"] == "fast")
+        record = ServerRecord(pid: process.processIdentifier, executable: launch.executable.path, modelPath: model.path,
+                              modelName: model.name, apiId: apiId, context: context, port: port, log: launch.log.path,
+                              logStart: existing, apiKey: settings.apiKey, fast: launch.fast, engine: engine)
         save()
         phase = .starting
-        trackEngine(of: process.processIdentifier)
+        // Behind the terminal wrapper, signals and statistics go to the engine, its child.
+        if launch.dashboard { trackEngine(of: process.processIdentifier) }
         memoryWarning = nil
         swapAtStart = SystemMemory.swapUsedGB()
         Prefs.choose(model)
@@ -427,50 +426,6 @@ final class ServerController: ObservableObject {
             throw Kapitsa.Failure(errorDescription: String(format: "Not enough free memory: %@ needs about %.0f GB and %.0f GB is free now, keeping %.0f GB for other apps. Close some apps, or turn off Memory Protection in Settings › Memory.", model.name, need, budget, Prefs.memoryMargin))
         }
         return budget
-    }
-
-    /// Starts a model Splash installed, with the Splash runtime found on this Mac. Its output goes to a log of
-    /// Nearloop's, which the app reads for finished requests as it reads Kapitsa's.
-    private func startSplash(_ model: LocalModel, context: String, port: Int, apiId: String, budget: Double?) throws {
-        guard let runtime = Splash.runtime ?? Splash.findRuntime() else {
-            throw Kapitsa.Failure(errorDescription: "Splash isn’t installed on this Mac anymore. Install the Splash app or `brew install incoai/tap/splash`, then refresh the Library.")
-        }
-        // "max" leaves the context to Splash: the model's native window when memory holds it.
-        let tokens = context == "max" ? nil : model.contextTokens(context)
-        let arguments = [runtime.launcher.path] + Splash.serveArguments(model, apiId: apiId, port: port, contextTokens: tokens, memoryGB: budget)
-        let logs = AppPaths.folder("logs")
-        let log = logs.appendingPathComponent("splash-\(port).log")
-        if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil) }
-        guard let output = FileHandle(forWritingAtPath: log.path) else { throw Kapitsa.Failure(errorDescription: "Could not open Splash’s log at \(log.path).") }
-        let existing = (try? output.seekToEnd()) ?? 0
-        let process = Process()
-        process.executableURL = runtime.python
-        process.arguments = ["-u"] + arguments
-        process.environment = Splash.environment()
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output
-        process.standardError = output
-        process.terminationHandler = { [weak self] finished in
-            Task { @MainActor in self?.processEnded(finished.terminationStatus) }
-        }
-        stats = LogStats()
-        stats.readsImages = model.vision
-        logLines = []
-        logOffset = existing
-        clients.reset()
-        live = LiveActivity()
-        try process.run()
-        try? output.close()
-        self.process = process
-        record = ServerRecord(pid: process.processIdentifier, executable: runtime.python.resolvingSymlinksInPath().path,
-                              modelPath: model.path, modelName: model.name, apiId: apiId, context: context, port: port,
-                              log: log.path, logStart: existing, apiKey: Prefs.apiKey, engine: .splash)
-        save()
-        phase = .starting
-        memoryWarning = nil
-        swapAtStart = SystemMemory.swapUsedGB()
-        Prefs.choose(model)
-        Prefs.lastContext = context
     }
 
     func stop() {
@@ -499,7 +454,7 @@ final class ServerController: ObservableObject {
         clear()
     }
 
-    /// Signals and statistics go to Kapitsa itself, the child of the terminal wrapper.
+    /// Signals and statistics go to the engine itself, the child of the terminal wrapper.
     private func trackEngine(of wrapper: Int32) {
         Task {
             for _ in 0..<40 {
@@ -527,17 +482,16 @@ final class ServerController: ObservableObject {
         live = LiveActivity()
         if let log = record?.log { readLog(log) }  // pick up the final lines before reporting
         let wasStopping = phase == .stopping, neverReady = phase == .starting
-        let modelPath = record?.modelPath, engine = record?.engine ?? .kapitsa
+        let modelPath = record?.modelPath, driver = (record?.engine ?? .kapitsa).driver
         clear()
-        // The terminal wrapper may exit cleanly even when Kapitsa fails, so a server that never became ready failed.
+        // The terminal wrapper may exit cleanly even when the engine fails, so a server that never became ready failed.
         if wasStopping || (!neverReady && [0, 2, 15, 130, 143].contains(code)) {
             phase = .stopped
         } else {
-            let hint = Kapitsa.reason(in: logLines) ?? logLines.last ?? ""
-            phase = .failed(hint.isEmpty ? "\(engine.name) exited with code \(code)." : hint.replacingOccurrences(of: "[kapitsa] ", with: ""))
-            // Kapitsa refused the model itself while loading: the Library shows the folder as Unsupported from now on.
-            if neverReady, engine == .kapitsa, let modelPath {
-                ModelScanner.rememberRefusal(of: modelPath, from: logLines)
+            let hint = driver.failure(in: logLines) ?? ""
+            phase = .failed(hint.isEmpty ? "\(driver.name) exited with code \(code)." : hint)
+            // The engine refused the model itself while loading: the Library shows it as Unsupported from now on.
+            if neverReady, let modelPath, driver.rememberRefusal(of: modelPath, from: logLines) {
                 Task { await AppStore.shared.scan() }
             }
         }
@@ -576,19 +530,22 @@ final class ServerController: ObservableObject {
                 processEnded(0)
                 return
             }
-            let splash = record.engine == .splash
-            if phase == .starting, await Self.healthy(record.port, ready: splash) {
+            let driver = (record.engine ?? .kapitsa).driver
+            if phase == .starting, await Self.healthy(record.port, readiness: driver.readiness) {
                 phase = .ready
-                // Splash says the context it serves once; Kapitsa logs its own.
-                if splash {
-                    let served = await Splash.servedStatus(port: record.port, apiKey: apiKey)
-                    if let context = served.context { stats.context = context }
-                    if let allocated = served.allocated { stats.allocated = allocated }
+                // An engine that doesn't log its context and memory says them once it's ready. The context asked
+                // for stays as the context; what memory lets a conversation have is the usable one.
+                let served = await driver.servedStatus(port: record.port, apiKey: apiKey)
+                if let usable = served.usableContext {
+                    if stats.context == nil { stats.context = requestedContext ?? usable }
+                    stats.usableContext = usable
                 }
+                if let allocated = served.allocated { stats.allocated = allocated }
             }
-            if phase == .ready, tick % 6 == 0, !(await Self.healthy(record.port, ready: splash)) { phase = .starting }
+            if phase == .ready, tick % 6 == 0, !(await Self.healthy(record.port, readiness: driver.readiness)) { phase = .starting }
             if tick % 4 == 0 {
-                processLabel = await Task.detached { Self.usage(record.pid, name: splash ? "Splash" : nil) }.value
+                let name = driver.name
+                processLabel = await Task.detached { Self.usage(record.pid, name: name) }.value
                 let (level, swap) = await Task.detached { (SystemMemory.pressure(), SystemMemory.swapUsedGB()) }.value
                 memoryWarning = level >= 4 ? "Critical memory pressure. Close other apps or load a smaller model."
                     : swap - swapAtStart > 1 ? String(format: "Swap increased by %.1f GB since load. Performance may degrade.", swap - swapAtStart)
@@ -602,10 +559,13 @@ final class ServerController: ObservableObject {
             if pid != 0 {
                 externalPort = port
                 externalHolder = offload.owns(port: port) ? "" : await Task.detached { Self.holder(pid) }.value
+                // iPhone Offload's server answers as Kapitsa's, so Kapitsa connects agents to it as to its own.
+                externalEngine = await Engines.serving(port: port, apiKey: Prefs.apiKey)
                 if case .failed = phase {} else { phase = .external }
                 processLabel = await Task.detached { Self.usage(pid) }.value
             } else if phase == .external {
                 phase = .stopped
+                externalEngine = nil
             }
         }
     }
@@ -620,7 +580,7 @@ final class ServerController: ObservableObject {
         guard let handle = FileHandle(forReadingAtPath: path) else { return }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
-        if size < logOffset { logOffset = 0; stats = LogStats(); logLines = [] }
+        if size < logOffset { logOffset = 0; stats = LogStats(engine: record?.engine ?? .kapitsa); logLines = [] }
         guard size > logOffset else { return }
         try? handle.seek(toOffset: logOffset)
         let data = handle.readData(ofLength: Int(min(size - logOffset, 2_000_000)))
@@ -672,7 +632,7 @@ final class ServerController: ObservableObject {
         // The settings come first in a run; a long run's later requests aren't needed for them.
         let data = handle.readData(ofLength: Int(min(end - start, 8_000_000)))
         let lines = String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
-        var replayed = LogStats()
+        var replayed = LogStats(engine: record?.engine ?? .kapitsa)
         for line in lines {
             if replayed.consume(line), var last = replayed.requests.popLast() {
                 last.client = "—"
@@ -685,14 +645,15 @@ final class ServerController: ObservableObject {
 
     // MARK: - System queries
 
-    /// Whether the server answers. Splash's /health answers while its engine still loads, so its /ready is asked.
-    nonisolated static func healthy(_ port: Int, ready: Bool = false) async -> Bool {
-        guard let url = URL(string: "http://127.0.0.1:\(port)/\(ready ? "ready" : "health")") else { return false }
+    /// Whether the server answers ready: by default Kapitsa's /health, else the address the engine names
+    /// (`EngineDriver.readiness`).
+    nonisolated static func healthy(_ port: Int, readiness: (path: String, status: String) = ("health", "ok")) async -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/\(readiness.path)") else { return false }
         var request = URLRequest(url: url)
         request.timeoutInterval = 1
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-        return object["status"] as? String == (ready ? "ready" : "ok")
+        return object["status"] as? String == readiness.status
     }
 
     nonisolated static func listener(_ port: Int) -> Int32 {

@@ -175,11 +175,15 @@ private struct AgentCard: View {
                 }
             }
             Text(agent.summary).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
-            if installed { contextNote }
+            let blocker = installed ? store.agentBlocker(agent.id) : nil
+            if let blocker {
+                Label(blocker, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if installed { contextNote }
             if installed {
                 HStack(spacing: 8) {
                     Button { store.launch(agent.id) } label: { Label("Open Project…", systemImage: "folder") }
-                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(store.launching != nil)
+                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(store.launching != nil || blocker != nil)
                     let recent = Prefs.recentProjects
                     if !recent.isEmpty {
                         Menu {
@@ -189,7 +193,7 @@ private struct AgentCard: View {
                                 }
                             }
                         } label: { Label("Recent", systemImage: "clock.arrow.circlepath") }
-                            .fixedSize().controlSize(.large).disabled(store.launching != nil)
+                            .fixedSize().controlSize(.large).disabled(store.launching != nil || blocker != nil)
                     }
                     Spacer()
                 }

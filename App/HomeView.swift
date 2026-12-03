@@ -5,7 +5,7 @@ struct HomeView: View {
     @ObservedObject var server = ServerController.shared
 
     var body: some View {
-        PageScaffold(title: "Nearloop", subtitle: "Local models for your coding agents, on your Mac. Powered by Kapitsa.") {
+        PageScaffold(title: "Nearloop", subtitle: "Local models for your coding agents, on your Mac. Powered by \(poweredBy).") {
             if let problem = Kapitsa.storageProblem() {
                 Label(problem, systemImage: "lock.trianglebadge.exclamationmark").foregroundStyle(.orange)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).card()
@@ -51,6 +51,13 @@ struct HomeView: View {
     }
 }
 
+extension HomeView {
+    /// The bundled Kapitsa, and every other engine with a model ready to load.
+    private var poweredBy: String {
+        Engines.list(Engine.allCases.filter { $0 == .kapitsa || store.engines.contains($0) }.map(\.name))
+    }
+}
+
 private struct ServerCard: View {
     @ObservedObject var store: AppStore
     @ObservedObject var server: ServerController
@@ -74,7 +81,7 @@ private struct ServerCard: View {
         return store.agentModel
     }
 
-    /// Kapitsa or Splash for the next load: switching picks the same model in the other engine when it has one.
+    /// The engine for the next load: switching picks the same model in the other engine when it has one.
     private var engineChoice: Binding<Engine> {
         Binding(get: { suggestion?.engine ?? .kapitsa }, set: { engine in
             if let model = store.model(like: suggestion, for: engine) { Prefs.choose(model); nextPath = model.path }
@@ -97,7 +104,7 @@ private struct ServerCard: View {
             Button("Open Library…") { store.page = .models }
         }
         .fixedSize()
-        .help("Pick the model Load starts, with Kapitsa or Splash")
+        .help("Pick the model Load starts, with \(Engines.list(store.engines.map(\.name), joiner: "or"))")
     }
 
     var body: some View {
@@ -331,20 +338,27 @@ struct AgentLaunchTile: View {
 
     var body: some View {
         let installed = store.agents[agent.id] != nil
+        // An agent the engine it would start on can't start: said on the tile, the whole reason on hover.
+        let blocker = installed ? store.agentBlocker(agent.id) : nil
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 AgentIcon(agent: agent, active: installed)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(agent.name).font(.headline).lineLimit(1)
-                    Text(status(installed)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if blocker != nil, let engine = store.agentEngine {
+                        Text("Not with \(engine.name)").font(.caption).foregroundStyle(.orange).lineLimit(1)
+                    } else {
+                        Text(status(installed)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
             }
+            .help(blocker ?? "")
             if installed {
                 HStack(spacing: 6) {
                     Button { store.launch(agent.id) } label: {
                         Label("Launch", systemImage: "play.fill").frame(maxWidth: .infinity)
-                    }.buttonStyle(.borderedProminent).disabled(store.launching != nil)
+                    }.buttonStyle(.borderedProminent).disabled(store.launching != nil || blocker != nil).help(blocker ?? "")
                     let recent = Prefs.recentProjects
                     if !recent.isEmpty {
                         Menu {
@@ -352,7 +366,7 @@ struct AgentLaunchTile: View {
                                 Button(URL(fileURLWithPath: path).lastPathComponent) { store.launch(agent.id, project: URL(fileURLWithPath: path)) }
                             }
                         } label: { Image(systemName: "clock.arrow.circlepath") }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Recent Projects")
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Recent Projects").disabled(blocker != nil)
                     }
                 }
             } else {

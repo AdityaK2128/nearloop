@@ -161,8 +161,8 @@ struct BenchmarksView: View {
         HStack(spacing: 10) {
             Picker("Model", selection: $pick) {
                 Text("Select Model").tag("")
-                // Benchmarks run Kapitsa's own bench, so Splash's models aren't offered.
-                ForEach(store.runnable.filter { $0.engine == .kapitsa }) { Text(pickerLabel($0)).tag($0.path) }
+                // Benchmarks run the engine's own bench, so only models of an engine that has one are offered.
+                ForEach(store.runnable.filter { $0.engine.supports(.benchmark) }) { Text(pickerLabel($0)).tag($0.path) }
             }.labelsHidden().fixedSize()
             Button("Run") {
                 if let model = store.model(at: pick) { store.runBenchmark(model) }
