@@ -14,7 +14,7 @@ struct ExperimentalView: View {
                      subtitle: "Experimental. Your iPhone runs the last layers of the model while your Mac runs the first, so long prompts are read faster. Replies are still written by the Mac.") {
             HowItWorks("How It Works", key: "offload", steps: [
                 .init(symbol: "cable.connector", title: "Connect",
-                      text: "Plug the iPhone in with a USB‑C cable, unlock it, and open the Tail Worker app once."),
+                      text: "Install the Tail Worker app on the iPhone with Xcode (How to Install, below), plug the iPhone in with a USB‑C cable, unlock it, and open the app once."),
                 .init(symbol: "square.stack.3d.up", title: "Pick a Model",
                       text: "Any MLX model in your Library whose layers the iPhone worker can run. Nearloop checks it for you."),
                 .init(symbol: "scissors", title: "Start",
@@ -64,7 +64,8 @@ struct ExperimentalView: View {
                 requirement("Tail Worker App", ok: offload.worker != nil,
                             value: offload.worker.map { "\($0.name) \($0.version)" },
                             missing: offload.phone == nil ? "—" : "Not installed",
-                            help: "getFaster’s iOS app, which runs the model’s last layers on the iPhone’s GPU.")
+                            help: "The iPhone app that runs the model’s last layers on the iPhone’s GPU. It isn’t on the App Store: you build it with Xcode.",
+                            install: Offload.workerSource)
                 Divider()
                 requirement("USB Network Link", ok: offload.usbAddress != nil,
                             value: offload.usbAddress.map { address in
@@ -80,7 +81,7 @@ struct ExperimentalView: View {
         }.card()
     }
 
-    private func requirement(_ title: String, ok: Bool, value: String?, missing: String, help: String) -> some View {
+    private func requirement(_ title: String, ok: Bool, value: String?, missing: String, help: String, install: URL? = nil) -> some View {
         HStack(spacing: 10) {
             Image(systemName: ok ? "checkmark.circle.fill" : (offload.checkedOnce ? "xmark.circle" : "circle.dotted"))
                 .foregroundStyle(ok ? .green : .secondary)
@@ -88,6 +89,7 @@ struct ExperimentalView: View {
             Text(ok ? (value ?? "") : (offload.checkedOnce ? missing : "Checking…"))
                 .foregroundStyle(ok ? .primary : .secondary).lineLimit(1).truncationMode(.middle)
             Spacer()
+            if !ok, offload.checkedOnce, let install { Link("How to Install", destination: install) }
         }
         .font(.callout).padding(.vertical, 8).help(help)
     }

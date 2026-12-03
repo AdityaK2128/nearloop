@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 /// Experimental: an iPhone runs the last layers of a model while the Mac runs the first, while a long prompt
-/// is read (prefill). Decode stays on the Mac. Built on the getFaster project: its Tail Worker app on the
+/// is read (prefill). Decode stays on the Mac. Built on the getFaster project: its Tail Worker app (nearloop-tail-worker) on the
 /// phone, its shard format, and its prefill hook, loaded into the user's installed oMLX by `offload/serve.py`.
 /// Nothing here is specific to one model or one phone: the shard is cut from whichever model is chosen, and
 /// how many layers go to the phone comes from the phone's own memory report and from measured speeds.
@@ -228,6 +228,8 @@ final class Offload: ObservableObject {
     private var job: Task<Void, Never>?
 
     nonisolated static let shardName = "nearloop.safetensors"
+    /// Where the Tail Worker app's source and install steps are: it isn't on the App Store, so people build it with Xcode.
+    static let workerSource = URL(string: "https://github.com/AdityaK2128/nearloop-tail-worker")!
 
     // MARK: - Paths
 
@@ -381,7 +383,7 @@ final class Offload: ObservableObject {
         return (found.first, others)
     }
 
-    /// getFaster's Tail Worker app on the phone, whatever bundle prefix it was signed with.
+    /// The Tail Worker app on the phone, whatever bundle prefix it was signed with (anyone's build ends in `.tailworker`).
     nonisolated static func findWorker(on phone: Phone) -> Worker? {
         guard let result = try? devicectl(["device", "info", "apps", "--device", phone.id], timeout: 60),
               let apps = result["apps"] as? [[String: Any]] else { return nil }
@@ -439,7 +441,7 @@ final class Offload: ObservableObject {
                 ? "Connect your iPhone with a cable, unlock it and tap Trust."
                 : "Connect and unlock your iPhone (\(unavailablePhones.joined(separator: ", ")) is known but not connected)."
         }
-        if worker == nil { return "Install the Tail Worker app on the iPhone (from the getFaster project, with Xcode)." }
+        if worker == nil { return "Install the Tail Worker app on the iPhone. Build it with Xcode: steps at \(Self.workerSource.absoluteString.replacingOccurrences(of: "https://", with: ""))." }
         return nil
     }
 
