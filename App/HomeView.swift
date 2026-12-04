@@ -156,9 +156,14 @@ private struct ServerCard: View {
                     Text(title).font(.title2.weight(.semibold)).lineLimit(1)
                     subtitle.font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 }
+                // The name and status keep room to be read, however many controls sit beside them.
+                .frame(minWidth: 240, alignment: .leading).layoutPriority(1)
                 Spacer(minLength: 20)
-                actions
+                if !server.canLoad { actions.fixedSize() }
             }
+            // Before a load the controls (engine, model, context, thinking, Load) get a row of their own under the
+            // name, lined up with it, so neither squeezes the other.
+            if server.canLoad { actions.padding(.leading, 28) }
             if server.owned {
                 Divider()
                 LiveStats(server: server)
