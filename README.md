@@ -70,6 +70,14 @@ Sources: [Kapitsa README, Models section](https://github.com/nace-ai/kapitsa/blo
 
 Other apps can use the running model too. The base URL is `http://127.0.0.1:8000/v1`, which is OpenAI-compatible (chat completions and responses) and Anthropic-compatible (messages); any API key works unless you set one in Settings. The model ID `local` always means the model loaded, and `/v1/models` lists every model in the Library: a request naming another one loads it in its place. For a model whose thinking can be set, the **Thinking** menu on Home sets it for every app's requests at once (Off, or a level the model offers), taking effect on the next request. With **Settings ▸ Server ▸ Allow Network Access**, other computers on your network use the Network URL shown on Home (this Mac's `.local` name). **Coding Agents ▸ Install Command** adds a `kapitsa` command to `~/.local/bin`, so `kapitsa claude`, `kapitsa opencode`, `kapitsa codex` or `kapitsa pi` start an agent on the running model from any terminal.
 
+### Remote Chat
+
+Chat with your models from your iPhone or any of your devices, wherever you are, with [Tailscale](https://tailscale.com) on the Mac and the device. Turn it on under **Remote Chat**, click **Pair a Device** and scan the code with the phone's camera (or open the address shown and type the six-digit code). It's a web page: **Share ▸ Add to Home Screen** gives it an app icon. Conversations are the same ones as on the Chat page, with pictures, documents (PDF, including scanned ones, Word, RTF and text files) and web search; the model runs on the Mac and loads when you send if none is loaded, and the phone can pick another one. Everything stays on the Mac.
+
+Remote Chat answers only this Mac and devices on your Tailscale network (or every network, if you allow that), and only devices you paired; remove one to sign it out. It keeps the Mac awake while it's on, but a MacBook still sleeps with its lid closed. For an https address, run `tailscale serve --bg 8780` once (the page shows the command with your port).
+
+The Chat page takes the same documents: drop them on it or use the paper clip.
+
 ### iPhone Offload (Experimental)
 
 Hidden by default: turn on **Settings › General › Show Experimental Features** to add it to the sidebar.
@@ -92,7 +100,7 @@ An iPhone can read part of a long prompt. While a prompt is prefilled, the Mac r
 
 ## Privacy
 
-Everything runs on your Mac. The app contacts the network only to download models you choose (from Hugging Face, through Kapitsa) and to search Hugging Face when you use that tab. In Chat, when web search is on and the model decides to search, Nearloop sends the search words to the search provider you chose and fetches the pages the model reads; your conversations stay on the Mac. Once a day it asks GitHub for the latest release, unless you turn that off in Settings › General; the request carries only the app's version. It has no accounts and no telemetry. The server listens only on this Mac unless you turn on network visibility.
+Everything runs on your Mac. Remote Chat, when you turn it on, serves your chats to the devices you pair, over your own Tailscale network. The app contacts the network only to download models you choose (from Hugging Face, through Kapitsa) and to search Hugging Face when you use that tab. In Chat, when web search is on and the model decides to search, Nearloop sends the search words to the search provider you chose and fetches the pages the model reads; your conversations stay on the Mac. Once a day it asks GitHub for the latest release, unless you turn that off in Settings › General; the request carries only the app's version. It has no accounts and no telemetry. The server listens only on this Mac unless you turn on network visibility.
 
 ## Building
 

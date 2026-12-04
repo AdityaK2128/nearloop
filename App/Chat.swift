@@ -32,7 +32,7 @@ enum ThinkingLevel: String, CaseIterable, Identifiable {
         case .auto:
             guard let message else { return false }
             let text = message.text.lowercased()
-            if !message.images.isEmpty || text.count > 280 || text.contains("```") { return true }
+            if !message.images.isEmpty || !(message.files ?? []).isEmpty || text.count > 280 || text.contains("```") { return true }
             if text.range(of: #"[0-9]\s*[-+*/^=]\s*[0-9(]"#, options: .regularExpression) != nil { return true }
             let reasoning = ["why", "how does", "how do", "how would", "how can", "explain", "compare", "difference between", "versus", " vs ",
                              "plan", "design", "solve", "prove", "calculate", "debug", "fix", "optimi", "analy", "step by step", "should i",
@@ -95,6 +95,8 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     /// The sidecar's description of each image, when the model couldn't read them: the model gets these in the
     /// images' place, in this turn and every later one.
     var imageDescriptions: [String]?
+    /// Documents the user attached (PDFs and the like); optional, so older chats load.
+    var files: [ChatFile]?
     var toolCalls: [ChatToolCall] = []
     var toolCallID: String?
     var steps: [ChatStep] = []
@@ -180,6 +182,9 @@ final class ChatStore: ObservableObject {
 
     func delete(_ id: UUID) {
         if generating == id { stop() }
+        if let conversation = conversations.first(where: { $0.id == id }) {
+            Attachments.remove(conversation.messages.flatMap { $0.files ?? [] })
+        }
         conversations.removeAll { $0.id == id }
         try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent("\(id.uuidString).json"))
         if selectedID == id { selectedID = conversations.first?.id }
@@ -198,8 +203,14 @@ final class ChatStore: ObservableObject {
     // MARK: Sending
 
     /// From the Chat page: into the open conversation, or a new one that becomes the open one.
-    func send(_ text: String, images: [Data]) {
-        if let id = post(text, images: images, into: selectedID, quick: false) { selectedID = id }
+    func send(_ text: String, images: [Data], files: [ChatFile] = []) {
+        if let id = post(text, images: images, files: files, into: selectedID, quick: false) { selectedID = id }
+    }
+
+    /// From a paired phone (Remote): into the conversation it has open, or a new one, leaving this Mac's Chat
+    /// page where it is. Nil when a reply is being written already.
+    func sendRemote(_ text: String, images: [Data], files: [ChatFile], into target: UUID?) -> UUID? {
+        post(text, images: images, files: files, into: target, quick: false)
     }
 
     /// From the Quick Chat window: into its conversation while that is recent, else a new one.
@@ -208,20 +219,22 @@ final class ChatStore: ObservableObject {
         if let id = post(text, images: images, into: recent ? quickID : nil, quick: true) { quickID = id }
     }
 
-    private func post(_ text: String, images: [Data], into target: UUID?, quick: Bool) -> UUID? {
+    private func post(_ text: String, images: [Data], files: [ChatFile] = [], into target: UUID?, quick: Bool) -> UUID? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !text.isEmpty || !images.isEmpty else { return nil }
+        guard !busy, !text.isEmpty || !images.isEmpty || !files.isEmpty else { return nil }
         let id: UUID
         if let target, index(of: target) != nil {
             id = target
         } else {
             var conversation = Conversation()
-            conversation.title = Self.title(for: text.isEmpty ? "Image" : text)
+            conversation.title = Self.title(for: !text.isEmpty ? text : files.first?.name ?? "Image")
             conversations.insert(conversation, at: 0)
             id = conversation.id
         }
         guard let index = index(of: id) else { return nil }
-        conversations[index].messages.append(ChatMessage(role: .user, text: text, images: images))
+        var message = ChatMessage(role: .user, text: text, images: images)
+        if !files.isEmpty { message.files = files }
+        conversations[index].messages.append(message)
         conversations[index].updated = Date()
         moveToTop(id)
         save(id)
@@ -408,13 +421,19 @@ final class ChatStore: ObservableObject {
     }
 
     /// A user message as text for the model: its words, and in place of images it couldn't read, their descriptions.
-    nonisolated static func textWithDescriptions(_ message: ChatMessage) -> String {
-        guard let descriptions = message.imageDescriptions, !descriptions.isEmpty else { return message.text }
-        let notes = descriptions.enumerated().map { index, description in
+    nonisolated static func textWithDescriptions(_ message: ChatMessage, fileLimit: Int = 0) -> String {
+        var parts = message.text.isEmpty ? [] : [message.text]
+        if let files = message.files, !files.isEmpty { parts.append(Attachments.prompt(files, limit: fileLimit)) }
+        let descriptions = message.imageDescriptions ?? []
+        parts += descriptions.enumerated().map { index, description in
             "[Attached image\(descriptions.count > 1 ? " \(index + 1)" : ""), as described by \(ImageSidecar.modelName), a vision model running alongside you: \(description)]"
         }
-        return (message.text.isEmpty ? notes : [message.text] + notes).joined(separator: "\n\n")
+        return parts.joined(separator: "\n\n")
     }
+
+    /// The characters of attached documents one message may give the model: a little over half the context, so
+    /// the question, the conversation and the reply still fit.
+    static var fileLimit: Int { Int(Double(contextTokens ?? 32_768) * 3.3 * 0.55) }
 
     /// Chat suits 64K of context; a model with less gets its largest preset.
     nonisolated static func context(_ model: LocalModel) -> String {
@@ -536,13 +555,14 @@ final class ChatStore: ObservableObject {
         for message in conversation.messages {
             switch message.role {
             case .user:
+                let text = Self.textWithDescriptions(message, fileLimit: Self.fileLimit)
                 if message.images.isEmpty || message.imageDescriptions != nil {
-                    messages.append(["role": "user", "content": Self.textWithDescriptions(message)])
+                    messages.append(["role": "user", "content": text])
                 } else {
                     var parts: [[String: Any]] = message.images.map {
                         ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\($0.base64EncodedString())"]]
                     }
-                    if !message.text.isEmpty { parts.append(["type": "text", "text": message.text]) }
+                    if !text.isEmpty { parts.append(["type": "text", "text": text]) }
                     messages.append(["role": "user", "content": parts])
                 }
             case .assistant:
@@ -686,7 +706,7 @@ final class ChatStore: ObservableObject {
         // Earlier turns: what the user asked and what was answered, without the tool traffic.
         for message in conversation.messages[..<lastUser] {
             if message.role == .user {
-                let text = Self.textWithDescriptions(message)
+                let text = Self.textWithDescriptions(message, fileLimit: Self.fileLimit)
                 messages.append(["role": "user", "content": text.isEmpty ? "(an image)" : text])
             } else if message.role == .assistant, message.toolCalls.isEmpty, !message.text.isEmpty {
                 messages.append(["role": "assistant", "content": message.text])
@@ -710,7 +730,7 @@ final class ChatStore: ObservableObject {
             }
         }
         let question = conversation.messages.indices.contains(lastUser) ? conversation.messages[lastUser] : nil
-        var ask = question.map(Self.textWithDescriptions) ?? ""
+        var ask = question.map { Self.textWithDescriptions($0, fileLimit: Self.fileLimit) } ?? ""
         if lines.isEmpty && images.isEmpty {
             ask += searchFailed
                 ? "\n\n(Web search wasn’t working just now, so nothing could be checked online. Answer from what you know, and say clearly that recent details may be out of date.)"

@@ -34,6 +34,7 @@ struct MainWindow: View {
                     switch store.page {
                     case .home: HomeView()
                     case .chat: ChatView()
+                    case .remote: RemoteView()
                     case .settings: SettingsPage()
                     case .discover: DiscoverView()
                     case .models: ModelsView()
@@ -297,6 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             QuickChatHotKey.shared.register()
             await AppStore.shared.bootstrap()
+            RemoteAccess.shared.startIfEnabled()
         }
     }
 

@@ -1,0 +1,172 @@
+import AppKit
+import SwiftUI
+
+/// Remote Chat: turn it on, pair a phone, see the paired devices.
+struct RemoteView: View {
+    @ObservedObject var remote = RemoteAccess.shared
+    @ObservedObject var server = ServerController.shared
+
+    var body: some View {
+        PageScaffold(title: "Remote Chat",
+                     subtitle: "Chat with your models from your iPhone or any of your devices, wherever you are, through Tailscale. Chats, pictures and files stay on this Mac, in the same history as Chat.") {
+            HowItWorks("How It Works", key: "remote", steps: [
+                .init(symbol: "point.3.connected.trianglepath.dotted", title: "Tailscale",
+                      text: "Install Tailscale on this Mac and your iPhone and sign in to the same account on both. It connects them privately, from anywhere."),
+                .init(symbol: "power", title: "Turn It On",
+                      text: "Turn on Remote Chat below. This Mac answers only devices on your Tailscale network, and only ones you pair."),
+                .init(symbol: "qrcode", title: "Pair",
+                      text: "Click Pair a Device and scan the code with your iPhone’s camera. Then Share › Add to Home Screen for an app icon."),
+                .init(symbol: "bubble.left.and.text.bubble.right", title: "Chat",
+                      text: "Send messages, photos and PDFs; search the web. The model runs here, and loads when you send if none is loaded."),
+            ])
+            statusCard
+            if remote.listening != nil { pairCard }
+            devicesCard
+            optionsCard
+        }
+    }
+
+    // MARK: Status
+
+    private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Toggle(isOn: Binding(get: { remote.enabled }, set: { remote.setEnabled($0) })) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Remote Chat").font(.title3.weight(.semibold))
+                    Text(statusLine).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            if let error = remote.error {
+                Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+            }
+            if remote.listening != nil {
+                Divider()
+                if let tailscale = remote.tailscale {
+                    addressRow("Address", remote.address ?? "")
+                    if tailscale.name != nil, let port = remote.listening { addressRow("Tailscale IP", "http://\(tailscale.ip):\(port)") }
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Tailscale isn’t connected on this Mac", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        Text("Install Tailscale, sign in, and connect. Remote Chat finds it within a few seconds. Until then, devices on this Mac’s own network can reach it only if Allow Other Networks is on.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Link("Get Tailscale", destination: URL(string: "https://tailscale.com/download")!).font(.callout)
+                    }
+                }
+            }
+        }
+        .card()
+    }
+
+    private var statusLine: String {
+        guard remote.enabled else { return "Off. Turn it on to chat from your other devices." }
+        guard let port = remote.listening else { return "Couldn’t start." }
+        let model = server.phase == .ready ? (server.record?.modelName).map { "\($0) is loaded." } : "No model is loaded; one loads when you send."
+        return "On, port \(port). \(model ?? "")"
+    }
+
+    private func addressRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+            Text(value).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+            Spacer()
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(value, forType: .string)
+            } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.borderless).help("Copy")
+        }
+    }
+
+    // MARK: Pairing
+
+    private var pairCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Pair a Device", detail: "A code works for ten minutes, for any number of your devices.") {
+                if remote.pairingCode == nil {
+                    Button("Pair a Device") { remote.newPairingCode() }.buttonStyle(.borderedProminent)
+                } else {
+                    Button("Done") { remote.endPairing() }
+                }
+            }
+            if let code = remote.pairingCode, let url = remote.pairingURL {
+                HStack(alignment: .top, spacing: 24) {
+                    if let image = RemoteAccess.qrCode(url, size: 180) {
+                        Image(nsImage: image).interpolation(.none).resizable().frame(width: 180, height: 180)
+                            .padding(10).background(RoundedRectangle(cornerRadius: 12).fill(.white))
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Scan with your iPhone’s camera.").font(.headline)
+                        Text("Or open this address on the device and enter the code:").foregroundStyle(.secondary)
+                        Text(remote.address ?? "").font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        Text(code.prefix(3) + " " + code.suffix(3)).font(.system(size: 34, weight: .semibold, design: .monospaced))
+                        if let until = remote.pairingUntil {
+                            Text("Works until \(until.formatted(date: .omitted, time: .shortened)).").font(.callout).foregroundStyle(.secondary)
+                        }
+                        Text("Added to the Home Screen, the page asks once more for a code: use this one.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .card()
+    }
+
+    // MARK: Devices
+
+    private var devicesCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "Paired Devices", detail: remote.devices.isEmpty ? "None yet." : "Remove a device to sign it out.")
+            ForEach(remote.devices) { device in
+                HStack {
+                    Image(systemName: symbol(device.name)).frame(width: 22).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(device.name)
+                        Text(seen(device)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Remove") { remote.remove(device) }
+                }
+                if device.id != remote.devices.last?.id { Divider() }
+            }
+        }
+        .card()
+    }
+
+    private func symbol(_ name: String) -> String {
+        switch name {
+        case "iPhone": return "iphone"
+        case "iPad": return "ipad"
+        case "Mac": return "laptopcomputer"
+        default: return "desktopcomputer"
+        }
+    }
+
+    private func seen(_ device: RemoteDevice) -> String {
+        let added = "Paired \(device.added.formatted(date: .abbreviated, time: .omitted))"
+        guard let last = device.lastSeen else { return added }
+        return added + " · last used \(last.formatted(.relative(presentation: .named)))"
+    }
+
+    // MARK: Options
+
+    private var optionsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "Options")
+            Toggle("Keep This Mac Awake While Remote Chat Is On", isOn: $remote.keepAwake)
+            Text("The display can still sleep. A MacBook sleeps when its lid is closed whatever this says, unless it is plugged in with an external display; leave the lid open and plugged in while you’re out.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            Toggle("Allow Other Networks", isOn: $remote.otherNetworks)
+            Text("Off, only devices on your Tailscale network and this Mac can reach Remote Chat. On, devices on any network this Mac is on can reach it too, such as your home Wi‑Fi. Either way, only paired devices can use it.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let name = remote.tailscale?.name, let port = remote.listening {
+                Divider()
+                Text("HTTPS (optional)").font(.headline)
+                Text("For an address that starts with https, run this once in Terminal, then open https://\(name) on your devices:")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: "tailscale serve --bg \(port)").font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            }
+        }
+        .card()
+    }
+}

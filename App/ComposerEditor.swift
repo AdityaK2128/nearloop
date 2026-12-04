@@ -15,6 +15,8 @@ struct ComposerEditor: NSViewRepresentable {
     var focus: Int
     var onSend: () -> Void
     var onImages: ([Data]) -> Void
+    /// Documents dropped or pasted (PDFs, Word, text files): their URLs, to be read as attachments.
+    var onFiles: ([URL]) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -98,6 +100,8 @@ final class ComposerTextView: NSTextView {
         let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
         let imageFiles = urls.filter { url in UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true }
         images += imageFiles.compactMap(ChatStore.jpeg(from:))
+        let documents = urls.filter(isDocument)
+        if !documents.isEmpty { coordinator?.parent.onFiles(documents) }
         // 2. Image data (copied in Preview, dragged out of a page) when no file came with it.
         if images.isEmpty, urls.isEmpty, !(textWins && hasText(pasteboard)), pasteboard.canReadObject(forClasses: [NSImage.self]),
            let image = NSImage(pasteboard: pasteboard), let data = ChatStore.jpeg(from: image) {
@@ -108,7 +112,7 @@ final class ComposerTextView: NSTextView {
         let promised = receivers.filter { $0.fileTypes.contains { UTType($0)?.conforms(to: .image) == true } }
         for receiver in promised { receive(receiver) }
         if !images.isEmpty { coordinator?.parent.onImages(images) }
-        return !images.isEmpty || !promised.isEmpty
+        return !images.isEmpty || !promised.isEmpty || !documents.isEmpty
     }
 
     private func receive(_ receiver: NSFilePromiseReceiver) {
@@ -123,6 +127,12 @@ final class ComposerTextView: NSTextView {
         }
     }
 
+    /// A file Chat reads as a document attachment: a PDF, Word, RTF or text file, not a folder.
+    private func isDocument(_ url: URL) -> Bool {
+        guard url.isFileURL, !url.hasDirectoryPath, let type = UTType(filenameExtension: url.pathExtension) else { return false }
+        return !type.conforms(to: .image) && Attachments.documentTypes.contains { type.conforms(to: $0) }
+    }
+
     private func hasText(_ pasteboard: NSPasteboard) -> Bool {
         (pasteboard.types ?? []).contains(where: { $0 == .string || $0 == .rtf || $0.rawValue == "public.utf8-plain-text" })
     }
@@ -134,7 +144,7 @@ final class ComposerTextView: NSTextView {
             if receivers.contains(where: { $0.fileTypes.contains { UTType($0)?.conforms(to: .image) == true } }) { return true }
         }
         let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
-        if urls.contains(where: { UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true }) { return true }
+        if urls.contains(where: { UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true || isDocument($0) }) { return true }
         return urls.isEmpty && !(textWins && hasText(pasteboard)) && pasteboard.canReadObject(forClasses: [NSImage.self])
     }
 

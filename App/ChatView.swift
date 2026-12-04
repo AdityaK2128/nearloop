@@ -270,6 +270,12 @@ struct UserBubble: View {
         HStack {
             Spacer(minLength: 90)
             VStack(alignment: .trailing, spacing: 8) {
+                if let files = message.files, !files.isEmpty {
+                    ForEach(files) { file in
+                        Button { NSWorkspace.shared.open(Attachments.url(of: file)) } label: { FileChip(file: file) }
+                            .buttonStyle(.plain).help("Open \(file.name)")
+                    }
+                }
                 if !message.images.isEmpty {
                     HStack(spacing: 8) {
                         ForEach(Array(message.images.enumerated()), id: \.offset) { _, data in
@@ -561,11 +567,28 @@ private struct Composer: View {
     @ObservedObject var server = ServerController.shared
     @State private var draft = ""
     @State private var images: [Data] = []
+    @State private var files: [ChatFile] = []
+    /// Documents being read now, and the last one that couldn't be.
+    @State private var reading = 0
+    @State private var fileError: String?
     /// Bumped whenever the field should take the keyboard.
     @State private var focus = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !files.isEmpty || reading > 0 || fileError != nil {
+                HStack(spacing: 8) {
+                    ForEach(files) { file in
+                        ZStack(alignment: .topTrailing) {
+                            FileChip(file: file)
+                            Button { files.removeAll { $0.id == file.id }; Attachments.remove([file]) } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).foregroundStyle(.white, .black.opacity(0.6)).offset(x: 5, y: -5)
+                        }
+                    }
+                    if reading > 0 { ProgressView().controlSize(.small); Text("Reading…").font(.caption).foregroundStyle(.secondary) }
+                    if let fileError { Text(fileError).font(.caption).foregroundStyle(.red).lineLimit(2) }
+                }
+            }
             if !images.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(Array(images.enumerated()), id: \.offset) { index, data in
@@ -589,12 +612,12 @@ private struct Composer: View {
                     Text("Message").font(.body).foregroundStyle(.tertiary).padding(.horizontal, 5).padding(.vertical, 6).allowsHitTesting(false)
                 }
                 // Images dropped or pasted into the field become attachments (ComposerEditor); Return sends.
-                ComposerEditor(text: $draft, focus: focus, onSend: send, onImages: { images += $0 })
+                ComposerEditor(text: $draft, focus: focus, onSend: send, onImages: { images += $0 }, onFiles: { $0.forEach(read) })
                     .padding(.vertical, 6)
             }
             .frame(minHeight: 34, maxHeight: 200).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Button { attach() } label: { Image(systemName: "paperclip") }.buttonStyle(.borderless).help("Attach Images")
+                Button { attach() } label: { Image(systemName: "paperclip") }.buttonStyle(.borderless).help("Attach Images or Documents")
                 Button { chat.webSearch.toggle() } label: { Chip(title: "Search", symbol: "globe", on: chat.webSearch) }
                     .buttonStyle(.plain).help("Let the model search the web, read pages and find images (\(WebSearch.provider.title))")
                 ThinkingMenu(chat: chat)
@@ -638,22 +661,42 @@ private struct Composer: View {
         .onChange(of: chat.selectedID) { _, _ in focus += 1 }
     }
 
-    private var canSend: Bool { !chat.busy && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty) }
+    private var canSend: Bool {
+        !chat.busy && reading == 0 && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty || !files.isEmpty)
+    }
 
     private func send() {
         guard canSend else { return }
-        chat.send(draft, images: images)
+        chat.send(draft, images: images, files: files)
         draft = ""
         images = []
+        files = []
+        fileError = nil
     }
 
     private func attach() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
+        panel.allowedContentTypes = [.image] + Attachments.documentTypes
         panel.allowsMultipleSelection = true
-        panel.message = "Choose images for the model to look at."
+        panel.message = "Choose images or documents (PDF, Word, text) for the model to read."
         guard panel.runModal() == .OK else { return }
-        images += panel.urls.compactMap(ChatStore.jpeg(from:))
+        for url in panel.urls {
+            if Attachments.isImage(url.lastPathComponent) { if let jpeg = ChatStore.jpeg(from: url) { images.append(jpeg) } } else { read(url) }
+        }
+    }
+
+    /// Reads a document off the main thread (a scanned PDF takes about a second a page).
+    private func read(_ url: URL) {
+        reading += 1
+        fileError = nil
+        Task {
+            let result = await Task.detached { Result { try Attachments.read(url) } }.value
+            reading -= 1
+            switch result {
+            case .success(let file): files.append(file)
+            case .failure(let error): fileError = error.localizedDescription
+            }
+        }
     }
 
     /// A drop on the composer outside the field: image data under any image type (a file promise's contents, a
@@ -671,10 +714,40 @@ private struct Composer: View {
             }
         } else {
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url, let data = ChatStore.jpeg(from: url) else { return }
-                Task { @MainActor in images.append(data) }
+                guard let url else { return }
+                if Attachments.isImage(url.lastPathComponent) {
+                    guard let data = ChatStore.jpeg(from: url) else { return }
+                    Task { @MainActor in images.append(data) }
+                } else {
+                    Task { @MainActor in read(url) }
+                }
             }
         }
+    }
+}
+
+/// An attached document: its icon, name, and kind with its page count.
+struct FileChip: View {
+    let file: ChatFile
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: file.kind == "PDF" ? "doc.richtext" : "doc.text").font(.system(size: 18)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(file.name).font(.callout).lineLimit(1).truncationMode(.middle)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .frame(maxWidth: 260, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
+    }
+
+    private var detail: String {
+        var parts = [file.kind]
+        if let pages = file.pages { parts.append("\(pages) page\(pages == 1 ? "" : "s")") }
+        if file.scanned == true { parts.append("scanned") }
+        return parts.joined(separator: " · ")
     }
 }
 

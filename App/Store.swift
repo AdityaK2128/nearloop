@@ -3,12 +3,13 @@ import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
     // Sidebar order: what's happening now and what happened, then the models, then the agents that use them.
-    case home, chat, usage, models, discover, benchmarks, agents, experimental, settings
+    case home, chat, remote, usage, models, discover, benchmarks, agents, experimental, settings
     var id: String { rawValue }
     var title: String {
         switch self {
         case .home: return "Home"
         case .chat: return "Chat"
+        case .remote: return "Remote Chat"
         case .usage: return "Usage"
         case .models: return "Library"
         case .discover: return "Discover"
@@ -22,6 +23,7 @@ enum Page: String, CaseIterable, Identifiable {
         switch self {
         case .home: return "house"
         case .chat: return "bubble.left.and.bubble.right"
+        case .remote: return "iphone.radiowaves.left.and.right"
         case .usage: return "chart.bar.xaxis"
         case .models: return "square.stack.3d.up"
         case .discover: return "sparkle.magnifyingglass"
@@ -34,7 +36,7 @@ enum Page: String, CaseIterable, Identifiable {
     /// The sidebar group; nil for the overview pages at the top.
     var section: String? {
         switch self {
-        case .home, .chat, .usage: return nil
+        case .home, .chat, .remote, .usage: return nil
         case .models, .discover, .benchmarks: return "Models"
         case .agents: return "Agents"
         case .experimental: return "Experimental"
