@@ -127,6 +127,11 @@ enum Catalog {
         return Details(repo: json["repo"] as? String, speedups: speedups, drafters: drafters)
     }
 
+    /// Kapitsa drafts this family's tokens with a trained network: its MTP heads, a DFlash drafter or another drafter.
+    static func drafted(_ details: Details?) -> Bool {
+        details?.speedups.contains { $0 != "Prompt lookup" } ?? false
+    }
+
     static func fits(_ variant: CatalogVariant) -> Bool { Kapitsa.fitLabel(gigabytes: variant.gigabytes).hasPrefix("Fits") }
 
     /// Whether Kapitsa's own description of a family presents it for coding or agents.
@@ -136,13 +141,19 @@ enum Catalog {
 
     /// The model to suggest first on this Mac, decided from Kapitsa's catalog rather than a fixed list: the
     /// largest variant that fits this Mac's memory (each family's default, or its variant for smaller Macs),
-    /// preferring families Kapitsa describes for coding or agents.
-    static func recommended(_ families: [CatalogFamily]) -> CatalogVariant? {
+    /// preferring families Kapitsa describes for coding or agents, and of those the ones Kapitsa runs with a trained
+    /// drafter (MTP heads or a DFlash drafter, from `details`), which write fastest; prompt lookup alone doesn't count.
+    /// Nil while the details are still being read and none of those is known yet, so the pick doesn't change under
+    /// the reader.
+    static func recommended(_ families: [CatalogFamily], details: [String: Details], loading: Bool) -> CatalogVariant? {
         let candidates = families.flatMap { family in
             ([family.defaultVariant].compactMap { $0 } + family.variants.filter(\.forSmallerMacs))
-                .filter(fits).map { (variant: $0, coding: codingOriented(family)) }
+                .filter(fits).map { (variant: $0, coding: codingOriented(family), drafted: drafted(details[family.id])) }
         }
-        let pool = candidates.contains(where: \.coding) ? candidates.filter(\.coding) : candidates
+        let preferred = candidates.contains(where: \.coding) ? candidates.filter(\.coding) : candidates
+        let drafted = preferred.filter(\.drafted)
+        if drafted.isEmpty && loading { return nil }
+        let pool = drafted.isEmpty ? preferred : drafted
         return pool.max { $0.variant.gigabytes < $1.variant.gigabytes }?.variant
     }
 }

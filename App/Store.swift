@@ -242,7 +242,7 @@ final class AppStore: ObservableObject {
         await loadCatalogTypes()
     }
 
-    private var loadingDetails = false
+    @Published private var loadingDetails = false
 
     /// Each family's repository and speed-ups, looked up for its default variant. Each lookup asks Hugging Face
     /// for the current revision, so a few run at a time and a failed one is tried once more; whatever is still
@@ -271,7 +271,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    var recommended: CatalogVariant? { Catalog.recommended(catalog) }
+    var recommended: CatalogVariant? { Catalog.recommended(catalog, details: catalogDetails, loading: loadingDetails) }
 
     /// Reads each catalog repository's model_type once (then from UserDefaults) and keeps the set of the ones the
     /// engine's catalog has now. Called after the catalog details, which name the repositories.
