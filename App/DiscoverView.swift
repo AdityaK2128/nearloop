@@ -283,7 +283,7 @@ private struct HuggingFaceSection: View {
                 Spacer()
                 if !results.isEmpty { Text("\(shown.count) of \(results.count) results").font(.caption).foregroundStyle(.secondary) }
             }
-            Text("Compatible means Kapitsa can download it: a Qwen3.5-family MLX model (4- to 8-bit or BF16) from any repository, or another family the engine in use has in its Kapitsa Catalog, from the repository the catalog names, as the catalog's own build.")
+            Text("Compatible means Kapitsa can download it: a Qwen 3.5 or later (Qwen 4 included) MLX model, 4- to 8-bit or BF16, from any repository, or another family the engine in use has in its Kapitsa Catalog, from the repository the catalog names, as the catalog's own build.")
                 .font(.caption).foregroundStyle(.secondary)
             if searching { ProgressView().frame(maxWidth: .infinity).padding() }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }

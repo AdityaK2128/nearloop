@@ -113,9 +113,18 @@ struct LocalModel: Identifiable, Hashable {
     }
 }
 
-/// Classifies model folders and GGUF files the way the bundled Kapitsa (0.2.40) accepts them, without loading weights.
+/// Classifies model folders and GGUF files the way the bundled Kapitsa accepts them, without loading weights.
 enum ModelScanner {
-    static let qwenTypes: Set<String> = ["qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text", "qwen4_exp", "qwen4_exp_text"]
+    /// A Qwen model type Kapitsa runs: Qwen 3.5 and every later version (qwen3_5, qwen3_5_moe, qwen4_exp, qwen4_moe…,
+    /// with or without _text), read from the version in the type rather than kept as a list, so a Qwen Kapitsa adds
+    /// counts without an app update. Kapitsa's own check at load refuses a variant it can't run, and the Library
+    /// remembers that (rememberRefusal). Earlier Qwens (qwen3, qwen2_5_vl, qwen3_next) aren't Kapitsa's.
+    static func isQwen(_ type: String) -> Bool {
+        let parts = type.split(separator: "_")
+        guard let first = parts.first, first.hasPrefix("qwen"), let major = Int(first.dropFirst(4)) else { return false }
+        let minor = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+        return major > 3 || (major == 3 && minor >= 5)
+    }
     static let otherTypes: Set<String> = ["nemotron_h", "flint", "dory", "hy_v4_flash", "inkling2_loop"]
     static let otherClasses = ["NemotronH", "Dory", "Flint", "Clover", "HYV4Flash", "Inkling2Loop"]
     static let ggufArchitectures: Set<String> = ["qwen35", "qwen35moe", "flint"]
@@ -411,7 +420,7 @@ enum ModelScanner {
 
     static func family(_ config: [String: Any]) -> String? {
         let type = config["model_type"] as? String ?? ""
-        if qwenTypes.contains(type) { return "qwen" }
+        if isQwen(type) { return "qwen" }
         let classes = ((config["architectures"] as? [String]) ?? []).joined(separator: " ")
         if otherTypes.contains(type) || otherClasses.contains(where: { classes.contains($0) }) { return "other" }
         return nil

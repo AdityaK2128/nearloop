@@ -193,7 +193,7 @@ enum HuggingFace {
             struct Base: Decodable, Hashable { let id: String }
         }
 
-        var modelType: String? { config?.modelType ?? tags?.first { ModelScanner.qwenTypes.contains($0) || ModelScanner.otherTypes.contains($0) } }
+        var modelType: String? { config?.modelType ?? tags?.first { ModelScanner.isQwen($0) || ModelScanner.otherTypes.contains($0) } }
         /// Bits per weight of the quantized layers, from the config; else from a "4-bit"-style tag.
         var bits: Int? {
             config?.quantization?.bits ?? tags?.lazy.compactMap { $0.hasSuffix("-bit") ? Int($0.dropLast(4)) : nil }.first
@@ -345,7 +345,7 @@ enum HuggingFace {
             if types.contains(ModelScanner.familyType(type)) {
                 return Details(bytes: bytes, problem: "Kapitsa runs \(type) models. Nearloop downloads this family as the catalog's own build, from the repository the catalog names: look under Kapitsa Catalog.")
             }
-            return Details(bytes: bytes, problem: "Unsupported architecture: \(type). The engine in use has no \(type) model in its catalog; Hugging Face downloads of other families take Qwen3.5-family MLX models.")
+            return Details(bytes: bytes, problem: "Unsupported architecture: \(type). The engine in use has no \(type) model in its catalog; Hugging Face downloads of other families take MLX models of Qwen 3.5 or later.")
         }
         var result = Details(bytes: bytes, problem: ModelScanner.quantizationError(config))
         result.vision = config["vision_config"] != nil
