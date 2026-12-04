@@ -854,6 +854,12 @@ extension ServerController {
         return "http://\(host):\(record.port)"
     }
 
+    /// The thinking level Home sets for the loaded model, which every request gets; nil leaves each app's own.
+    var thinkingLevel: String? {
+        guard let record, let model = AppStore.shared.model(at: record.modelPath) else { return nil }
+        return Thinking.level(for: model)
+    }
+
     /// Returns once no model is being loaded for an app.
     func settled() async {
         while let switching { _ = try? await switching.value }

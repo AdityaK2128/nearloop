@@ -116,6 +116,9 @@ protocol EngineDriver {
     var library: (path: String, title: String)? { get }
     /// A model's page on the web, when the engine knows where it came from.
     func modelPage(_ model: LocalModel) -> URL?
+    /// How the model's thinking can be set, from its files; nil when it can't be. Reads files: `Thinking.options`
+    /// keeps the answer.
+    func thinking(of model: LocalModel) -> ThinkingOptions?
 
     // Serving
     func launch(_ model: LocalModel, _ settings: ServeSettings) throws -> ServeLaunch
@@ -146,6 +149,7 @@ extension EngineDriver {
     func installedModels() -> [LocalModel] { [] }
     var library: (path: String, title: String)? { nil }
     func modelPage(_ model: LocalModel) -> URL? { nil }
+    func thinking(of model: LocalModel) -> ThinkingOptions? { nil }
     func servedStatus(port: Int, apiKey: String) async -> ServedStatus { ServedStatus() }
     func rememberRefusal(of modelPath: String, from lines: [String]) -> Bool { false }
     func failure(in lines: [String]) -> String? {

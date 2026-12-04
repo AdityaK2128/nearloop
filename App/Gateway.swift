@@ -112,6 +112,10 @@ final class Gateway: @unchecked Sendable {
                 }
             }
         }
+        if request.method == "POST", !request.chunked, HTTPRequest.thinkingPaths.contains(path),
+           let level = await controller.thinkingLevel {
+            request.setThinking(level, path: path)
+        }
         count(1)
         defer { count(-1) }
         guard let enginePort = await controller.engineAddress else {

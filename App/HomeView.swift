@@ -66,6 +66,8 @@ private struct ServerCard: View {
     @AppStorage("lastModelPath") private var nextPath = ""
     /// Bumped when a context is picked here, so the card reads the new choice.
     @State private var contextPicks = 0
+    /// Bumped when a thinking level is picked here, likewise.
+    @State private var thinkingPicks = 0
 
     var title: String {
         switch server.phase {
@@ -107,6 +109,23 @@ private struct ServerCard: View {
         }
         .labelsHidden().fixedSize()
         .help("The context the next load uses. Larger holds longer conversations and takes more memory.")
+    }
+
+    /// The thinking every app's requests get with this model, for a model whose thinking can be set: Nearloop sets
+    /// it on each request as it passes, so a change applies to the next request, loaded or not.
+    @ViewBuilder private func thinkingPicker(_ model: LocalModel) -> some View {
+        if let options = Thinking.options(for: model) {
+            let choice = Binding<String>(get: {
+                _ = thinkingPicks
+                let level = Prefs.thinking(for: model)
+                return Thinking.choices(options).contains(level) ? level : Thinking.auto
+            }, set: { Prefs.setThinking($0, for: model); thinkingPicks += 1 })
+            Picker("Thinking", selection: choice) {
+                ForEach(Thinking.choices(options), id: \.self) { Text(Thinking.label($0, options)).tag($0) }
+            }
+            .labelsHidden().fixedSize()
+            .help("How much the model thinks before answering, for every app at once, including apps with no setting of their own. App Decides leaves it to each app. Takes effect on the next request; no reload.")
+        }
     }
 
     /// Every model ready to load, by engine, to pick the next one without leaving Home.
@@ -215,6 +234,7 @@ private struct ServerCard: View {
     @ViewBuilder private var actions: some View {
         HStack(spacing: 10) {
             if server.owned {
+                if let record = server.record, let model = store.model(at: record.modelPath) { thinkingPicker(model) }
                 Button("Logs") { store.showLog = true }
                 Button("Stop", role: .destructive) { server.stop() }.disabled(server.phase == .stopping)
             } else if server.phase == .external, Offload.shared.serving {
@@ -233,6 +253,7 @@ private struct ServerCard: View {
                 if store.runnable.isEmpty { Button("Choose Model…") { store.page = .models } } else { modelMenu }
                 if let model = suggestion {
                     if !model.contexts.isEmpty { contextPicker(model) }
+                    thinkingPicker(model)
                     Button("Load with \(model.engine.name)") { store.load(model, context: Prefs.context(for: model)) }
                         .buttonStyle(.borderedProminent).fixedSize()
                 }

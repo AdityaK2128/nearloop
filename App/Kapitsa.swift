@@ -97,6 +97,15 @@ enum Prefs {
     static var protectMemory: Bool { defaults.object(forKey: "protectMemory") as? Bool ?? true }
     static var memoryMargin: Double { let v = defaults.double(forKey: "memoryMargin"); return v > 0 ? v : 2 }
     static var apiKey: String { defaults.string(forKey: "apiKey") ?? "" }
+    /// The thinking level Home sets for each model, by model path ("auto" when unset: each app's own).
+    static func thinking(for model: LocalModel) -> String {
+        (defaults.dictionary(forKey: "thinkingByModel") as? [String: String])?[model.path] ?? Thinking.auto
+    }
+    static func setThinking(_ level: String, for model: LocalModel) {
+        var byModel = defaults.dictionary(forKey: "thinkingByModel") as? [String: String] ?? [:]
+        byModel[model.path] = level == Thinking.auto ? nil : level
+        defaults.set(byModel, forKey: "thinkingByModel")
+    }
     /// Settings › Server: a request naming another model in the Library loads it. On unless turned off.
     static var loadOnRequest: Bool { defaults.object(forKey: "loadOnRequest") as? Bool ?? true }
     /// Settings › Server: no idle sleep while a model is loaded. Until it is set, on when the server is shared.
@@ -671,6 +680,20 @@ struct KapitsaEngine: EngineDriver {
         return ServeLaunch(executable: binary, arguments: arguments, environment: environment,
                            log: Kapitsa.home.appendingPathComponent("logs/serve-\(settings.port).log"),
                            writesOwnLog: true, dashboard: true, fast: environment["KAPITSA_PROFILE"] == "fast")
+    }
+
+    /// What the model's chat template switches: a template that reads reasoning_effort takes levels (Kapitsa passes
+    /// low and medium to it, and leaves high to the template's own highest), one that reads only enable_thinking
+    /// turns thinking on and off; a template with neither has nothing a request can change.
+    func thinking(of model: LocalModel) -> ThinkingOptions? {
+        let folder = URL(fileURLWithPath: model.path)
+        let text = ["chat_template.jinja", "chat_template.json", "tokenizer_config.json"].compactMap { name -> String? in
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)), data.count < 8_000_000 else { return nil }
+            return String(decoding: data, as: UTF8.self)
+        }.joined()
+        if text.contains("reasoning_effort") { return ThinkingOptions(levels: ["low", "medium", "high"]) }
+        if text.contains("enable_thinking") { return ThinkingOptions(levels: []) }
+        return nil
     }
 
     func failure(in lines: [String]) -> String? {

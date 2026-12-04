@@ -240,6 +240,16 @@ struct SplashEngine: EngineDriver {
         return URL(string: "https://huggingface.co/\(repo)")
     }
 
+    /// What Splash recorded of the model's reasoning when it installed it (model.json): the efforts its template
+    /// renders differently. None when it records none, which a request's effort then doesn't change.
+    func thinking(of model: LocalModel) -> ThinkingOptions? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: model.path).appendingPathComponent("model.json")),
+              let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let reasoning = record["reasoning"] as? [String: Any],
+              let efforts = reasoning["efforts"] as? [String], !efforts.isEmpty else { return nil }
+        return ThinkingOptions(levels: efforts.filter { $0 != Thinking.off })
+    }
+
     private func runtime() throws -> Splash.Runtime {
         guard let runtime = Splash.runtime ?? Splash.findRuntime() else {
             throw Kapitsa.Failure(errorDescription: "Splash isn’t installed on this Mac anymore. Install the Splash app or `brew install incoai/tap/splash`, then refresh the Library.")
