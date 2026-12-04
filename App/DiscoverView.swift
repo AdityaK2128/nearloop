@@ -123,6 +123,7 @@ private struct ActiveDownloads: View {
 private struct CatalogSection: View {
     @ObservedObject var store: AppStore
     @State private var newOnHub: [HuggingFace.Model] = []
+    @State private var uncensored: [HuggingFace.Model] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.section) {
@@ -138,6 +139,7 @@ private struct CatalogSection: View {
                 RecommendedCard(family: family, variant: pick)
             }
             if !newOnHub.isEmpty { NewOnHub(models: newOnHub) }
+            if !shownUncensored.isEmpty { UncensoredOnHub(models: shownUncensored) }
             if !store.catalog.isEmpty {
                 // Split by Kapitsa's own description of each family, so a new catalog sorts itself.
                 let coding = store.catalog.filter(Catalog.codingOriented)
@@ -153,6 +155,47 @@ private struct CatalogSection: View {
             }
         }
         .task { newOnHub = await NewOnHub.load() }
+        .task {
+            // The listing's size can miss files: an upload of several quantizations holds them all. The likeliest
+            // rows' files are read first, so the list is chosen by what a download really takes.
+            let found = await Uncensored.mlx()
+            let likely = found.filter { store.compatible($0.modelType) && fits($0.estimatedBytes) }.prefix(Uncensored.shown * 3)
+            await withTaskGroup(of: Void.self) { group in
+                for model in likely { group.addTask { _ = await HuggingFace.files(model.id) } }
+            }
+            uncensored = found
+        }
+    }
+
+    /// The most trending uncensored uploads Kapitsa runs and this Mac holds, those that fit with room first. Sized by
+    /// their files once read, else by the listing's estimate.
+    private var shownUncensored: [HuggingFace.Model] {
+        func bytes(_ model: HuggingFace.Model) -> Int64? { store.hubFiles[model.id]?.bytes ?? model.estimatedBytes }
+        let runnable = uncensored.filter { store.compatible($0.modelType) && fits(bytes($0)) }
+        let roomy = runnable.filter { Kapitsa.fitLabel(gigabytes: Double(bytes($0) ?? 0) / 1e9) == "Fits in memory" }
+        return Array((roomy + runnable.filter { !roomy.contains($0) }).prefix(Uncensored.shown))
+    }
+
+    private func fits(_ bytes: Int64?) -> Bool {
+        guard let bytes, bytes > 0 else { return false }
+        return Kapitsa.fitLabel(gigabytes: Double(bytes) / 1e9) != "Exceeds memory"
+    }
+}
+
+/// Uncensored builds trending on Hugging Face (abliterated, heretic, uncensored) that Kapitsa runs and that fit this
+/// Mac: what the Hub shows, so the list follows new uploads.
+private struct UncensoredOnHub: View {
+    let models: [HuggingFace.Model]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Uncensored", detail: "Trending uncensored and abliterated builds that fit this Mac · they answer without the original model’s refusals")
+            LazyVStack(spacing: 10) {
+                ForEach(models) { HuggingFaceRow(model: $0) }
+            }
+            Text("Uploaded by people on Hugging Face, not by Kapitsa or the model’s makers. Read each model card before you use one.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

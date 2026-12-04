@@ -11,6 +11,8 @@ extension Splash {
         /// Its download in whole GB: the model, its vision part and its DFlash2 draft.
         let downloadGB: Int
         let about: String
+        /// Not on Splash's list: its memory is judged from the list's sizes for its family (`Uncensored.memoryGB`).
+        var estimated = false
         /// A GGUF variant follows a colon; an MLX model is a whole repository.
         var format: String { id.contains(":") ? "GGUF" : "MLX" }
         /// The GGUF variant, or an MLX model's repository name.
@@ -32,9 +34,9 @@ extension Splash {
     }
 
     /// Per name, the variant Splash offers this Mac: the one meant for the most memory the Mac has (as the Splash app
-    /// picks it).
+    /// picks it), the larger download of two meant for the same memory.
     static func pick(_ variants: [Suggestion]) -> Suggestion? {
-        variants.filter(\.fits).max { $0.memoryGB < $1.memoryGB }
+        variants.filter(\.fits).max { ($0.memoryGB, $0.downloadGB) < ($1.memoryGB, $1.downloadGB) }
     }
 }
 
@@ -206,6 +208,8 @@ struct SplashSection: View {
     @State private var suggestions: [Splash.Suggestion] = []
     @State private var checked = false
     @State private var other = ""
+    /// Trending uncensored builds of the models Splash suggests (`Uncensored.splash`).
+    @State private var uncensored: [(name: String, variants: [Splash.Suggestion])] = []
 
     /// Names in the order Splash lists them, each with its variants.
     private var groups: [(name: String, variants: [Splash.Suggestion])] {
@@ -249,6 +253,17 @@ struct SplashSection: View {
                         }
                     }
                 }
+                if !uncensored.isEmpty {
+                    VStack(alignment: .leading, spacing: 14) {
+                        SectionHeader(title: "Uncensored",
+                                      detail: "Trending uncensored and abliterated builds of the models Splash serves · they answer without the original model’s refusals")
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
+                            ForEach(uncensored, id: \.name) { group in SplashModelCard(name: group.name, variants: group.variants) }
+                        }
+                        Text("Uploaded by people on Hugging Face, not by Splash or the model’s makers. Memory needs are judged from Splash’s own sizes for each model; Splash checks the files before it downloads them.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 byID
                 Text("Splash keeps its models in \((Splash.library as NSString).abbreviatingWithTildeInPath), with their files in the Hugging Face cache. Downloaded models appear in Library › Splash.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -264,6 +279,7 @@ struct SplashSection: View {
         }.value
         (runtime, runs, suggestions) = found
         checked = true
+        if runs, !suggestions.isEmpty { uncensored = await Uncensored.splash(suggestions) }
     }
 
     private var notInstalled: some View {
@@ -283,7 +299,7 @@ struct SplashSection: View {
 
     /// Downloads of models not on Splash's list, started by ID: shown here, since no card shows them.
     private var others: [String] {
-        let listed = Set(suggestions.map(\.id))
+        let listed = Set((suggestions + uncensored.flatMap(\.variants)).map(\.id))
         return downloads.jobs.keys.filter { !listed.contains($0) && downloads.jobs[$0]?.state != .finished }.sorted()
     }
 
@@ -393,7 +409,7 @@ private struct SplashModelCard: View {
                                     HStack(spacing: 5) {
                                         Circle().fill(variant.fits ? Color.green : Color.red).frame(width: 6, height: 6)
                                         Text(variant.fits ? "Fits" : "Needs \(variant.memoryGB) GB").font(.caption).foregroundStyle(.secondary)
-                                    }.help("Splash means it for Macs with \(variant.memoryGB) GB of memory or more. This Mac has \(Int(SystemMemory.totalGB.rounded())) GB.")
+                                    }.help((variant.estimated ? "About \(variant.memoryGB) GB of memory, judged from the sizes Splash gives for \(variant.name)." : "Splash means it for Macs with \(variant.memoryGB) GB of memory or more.") + " This Mac has \(Int(SystemMemory.totalGB.rounded())) GB.")
                                 }
                             }
                             Spacer(minLength: 8)
