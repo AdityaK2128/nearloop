@@ -109,6 +109,8 @@ final class SplashDownloads: ObservableObject {
                 guard let self else { return }
                 self.processes[model] = nil
                 let status = finished.terminationStatus
+                // On a drive where macOS leaves "._" files beside the ones Splash wrote, none may stay.
+                SplashStorage.tidy()
                 if status == 0 {
                     self.jobs[model]?.state = .finished
                     await AppStore.shared.scan()
@@ -265,7 +267,7 @@ struct SplashSection: View {
                     }
                 }
                 byID
-                Text("Splash keeps its models in \((Splash.library as NSString).abbreviatingWithTildeInPath), with their files in the Hugging Face cache. Downloaded models appear in Library › Splash.")
+                Text("Splash keeps its models in \((Splash.library as NSString).abbreviatingWithTildeInPath), with their files in \(SplashMover.short(SplashStorage.current)) (Settings › Storage). Downloaded models appear in Library › Splash.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

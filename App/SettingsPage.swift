@@ -232,7 +232,85 @@ struct StorageSettings: View {
                     NSWorkspace.shared.activateFileViewerSelecting([AppPaths.support.appendingPathComponent("Chats")])
                 }
             }
+            if splashInstalled { SplashStorageSection() }
         }.formStyle(.grouped)
+        .task { splashInstalled = await Task.detached { Splash.findRuntime() != nil }.value }
+    }
+
+    @State private var splashInstalled = false
+}
+
+/// Where Splash's downloads go, and moving the installed models' files there (SplashMover).
+private struct SplashStorageSection: View {
+    @ObservedObject var mover = SplashMover.shared
+    @AppStorage(SplashStorage.key) private var chosen = ""
+    @State private var asking: (destination: URL?, models: [String], bytes: Int64)?
+
+    var body: some View {
+        Section("Splash") {
+            LabeledContent("Model Files") {
+                HStack {
+                    Text(SplashMover.short(SplashStorage.current) + (chosen.isEmpty ? " (default)" : ""))
+                        .lineLimit(1).truncationMode(.middle).help(SplashStorage.current.path)
+                    Button("Choose…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = true
+                        panel.canChooseFiles = false
+                        panel.canCreateDirectories = true
+                        panel.prompt = "Use This Folder"
+                        if panel.runModal() == .OK, let url = panel.url { offer(url) }
+                    }.disabled(mover.busy)
+                    if !chosen.isEmpty { Button("Reset") { offer(nil) }.disabled(mover.busy) }
+                }
+            }
+            Text("Where the Splash models you download keep their files, such as a folder on an external drive to save internal storage. A model loads more slowly from an external drive, and Splash reads parts of large models from the disk while it writes, so replies can be slower too, most over USB. The Splash app keeps downloading to its own place.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            status
+        }
+        .confirmationDialog(asking.map { "Move \($0.models.count) Splash model\($0.models.count == 1 ? "" : "s") (\(String(format: "%.1f GB", Double($0.bytes) / 1e9)))?" } ?? "",
+                            isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
+            if let asking {
+                Button("Move Them") { Task { await mover.use(asking.destination, moveFiles: true) } }
+                Button("Only New Downloads") { Task { await mover.use(asking.destination, moveFiles: false) } }
+            }
+        } message: {
+            if let asking {
+                Text("\(asking.models.joined(separator: ", ")) will run from \(SplashMover.short(asking.destination ?? SplashStorage.standard)). Nearloop copies the files, has Splash check them, and deletes the old ones only after that; nothing is downloaded again.")
+            }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch mover.state {
+        case .idle:
+            EmptyView()
+        case let .copying(done, total):
+            HStack(spacing: 10) {
+                ProgressView(value: total > 0 ? Double(done) / Double(total) : 0)
+                Text(String(format: "Copying %.1f of %.1f GB", Double(done) / 1e9, Double(total) / 1e9))
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                Button("Stop") { mover.cancel() }.controlSize(.small)
+            }
+        case let .linking(model):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Splash is checking \(model)…").font(.caption).foregroundStyle(.secondary)
+            }
+        case let .failed(why):
+            Label(why, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+        case let .finished(what):
+            Label(what, systemImage: "checkmark.circle").font(.caption).foregroundStyle(.green)
+        }
+    }
+
+    /// Asks whether to move the installed models' files too, when there are any; else just uses the folder.
+    private func offer(_ destination: URL?) {
+        let plan = mover.plan(destination)
+        if plan.models.isEmpty {
+            Task { await mover.use(destination, moveFiles: false) }
+        } else {
+            asking = (destination, plan.models, plan.bytes)
+        }
     }
 }
 

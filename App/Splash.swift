@@ -90,6 +90,12 @@ enum Splash {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = Kapitsa.loginPath
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        // Splash's downloads go to the folder chosen in Settings › Storage, if one is.
+        if let cache = SplashStorage.custom {
+            try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            env["HF_HUB_CACHE"] = cache.path
+            SplashStorage.tidy(cache)
+        }
         return env
     }
 

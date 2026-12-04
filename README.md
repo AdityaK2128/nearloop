@@ -96,7 +96,7 @@ An iPhone can read part of a long prompt. While a prompt is prefilled, the Mac r
 | General | Open at login; load the last model on launch; Terminal or Ghostty for agents |
 | Server | Port; simultaneous requests; SSD prompt-cache size; visibility on the local network (off by default); optional API key |
 | Memory | Memory protection (on by default) and how much memory to keep free for other apps |
-| Storage | Where Kapitsa keeps downloads, converted models and caches (default `~/.cache/kapitsa`; an external drive works) |
+| Storage | Where Kapitsa keeps downloads, converted models and caches (default `~/.cache/kapitsa`; an external drive works), and where Splash models keep their files, with a safe move of the installed ones |
 
 ## Privacy
 
