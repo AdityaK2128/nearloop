@@ -155,6 +155,8 @@ enum HuggingFace {
         let likes: Int?
         let tags: [String]?
         let lastModified: String?
+        /// When the repository was first pushed: how new a trending upload is.
+        var createdAt: String? = nil
         let trendingScore: Double?
         let config: Config?
         let safetensors: Safetensors?
@@ -230,6 +232,7 @@ enum HuggingFace {
         var handlesThinking: Bool { config?.chatTemplate.map { $0.contains("enable_thinking") || $0.contains("<think>") } ?? false }
         var baseModel: String? { baseModels?.models?.first?.id }
         var updated: Date? { lastModified.flatMap { Model.dates.date(from: $0) ?? Model.plainDates.date(from: $0) } }
+        var created: Date? { createdAt.flatMap { Model.dates.date(from: $0) ?? Model.plainDates.date(from: $0) } }
         private static let dates: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
         private static let plainDates = ISO8601DateFormatter()
     }
@@ -272,7 +275,7 @@ enum HuggingFace {
         components.queryItems = [URLQueryItem(name: "search", value: query), URLQueryItem(name: "filter", value: "mlx"),
                                  URLQueryItem(name: "sort", value: sort.hubField), URLQueryItem(name: "direction", value: "-1"),
                                  URLQueryItem(name: "limit", value: "50")]
-            + ["config", "safetensors", "lastModified", "downloads", "likes", "tags", "trendingScore", "baseModels"]
+            + ["config", "safetensors", "lastModified", "createdAt", "downloads", "likes", "tags", "trendingScore", "baseModels"]
                 .map { URLQueryItem(name: "expand[]", value: $0) }
         let (data, response) = try await URLSession.shared.data(from: components.url!)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Kapitsa.Failure(errorDescription: "Unable to reach Hugging Face. Check your internet connection.") }
@@ -284,7 +287,7 @@ enum HuggingFace {
     /// Nil when there is no such repository.
     static func model(_ id: String) async throws -> Model? {
         var components = URLComponents(string: "https://huggingface.co/api/models/\(id)")!
-        components.queryItems = ["config", "safetensors", "lastModified", "downloads", "likes", "tags", "trendingScore", "baseModels"]
+        components.queryItems = ["config", "safetensors", "lastModified", "createdAt", "downloads", "likes", "tags", "trendingScore", "baseModels"]
             .map { URLQueryItem(name: "expand[]", value: $0) }
         let (data, response) = try await URLSession.shared.data(from: components.url!)
         switch (response as? HTTPURLResponse)?.statusCode {

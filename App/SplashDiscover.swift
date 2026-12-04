@@ -232,11 +232,20 @@ struct SplashSection: View {
                     Text("This Splash (\(runtime!.version)) ships no list of suggested models. Download one by its Hugging Face ID below.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
-                    VStack(alignment: .leading, spacing: 14) {
-                        SectionHeader(title: "Suggested by Splash",
-                                      detail: "Splash \(runtime!.version)’s own picks · download sizes include the vision part and the DFlash2 draft")
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
-                            ForEach(groups, id: \.name) { group in SplashModelCard(name: group.name, variants: group.variants) }
+                    // Splash lists its models best first: the first is its top pick, shown on its own.
+                    if let top = groups.first {
+                        VStack(alignment: .leading, spacing: 14) {
+                            SectionHeader(title: "Splash’s Top Pick", detail: "First on Splash \(runtime!.version)’s list")
+                            SplashModelCard(name: top.name, variants: top.variants)
+                        }
+                    }
+                    if groups.count > 1 {
+                        VStack(alignment: .leading, spacing: 14) {
+                            SectionHeader(title: "More from Splash",
+                                          detail: "Splash \(runtime!.version)’s own picks, best first · download sizes include the vision part and the DFlash2 draft")
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
+                                ForEach(groups.dropFirst(), id: \.name) { group in SplashModelCard(name: group.name, variants: group.variants) }
+                            }
                         }
                     }
                 }
@@ -342,6 +351,17 @@ private struct SplashModelCard: View {
         expanded ? variants : variants.filter { $0 == pick || installed($0) || downloads.jobs[$0.id] != nil }
     }
 
+    /// Variants of the same repositories Splash installed though its list doesn't name them (another quantization
+    /// picked by ID, or by the Splash app): shown here so the card doesn't offer a model that is already on the Mac.
+    private var otherInstalled: [LocalModel] {
+        let repositories = Set(variants.map { $0.repository.lowercased() }), listed = Set(variants.map(\.id))
+        return store.models.filter { model in
+            guard model.engine == .splash, !listed.contains(model.engineModel),
+                  let repository = model.engineModel.split(separator: ":").first else { return false }
+            return repositories.contains(repository.lowercased())
+        }.sorted { $0.engineModel < $1.engineModel }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -354,7 +374,7 @@ private struct SplashModelCard: View {
                 Link("Model card ↗", destination: page).font(.caption).help(page.absoluteString)
             }
             Divider()
-            if visible.isEmpty {
+            if visible.isEmpty && otherInstalled.isEmpty {
                 Text("Every variant needs more memory than this Mac has (\(Int(SystemMemory.totalGB.rounded())) GB).")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -384,6 +404,25 @@ private struct SplashModelCard: View {
                             }
                         }
                         if !installed(variant), let job = downloads.jobs[variant.id], job.state != .finished { SplashProgress(job: job) }
+                    }
+                }
+                ForEach(otherInstalled, id: \.id) { model in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(Splash.Suggestion(id: model.engineModel, name: name, memoryGB: 0, downloadGB: 0, about: "").variant)
+                                    .font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                                Badge(text: model.format)
+                            }
+                            Text(model.status == .incomplete ? "Some files are missing" : String(format: "%.1f GB on disk", Double(model.size) / 1e9))
+                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        if model.status == .incomplete {
+                            SplashDownloadAction(model: model.engineModel, estimateGB: 0, again: true)
+                        } else {
+                            SplashInstalledAction(model: model.engineModel)
+                        }
                     }
                 }
             }

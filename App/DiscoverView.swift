@@ -122,6 +122,7 @@ private struct ActiveDownloads: View {
 
 private struct CatalogSection: View {
     @ObservedObject var store: AppStore
+    @State private var newOnHub: [HuggingFace.Model] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.section) {
@@ -136,6 +137,7 @@ private struct CatalogSection: View {
             if let pick = store.recommended, let family = store.catalog.first(where: { $0.id == pick.family }) {
                 RecommendedCard(family: family, variant: pick)
             }
+            if !newOnHub.isEmpty { NewOnHub(models: newOnHub) }
             if !store.catalog.isEmpty {
                 // Split by Kapitsa's own description of each family, so a new catalog sorts itself.
                 let coding = store.catalog.filter(Catalog.codingOriented)
@@ -150,6 +152,36 @@ private struct CatalogSection: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .task { newOnHub = await NewOnHub.load() }
+    }
+}
+
+/// New Qwen uploads trending on Hugging Face: Kapitsa runs a Qwen from any repository, so a model released this week
+/// is downloadable before Kapitsa's catalog lists it. Read from the Hub's trending MLX list, so it follows the Hub.
+private struct NewOnHub: View {
+    let models: [HuggingFace.Model]
+    /// How recent an upload counts as new, and how many are shown.
+    static let days = 30
+    static let limit = 6
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "New on Hugging Face", detail: "Qwen models trending this month · Kapitsa runs them from any repository")
+            LazyVStack(spacing: 10) {
+                ForEach(models) { HuggingFaceRow(model: $0) }
+            }
+        }
+    }
+
+    /// The Hub's trending MLX models that are a Qwen Kapitsa runs and were first uploaded within `days`. Empty when
+    /// the Hub can't be reached: the catalog shows as before.
+    static func load() async -> [HuggingFace.Model] {
+        guard let found = try? await HuggingFace.search("", sort: .trending) else { return [] }
+        let since = Date().addingTimeInterval(-Double(days) * 86_400)
+        return Array(found.filter { model in
+            guard let type = model.config?.modelType, ModelScanner.isQwen(type), let created = model.created else { return false }
+            return created > since
+        }.prefix(limit))
     }
 }
 
