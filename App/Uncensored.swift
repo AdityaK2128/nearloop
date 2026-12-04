@@ -6,7 +6,7 @@ import Foundation
 enum Uncensored {
     /// The words uploaders put in these models' names.
     static let terms = ["uncensored", "abliterated", "heretic"]
-    /// How many each engine's page shows.
+    /// How many the Kapitsa page shows. (Splash's shows one of each kind for its top pick, and one more.)
     static let shown = 3
 
     // MARK: Kapitsa (MLX)
@@ -43,8 +43,10 @@ enum Uncensored {
     private struct Shape { let family: String; let architecture: String; let parameters: Int64 }
 
     /// Builds of the models Splash suggests, trending on the Hub, each with its GGUF variants as Splash suggestions
-    /// (`repo:VARIANT`), the memory each needs judged from Splash's own list. Best first; those with a variant that
-    /// fits come first. Empty when the Hub can't be reached.
+    /// (`repo:VARIANT`), the memory each needs judged from Splash's own list. For the first model on Splash's list
+    /// that has any, the most trending build of each kind (`terms`: uncensored, abliterated, heretic), since the
+    /// kinds are made differently and one needn't trend to be good; then the most trending build of another model.
+    /// Builds with a variant that fits come first. Empty when the Hub can't be reached.
     static func splash(_ suggestions: [Splash.Suggestion]) async -> [(name: String, variants: [Splash.Suggestion])] {
         let shapes = await shapes(of: suggestions)
         guard !shapes.isEmpty else { return [] }
@@ -56,28 +58,40 @@ enum Uncensored {
             }
         }
         let official = Set(suggestions.map { $0.repository.lowercased() })
-        let candidates = found.values
+        let matched = found.values
             .filter { !official.contains($0.id.lowercased()) }
             .sorted { ($0.trendingScore ?? 0) > ($1.trendingScore ?? 0) }
-            .compactMap { repository -> (Repository, Shape)? in shape(of: repository, in: shapes).map { (repository, $0) } }
-            .prefix(shown * 4)
-        // Each candidate's files, read together: a dozen small requests.
+            .compactMap { repository -> (repository: Repository, family: String)? in
+                shape(of: repository, in: shapes).map { (repository, $0.family) }
+            }
+        // Splash lists its models best first; the first with builds leads.
+        var families: [String] = []
+        for suggestion in suggestions where !families.contains(suggestion.name) { families.append(suggestion.name) }
+        guard let lead = families.first(where: { family in matched.contains { $0.family == family } }) else { return [] }
+        func kind(_ id: String) -> String? { terms.first { id.lowercased().contains($0) } }
+        // A couple of each, in case one's files hold nothing Splash can select or nothing that fits.
+        var candidates: [(repository: Repository, family: String)] = []
+        for term in terms {
+            candidates += matched.filter { $0.family == lead && kind($0.repository.id) == term }.prefix(2)
+        }
+        candidates += matched.filter { $0.family != lead }.prefix(4)
+        // Each candidate's files, read together: about a dozen small requests.
         var listed: [String: [Splash.Suggestion]] = [:]
         await withTaskGroup(of: (String, [Splash.Suggestion]).self) { group in
-            for (repository, shape) in candidates {
-                group.addTask {
-                    let variants = await variants(of: repository.id, family: shape.family, among: suggestions)
-                    return (repository.id, variants)
-                }
+            for (repository, family) in candidates {
+                group.addTask { (repository.id, await variants(of: repository.id, family: family, among: suggestions)) }
             }
             for await (id, variants) in group where !variants.isEmpty { listed[id] = variants }
         }
-        let ranked = candidates.compactMap { repository, _ -> (name: String, variants: [Splash.Suggestion])? in
-            guard let variants = listed[repository.id] else { return nil }
-            return (String(repository.id.split(separator: "/").last ?? Substring(repository.id)), variants)
+        let usable = candidates.filter { listed[$0.repository.id] != nil }
+        let fitting = usable.filter { listed[$0.repository.id]!.contains(where: \.fits) }
+        let pool = fitting.isEmpty ? usable : fitting
+        var picked: [String] = []
+        for term in terms {
+            if let best = pool.first(where: { $0.family == lead && kind($0.repository.id) == term }) { picked.append(best.repository.id) }
         }
-        let fitting = ranked.filter { $0.variants.contains(where: \.fits) }
-        return Array((fitting.isEmpty ? ranked : fitting).prefix(shown))
+        if let other = pool.first(where: { $0.family != lead }) { picked.append(other.repository.id) }
+        return picked.map { id in (String(id.split(separator: "/").last ?? Substring(id)), listed[id]!) }
     }
 
     /// The architecture and parameter count of each family Splash suggests a GGUF of, from that GGUF's repository.

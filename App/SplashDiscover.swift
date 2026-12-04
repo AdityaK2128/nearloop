@@ -256,7 +256,7 @@ struct SplashSection: View {
                 if !uncensored.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {
                         SectionHeader(title: "Uncensored",
-                                      detail: "Trending uncensored and abliterated builds of the models Splash serves · they answer without the original model’s refusals")
+                                      detail: "The most trending uncensored, abliterated and heretic builds of Splash’s top pick, and of another model it serves · they answer without the original model’s refusals")
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
                             ForEach(uncensored, id: \.name) { group in SplashModelCard(name: group.name, variants: group.variants) }
                         }
