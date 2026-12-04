@@ -149,6 +149,9 @@ struct ServerSettings: View {
     @AppStorage("diskCache") private var diskCache = "auto"
     @AppStorage("shareOnNetwork") private var share = false
     @AppStorage("apiKey") private var apiKey = ""
+    @AppStorage("loadOnRequest") private var loadOnRequest = true
+    /// Bumped when Keep Awake is set, whose default follows Allow Network Access until then.
+    @State private var awakeChanges = 0
     @ObservedObject private var server = ServerController.shared
 
     var body: some View {
@@ -175,6 +178,16 @@ struct ServerSettings: View {
             Text(share && apiKey.isEmpty ? "The server is reachable on your local network without authentication. Set an API key to require one."
                  : "Agents and Chat use the key automatically. Changes take effect on next model load.")
                 .font(.caption).foregroundStyle(share && apiKey.isEmpty ? .orange : .secondary)
+            Toggle("Load the Model an App Asks For", isOn: $loadOnRequest)
+            Text("Apps see every model in the Library at /v1/models. A request naming another one loads it in place of the model loaded, once the requests in progress finish, with the memory check and the context it last used. From another computer this needs the API key. The model ID \(ServeSettings.anyModel), or any name not in the Library, means the model loaded.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle("Keep This Mac Awake While Serving", isOn: Binding(get: { _ = awakeChanges; return Prefs.keepAwake }, set: { on in
+                UserDefaults.standard.set(on, forKey: "keepAwake")
+                awakeChanges += 1
+                server.updateAwake()
+            }))
+            Text("While a model is loaded, the Mac doesn’t go to sleep when idle, so apps on other computers can reach it. The display still turns off. A MacBook with its lid closed sleeps unless it’s on power with a display connected.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.formStyle(.grouped)
     }
 }

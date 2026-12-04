@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SystemConfiguration
 
 /// One completed request, from Kapitsa's per-request log summary (the rows of its Requests table).
 struct RequestStat: Identifiable {
@@ -254,6 +255,22 @@ struct ServerRecord: Codable {
     var fast: Bool?
     /// The engine serving; nil in records from before Splash, which were all Kapitsa.
     var engine: Engine?
+    /// The port the engine listens on, on this Mac only, behind Nearloop's own on `port` (Gateway); nil in records
+    /// from before that, when apps reached the engine on `port` directly.
+    var enginePort: Int?
+    /// Whether Nearloop answers on the network as well as on this Mac (Settings › Server › Allow Network Access when
+    /// the model loaded).
+    var shared: Bool?
+}
+
+/// What Nearloop does with a request naming a model (`ServerController.route`).
+enum ModelRoute {
+    /// Send it on as it is: the engine answers to that name.
+    case forward
+    /// Send it on naming the loaded model, which the engine answers to.
+    case rename(String)
+    /// Load this Library model first.
+    case load(LocalModel)
 }
 
 @MainActor
@@ -284,6 +301,14 @@ final class ServerController: ObservableObject {
     func measurePrompt(of agent: String) { measuring = (agent, Date()) }
 
     private var process: Process?
+    /// Nearloop's own listener on the server's port, in front of the engine.
+    private var gateway: Gateway?
+    /// A model being loaded because an app asked for it; requests wait for it.
+    private var switching: Task<String, Error>?
+    /// Keeps the gateway listening while one model is stopped for the next.
+    private var keepGateway = false
+    /// Holds off idle sleep while a model is loaded (Settings › Server › Keep This Mac Awake).
+    private var awake: NSObjectProtocol?
     /// The context the loaded model was asked for, in tokens.
     private var requestedContext: Int?
     private var logOffset: UInt64 = 0
@@ -329,14 +354,22 @@ final class ServerController: ObservableObject {
             throw Kapitsa.Failure(errorDescription: "A benchmark is running. Wait for it to finish or cancel it before loading a model.")
         }
         let port = chosen ?? Prefs.port
-        let holder = Self.listener(port)
-        if holder != 0 {
-            throw Kapitsa.Failure(errorDescription: "Port \(port) is in use by \(Self.holder(holder)). Free the port or change it in Settings › Server.")
+        // Nearloop listens on the port itself (Gateway) and runs the engine on the next free one, on this Mac only.
+        if gateway?.port != port || gateway?.network != Prefs.shareOnNetwork {
+            stopGateway()
+            let holder = Self.listener(port)
+            if holder != 0 {
+                throw Kapitsa.Failure(errorDescription: "Port \(port) is in use by \(Self.holder(holder)). Free the port or change it in Settings › Server.")
+            }
         }
-        let apiId = model.name.replacingOccurrences(of: #"[^A-Za-z0-9_.-]+"#, with: "-", options: .regularExpression) + "-" + model.id.prefix(6)
-        let settings = ServeSettings(model: model, context: context, port: port, apiId: apiId, memoryBudgetGB: try memoryBudget(for: model))
+        guard let enginePort = Self.freePort(after: port, skipping: [ImageSidecar.port]) else {
+            throw Kapitsa.Failure(errorDescription: "No free port was found after \(port) for \(model.engine.name). Choose another port in Settings › Server.")
+        }
+        let apiId = Self.apiId(for: model)
+        let settings = ServeSettings(model: model, context: context, port: enginePort, apiId: apiId, memoryBudgetGB: try memoryBudget(for: model))
         let engine = model.engine
         let launch = try engine.driver.launch(model, settings)
+        if gateway == nil { gateway = try Gateway(port: port, network: settings.shareOnNetwork) }
 
         let process = Process()
         process.terminationHandler = { [weak self] finished in
@@ -399,14 +432,18 @@ final class ServerController: ObservableObject {
         clients.reset()
         live = LiveActivity()
         requestedContext = settings.contextTokens ?? model.contextTokens(context)
-        try process.run()
+        do { try process.run() } catch {
+            if record == nil, !keepGateway { stopGateway() }
+            throw error
+        }
         try? device?.close()
         try? output?.close()
         self.process = process
         self.terminal = terminal
         record = ServerRecord(pid: process.processIdentifier, executable: launch.executable.path, modelPath: model.path,
                               modelName: model.name, apiId: apiId, context: context, port: port, log: launch.log.path,
-                              logStart: existing, apiKey: settings.apiKey, fast: launch.fast, engine: engine)
+                              logStart: existing, apiKey: settings.apiKey, fast: launch.fast, engine: engine,
+                              enginePort: enginePort, shared: settings.shareOnNetwork)
         save()
         phase = .starting
         // Behind the terminal wrapper, signals and statistics go to the engine, its child.
@@ -500,6 +537,13 @@ final class ServerController: ObservableObject {
     private func clear() {
         record = nil
         try? FileManager.default.removeItem(at: Self.recordURL)
+        if !keepGateway { stopGateway() }
+        updateAwake()
+    }
+
+    private func stopGateway() {
+        gateway?.stop()
+        gateway = nil
     }
 
     private func save() {
@@ -515,6 +559,8 @@ final class ServerController: ObservableObject {
         let expected = URL(fileURLWithPath: saved.executable).resolvingSymlinksInPath().path
         guard kill(saved.pid, 0) == 0, Self.executable(of: saved.pid) == expected else { clear(); return }
         record = saved
+        // Nearloop's listener went with the app that quit; apps reach the engine through it again.
+        if saved.enginePort != nil { gateway = try? Gateway(port: saved.port, network: saved.shared ?? false) }
         // Lines before this were already counted; reading them again would record their usage twice.
         logOffset = saved.offset
         // A record from before logStart was saved: this run's settings are near the end of what was read.
@@ -531,18 +577,20 @@ final class ServerController: ObservableObject {
                 return
             }
             let driver = (record.engine ?? .kapitsa).driver
-            if phase == .starting, await Self.healthy(record.port, readiness: driver.readiness) {
+            let enginePort = record.enginePort ?? record.port
+            updateAwake()
+            if phase == .starting, await Self.healthy(enginePort, readiness: driver.readiness) {
                 phase = .ready
                 // An engine that doesn't log its context and memory says them once it's ready. The context asked
                 // for stays as the context; what memory lets a conversation have is the usable one.
-                let served = await driver.servedStatus(port: record.port, apiKey: apiKey)
+                let served = await driver.servedStatus(port: enginePort, apiKey: apiKey)
                 if let usable = served.usableContext {
                     if stats.context == nil { stats.context = requestedContext ?? usable }
                     stats.usableContext = usable
                 }
                 if let allocated = served.allocated { stats.allocated = allocated }
             }
-            if phase == .ready, tick % 6 == 0, !(await Self.healthy(record.port, readiness: driver.readiness)) { phase = .starting }
+            if phase == .ready, tick % 6 == 0, !(await Self.healthy(enginePort, readiness: driver.readiness)) { phase = .starting }
             if tick % 4 == 0 {
                 let name = driver.name
                 processLabel = await Task.detached { Self.usage(record.pid, name: name) }.value
@@ -708,7 +756,10 @@ final class ServerController: ObservableObject {
     /// port, for this time or from now on (Chat, agents and the addresses on Home follow the port the model runs
     /// on). nil when they cancel.
     func choosePort(for what: String, wanted: Int? = nil) async throws -> Int? {
-        if let wanted, await Task.detached(operation: { Self.portFree(wanted) }).value { return wanted }
+        if let wanted {
+            if gateway?.port == wanted { return wanted }
+            if await Task.detached(operation: { Self.portFree(wanted) }).value { return wanted }
+        }
         let configured = Prefs.port
         if await Task.detached(operation: { Self.portFree(configured) }).value { return configured }
         if Offload.shared.owns(port: configured) {
@@ -751,7 +802,7 @@ final class ServerController: ObservableObject {
     /// Ask the running model for a short reply; records it as tested when it answers.
     func verify(_ model: LocalModel) async throws -> String {
         guard let record, phase == .ready else { throw Kapitsa.Failure(errorDescription: "The model is still loading.") }
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(record.port)/v1/chat/completions")!)
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(record.enginePort ?? record.port)/v1/chat/completions")!)
         request.httpMethod = "POST"
         request.timeoutInterval = 180
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -776,5 +827,150 @@ final class ServerController: ObservableObject {
         Registry.record(model.path, RegistryEntry(note: "Verified on this Mac",
                                                   date: day, context: record.context, reply: String(text.prefix(80))))
         return String(format: "%.2f s", Date().timeIntervalSince(started))
+    }
+}
+
+// MARK: - Serving several models through one address
+
+extension ServerController {
+    /// The name the API gives a Library model: its name with what isn't a letter, digit, "_", "." or "-" as "-", and
+    /// the start of its identity, so two models of one name differ.
+    static func apiId(for model: LocalModel) -> String {
+        model.name.replacingOccurrences(of: #"[^A-Za-z0-9_.-]+"#, with: "-", options: .regularExpression) + "-" + model.id.prefix(6)
+    }
+
+    /// The engine's own port while it serves; nil when no model is loaded.
+    var engineAddress: Int? { record.map { $0.enginePort ?? $0.port } }
+
+    /// This Mac's name on the local network ("Someones-MacBook-Pro.local"), as Bonjour announces it.
+    nonisolated static var networkHost: String? {
+        guard let name = SCDynamicStoreCopyLocalHostName(nil) as String?, !name.isEmpty else { return nil }
+        return name + ".local"
+    }
+
+    /// The address apps on other computers use: set when the loaded model is shared on the network.
+    var networkURL: String? {
+        guard let record, record.shared == true, let host = Self.networkHost else { return nil }
+        return "http://\(host):\(record.port)"
+    }
+
+    /// Returns once no model is being loaded for an app.
+    func settled() async {
+        while let switching { _ = try? await switching.value }
+    }
+
+    private func authorized(_ key: String?) -> Bool {
+        let expected = record?.apiKey ?? ""
+        return expected.isEmpty || key == expected
+    }
+
+    /// The models an app can ask for, for GET /v1/models: the loaded one as its engine describes it, then the same
+    /// under the name that always means the loaded model, then every other model in the Library that loads.
+    /// nil leaves the request to the engine: no model is ready, or the key is wrong (the engine says so).
+    func modelList(key: String?) async -> Data? {
+        guard let record, phase == .ready, authorized(key),
+              let url = URL(string: "http://127.0.0.1:\(record.enginePort ?? record.port)/v1/models") else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        if let apiKey = record.apiKey, !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let listed = object["data"] as? [[String: Any]], !listed.isEmpty else { return nil }
+        // The engine may list models it could fetch besides the one it serves; only the served one is kept.
+        let served = listed.first { $0["id"] as? String == record.apiId } ?? listed[0]
+        var alias = served
+        alias["id"] = ServeSettings.anyModel
+        var entries = [served, alias]
+        if Prefs.loadOnRequest {
+            entries += AppStore.shared.runnable.filter { $0.path != record.modelPath }.map { model in
+                ["id": Self.apiId(for: model), "object": "model", "created": 0, "owned_by": model.engine.driver.owner,
+                 "name": model.name] as [String: Any]
+            }
+        }
+        object["data"] = entries
+        return try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
+    }
+
+    /// What to do with a request naming `name`. The loaded model's names go on as they are; another Library model's
+    /// loads it, when Settings › Server allows that and the app may (on this Mac, or with the API key from another
+    /// computer, as a model can't be changed by anyone on the network without one); any other name means the
+    /// loaded model, so an app set up for one keeps working with the next.
+    func route(_ name: String, key: String?, local: Bool) -> ModelRoute {
+        guard let record else { return .forward }
+        let engine = record.engine ?? .kapitsa
+        if name.isEmpty || name == record.apiId || name == ServeSettings.anyModel { return .forward }
+        if Prefs.loadOnRequest, authorized(key), local || !(record.apiKey ?? "").isEmpty,
+           let model = AppStore.shared.runnable.first(where: { Self.apiId(for: $0) == name })
+            ?? AppStore.shared.runnable.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }),
+           model.path != record.modelPath {
+            return .load(model)
+        }
+        // Kapitsa answers to any name; Splash only to the ones it was started with.
+        return engine == .kapitsa ? .forward : .rename(record.apiId)
+    }
+
+    /// Loads the Library model an app asked for in place of the loaded one, once the requests in progress finish,
+    /// and returns its API name. Requests that arrive meanwhile wait for it (`settled`).
+    func load(onRequest model: LocalModel) async throws -> String {
+        await settled()
+        if let record, record.modelPath == model.path { return record.apiId }
+        let task = Task { () throws -> String in
+            defer { switching = nil }
+            return try await switchModel(to: model)
+        }
+        switching = task
+        return try await task.value
+    }
+
+    private func switchModel(to model: LocalModel) async throws -> String {
+        guard let gateway, let old = record, phase == .ready else {
+            throw Kapitsa.Failure(errorDescription: "Nearloop can’t load \(model.name) now: no model is ready to be replaced.")
+        }
+        guard await gateway.waitUntilIdle(seconds: 120) else {
+            throw Kapitsa.Failure(errorDescription: "\(old.modelName) is still answering another request, so \(model.name) wasn’t loaded. Try again when it finishes.")
+        }
+        AppStore.shared.notice = "An app asked for \(model.name): loading it in place of \(old.modelName)…"
+        let previous = AppStore.shared.model(at: old.modelPath)
+        keepGateway = true
+        defer { keepGateway = false }
+        stop()
+        // stop() asks the engine to quit, and forces it after 5 seconds.
+        for _ in 0..<150 where record != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard record == nil else { throw Kapitsa.Failure(errorDescription: "\(old.modelName) didn’t stop, so \(model.name) wasn’t loaded.") }
+        do {
+            try start(model, context: Prefs.context(for: model), port: gateway.port)
+            try await waitUntilReady(model.name)
+            return record?.apiId ?? Self.apiId(for: model)
+        } catch {
+            // The model that was loaded comes back, so the apps using it keep working.
+            if record == nil, let previous {
+                try? start(previous, context: old.context, port: gateway.port)
+            }
+            if record == nil { stopGateway() }
+            AppStore.shared.errorMessage = "An app asked for \(model.name), which didn’t load: \(error.localizedDescription)"
+            throw error
+        }
+    }
+
+    private func waitUntilReady(_ name: String) async throws {
+        while true {
+            switch phase {
+            case .ready: return
+            case .failed(let reason): throw Kapitsa.Failure(errorDescription: reason)
+            case .stopped, .external: throw Kapitsa.Failure(errorDescription: "\(name) stopped while loading.")
+            case .starting, .stopping: try await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    /// Holds off idle sleep while a model is loaded, when Settings › Server says to, so apps on other computers can
+    /// reach it; the display still sleeps.
+    func updateAwake() {
+        let wanted = record != nil && Prefs.keepAwake
+        if wanted, awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "Nearloop is serving a model")
+        } else if !wanted, let activity = awake {
+            ProcessInfo.processInfo.endActivity(activity)
+            awake = nil
+        }
     }
 }

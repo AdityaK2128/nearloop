@@ -177,12 +177,12 @@ enum Splash {
     /// model's native window when memory holds it.
     static func serveArguments(_ model: LocalModel, _ settings: ServeSettings) -> [String] {
         var arguments = ["serve", "--model", model.engineModel, "--offline", "--port", String(settings.port),
-                         "--served-model-name", settings.apiId, "--announce-served-name", "--no-webui",
+                         "--served-model-name", settings.apiId, "--served-model-name", ServeSettings.anyModel,
+                         "--announce-served-name", "--no-webui",
                          "--max-cache-disk", settings.diskCache]
         if let tokens = settings.contextTokens { arguments += ["--max-context", String(tokens)] }
         if let budget = settings.memoryBudgetGB { arguments += ["--max-memory", "\(Int(budget * 1024))M"] }
         if let concurrent = settings.concurrent { arguments += ["--max-concurrent-requests", String(concurrent)] }
-        if settings.shareOnNetwork { arguments += ["--host", "0.0.0.0"] }
         if !settings.apiKey.isEmpty { arguments += ["--api-key", settings.apiKey] }
         return arguments
     }

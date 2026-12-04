@@ -97,6 +97,10 @@ enum Prefs {
     static var protectMemory: Bool { defaults.object(forKey: "protectMemory") as? Bool ?? true }
     static var memoryMargin: Double { let v = defaults.double(forKey: "memoryMargin"); return v > 0 ? v : 2 }
     static var apiKey: String { defaults.string(forKey: "apiKey") ?? "" }
+    /// Settings › Server: a request naming another model in the Library loads it. On unless turned off.
+    static var loadOnRequest: Bool { defaults.object(forKey: "loadOnRequest") as? Bool ?? true }
+    /// Settings › Server: no idle sleep while a model is loaded. Until it is set, on when the server is shared.
+    static var keepAwake: Bool { defaults.object(forKey: "keepAwake") as? Bool ?? shareOnNetwork }
     static var autoStart: Bool { defaults.bool(forKey: "autoStartLastModel") }
     /// On unless turned off in Settings › General.
     static var checkForUpdates: Bool { defaults.object(forKey: "checkForUpdates") as? Bool ?? true }
@@ -656,7 +660,9 @@ struct KapitsaEngine: EngineDriver {
                          "--port", String(settings.port), "--context", settings.context,
                          "--disk-cache", settings.diskCache]
         if let slots = settings.concurrent { arguments += ["--slots", String(slots)] }
-        if !settings.shareOnNetwork { arguments.append("--private") }
+        // On this Mac only: Nearloop answers on the network itself (Gateway), and Kapitsa stays out of sight of the
+        // Kapitsa servers on other Macs.
+        arguments.append("--private")
         if !settings.apiKey.isEmpty { arguments += ["--api-key", settings.apiKey] }
         if let budget = settings.memoryBudgetGB { arguments += ["--mem-budget", String(format: "%.1f", budget)] }
         if !model.drafter.isEmpty { arguments += ["--dflash", Kapitsa.loadPath(for: model.drafter)] }

@@ -171,7 +171,9 @@ private struct ServerCard: View {
 
     @ViewBuilder private var subtitle: some View {
         if let record = server.record {
-            Text(([(record.engine ?? .kapitsa).name, contextSummary(record), profileLabel(record), "127.0.0.1:\(String(record.port))", record.apiId]
+            Text(([(record.engine ?? .kapitsa).name, contextSummary(record), profileLabel(record),
+                   record.shared == true ? (ServerController.networkHost ?? "Network") + ":\(String(record.port))" : "127.0.0.1:\(String(record.port))",
+                   record.apiId]
                   .compactMap { $0 }).joined(separator: "  ·  "))
         } else if case .failed(let reason) = server.phase {
             Text(reason)
@@ -416,9 +418,12 @@ private struct ConnectCard: View {
             Label("Connect Other Apps", systemImage: "link").font(.headline)
             CopyRow(label: "OpenAI URL", value: "http://127.0.0.1:\(server.port)/v1")
             CopyRow(label: "Anthropic URL", value: "http://127.0.0.1:\(server.port)")
+            if let network = server.networkURL {
+                CopyRow(label: "Network URL", value: network + "/v1")
+            }
             CopyRow(label: "API Key", value: server.apiKey.isEmpty ? "local" : server.apiKey)
             CopyRow(label: "Model ID", value: server.record?.apiId)
-            Text("OpenAI and Anthropic compatible: Chat Completions, Responses and Messages.")
+            Text("OpenAI and Anthropic compatible: Chat Completions, Responses and Messages. The model ID \(ServeSettings.anyModel) always means the model loaded, so an app set up with it needs no change when you load another\(server.networkURL == nil ? "" : "; other computers on your network use the Network URL").")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

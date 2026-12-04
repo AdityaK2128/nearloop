@@ -39,9 +39,13 @@ struct EngineFeatures: OptionSet {
 /// The settings a model is served with, read once from Settings when it loads. Each engine turns them into its own
 /// flags, so every engine gets the same settings.
 struct ServeSettings {
+    /// The port the engine listens on, on this Mac only: apps reach it through Nearloop's own (Gateway).
     let port: Int
     /// The name the API reports for the model.
     let apiId: String
+    /// A model name every engine answers to with whatever model is loaded, so an app set up once keeps working when
+    /// another model loads: Kapitsa takes any name, and Splash is given this one besides the model's own.
+    static let anyModel = "local"
     /// The context preset chosen ("32k", "max"), and its tokens; nil tokens for "max", which leaves it to the engine.
     let context: String
     let contextTokens: Int?
@@ -51,6 +55,7 @@ struct ServeSettings {
     let concurrent: Int?
     /// The SSD prompt cache's size: "auto", "2G"…, "0" for off.
     let diskCache: String
+    /// Whether Nearloop answers on the network; the engine itself never does.
     let shareOnNetwork: Bool
     let apiKey: String
 

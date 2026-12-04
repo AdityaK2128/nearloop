@@ -1,0 +1,342 @@
+import Foundation
+import Network
+
+/// Nearloop's front door on the server's port. Apps connect here and every request goes on to the engine, which
+/// listens on another port of this Mac only. Nearloop answers one request itself and looks at one more:
+/// GET /v1/models lists the loaded model and every other one in the Library, and a request naming one of those
+/// loads it first (`ServerController.route`). Everything else passes through unchanged, streams included, so each
+/// engine's own endpoints keep working. Network access is this listener's: on every address when the model was
+/// loaded with Allow Network Access, else on this Mac only.
+final class Gateway: @unchecked Sendable {
+    let port: Int
+    let network: Bool
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "nearloop.gateway")
+    private let lock = NSLock()
+    /// Requests being answered by the engine now.
+    private var active = 0
+
+    /// Starts listening; throws when the port can't be had.
+    init(port: Int, network: Bool) throws {
+        self.port = port
+        self.network = network
+        guard let number = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
+            throw Kapitsa.Failure(errorDescription: "Port \(port) isn’t a valid port.")
+        }
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        if network {
+            listener = try NWListener(using: parameters, on: number)
+        } else {
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: number)
+            listener = try NWListener(using: parameters)
+        }
+        let started = DispatchSemaphore(value: 0)
+        let outcome = Outcome()
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: outcome.set(nil); started.signal()
+            case .failed(let error), .waiting(let error): outcome.set(error); started.signal()
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            connection.start(queue: self.queue)
+            Task { await self.serve(connection) }
+        }
+        listener.start(queue: queue)
+        if started.wait(timeout: .now() + 5) == .timedOut || outcome.error != nil {
+            listener.cancel()
+            let reason = outcome.error.map { ": \($0.localizedDescription)" } ?? ""
+            throw Kapitsa.Failure(errorDescription: "Nearloop couldn’t listen on port \(port)\(reason). Free the port or change it in Settings › Server.")
+        }
+    }
+
+    /// Stops listening, and waits a moment for the port to be released so a model loaded next can have it.
+    func stop() {
+        let done = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { state in if case .cancelled = state { done.signal() } }
+        listener.cancel()
+        _ = done.wait(timeout: .now() + 2)
+    }
+
+    /// Waits until no request is being answered, up to `seconds`; false when one still is.
+    func waitUntilIdle(seconds: Double) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if count(0) == 0 { return true }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return count(0) == 0
+    }
+
+    @discardableResult
+    private func count(_ change: Int) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        active += change
+        return active
+    }
+
+    // MARK: - One connection
+
+    private func serve(_ app: NWConnection) async {
+        defer { app.cancel() }
+        guard var request = try? await HTTPRequest.read(from: app) else { return }
+        // A page in a browser on this Mac could otherwise reach a server kept to this Mac by naming its own site
+        // for 127.0.0.1 (DNS rebinding): kept to this Mac, only this Mac's own names are answered, as the engines do.
+        if !network, let host = request.header("Host"), !HTTPRequest.isLocal(host: host) {
+            try? await app.reply(403, json: Self.error("Host \(host) is not allowed: Nearloop answers on this Mac only. Turn on Settings › Server › Allow Network Access to reach it from other computers.", type: "forbidden"))
+            return
+        }
+        let controller = await ServerController.shared
+        let path = String(request.target.split(separator: "?", maxSplits: 1).first ?? "")
+        let key = request.apiKey
+        // A switch under way finishes first, so this request goes to the model the switch leaves loaded.
+        await controller.settled()
+
+        if request.method == "GET", path == "/v1/models", let list = await controller.modelList(key: key) {
+            try? await app.reply(200, json: list)
+            return
+        }
+        if request.method == "POST", !request.chunked, let asked = request.modelName {
+            switch await controller.route(asked, key: key, local: app.isLoopback) {
+            case .forward: break
+            case .rename(let id): request.rename(to: id)
+            case .load(let model):
+                do {
+                    request.rename(to: try await controller.load(onRequest: model))
+                } catch {
+                    try? await app.reply(503, json: Self.error(error.localizedDescription, type: "model_not_loaded"), retryAfter: 30)
+                    return
+                }
+            }
+        }
+        count(1)
+        defer { count(-1) }
+        guard let enginePort = await controller.engineAddress else {
+            try? await app.reply(503, json: Self.error("No model is loaded in Nearloop.", type: "no_model_loaded"), retryAfter: 30)
+            return
+        }
+        await forward(request, from: app, to: enginePort)
+    }
+
+    /// Sends the request to the engine and its answer back as it comes, until the engine finishes or the app leaves.
+    private func forward(_ request: HTTPRequest, from app: NWConnection, to enginePort: Int) async {
+        let engine = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: UInt16(clamping: enginePort))!, using: .tcp)
+        do {
+            try await engine.open(on: queue)
+            try await engine.write(request.serialized(for: enginePort))
+        } catch {
+            engine.cancel()
+            try? await app.reply(502, json: Self.error("The engine didn’t answer: \(error.localizedDescription)", type: "engine_unavailable"))
+            return
+        }
+        enum Side { case engineDone, appDone, appFailed }
+        await withTaskGroup(of: Side.self) { group in
+            group.addTask {
+                try? await engine.pipe(to: app)
+                try? await app.write(nil, finish: true)
+                return .engineDone
+            }
+            group.addTask {
+                do { try await app.pipe(to: engine); return .appDone } catch { return .appFailed }
+            }
+            // An app that has sent its request and closed its side still waits for the answer; one that went away
+            // cancels it, which stops the engine generating for nobody.
+            while let side = await group.next() {
+                if side == .appDone { continue }
+                break
+            }
+            engine.cancel()
+            app.cancel()
+        }
+    }
+
+    /// An error both OpenAI and Anthropic clients read.
+    static func error(_ message: String, type: String) -> Data {
+        (try? JSONSerialization.data(withJSONObject: ["type": "error", "error": ["message": message, "type": type, "code": type]])) ?? Data()
+    }
+
+    private final class Outcome: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: NWError?
+        private var settled = false
+        var error: NWError? { lock.lock(); defer { lock.unlock() }; return value }
+        func set(_ error: NWError?) { lock.lock(); if !settled { value = error; settled = true }; lock.unlock() }
+    }
+}
+
+/// An HTTP/1.1 request as an app sent it: its head, and its body when it states a length.
+struct HTTPRequest {
+    var method = ""
+    var target = ""
+    var version = "HTTP/1.1"
+    var headers: [(name: String, value: String)] = []
+    var body = Data()
+    /// Its body comes in chunks, passed on as they arrive and never looked at.
+    var chunked = false
+
+    static let headLimit = 1 << 20
+    /// Images and PDFs come inside the JSON; engines take up to 128 MB of it.
+    static let bodyLimit = 512 << 20
+
+    func header(_ name: String) -> String? {
+        headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+
+    /// The key the app sent: OpenAI's "Authorization: Bearer KEY", or Anthropic's "x-api-key: KEY".
+    var apiKey: String? {
+        if let value = header("x-api-key") { return value.trimmingCharacters(in: .whitespaces) }
+        guard let value = header("Authorization"), value.lowercased().hasPrefix("bearer ") else { return nil }
+        return String(value.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The model a JSON body names.
+    var modelName: String? {
+        guard header("Content-Type")?.lowercased().contains("json") ?? true, body.first == UInt8(ascii: "{"),
+              let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+        return object["model"] as? String
+    }
+
+    /// Names another model in the body, leaving it as it was when it names that one already.
+    mutating func rename(to id: String) {
+        guard var object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              object["model"] as? String != id else { return }
+        object["model"] = id
+        if let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) { body = data }
+    }
+
+    /// Whether a Host header names this Mac's loopback: localhost, 127.x or ::1, with any port.
+    static func isLocal(host: String) -> Bool {
+        var name = host.lowercased()
+        if name.hasPrefix("[") { name = String(name.dropFirst().prefix { $0 != "]" }) }
+        else if let colon = name.lastIndex(of: ":") { name = String(name[..<colon]) }
+        return name == "localhost" || name.hasSuffix(".localhost") || name == "::1" || name.hasPrefix("127.")
+    }
+
+    /// The request for the engine on `port`: one request per connection, with the length of the body as it is now.
+    /// The engine is asked as itself (Host 127.0.0.1): Nearloop has checked the name the app used.
+    func serialized(for port: Int) -> Data {
+        let dropped: Set<String> = chunked ? ["connection", "keep-alive", "proxy-connection", "expect", "host"]
+                                           : ["connection", "keep-alive", "proxy-connection", "expect", "host", "content-length"]
+        var lines = ["\(method) \(target) \(version)", "Host: 127.0.0.1:\(port)"]
+        lines += headers.filter { !dropped.contains($0.name.lowercased()) }.map { "\($0.name): \($0.value)" }
+        if !chunked { lines.append("Content-Length: \(body.count)") }
+        lines.append("Connection: close")
+        var data = Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+        data.append(body)
+        return data
+    }
+
+    /// Reads one request; nil when the app closes first or sends something that isn't one.
+    static func read(from app: NWConnection) async throws -> HTTPRequest? {
+        var buffer = Data()
+        let separator = Data("\r\n\r\n".utf8)
+        var end: Range<Data.Index>?
+        while end == nil {
+            let (data, finished) = try await app.receiveSome()
+            if let data { buffer.append(data) }
+            end = buffer.range(of: separator)
+            if end == nil && (finished || buffer.count > headLimit) { return nil }
+        }
+        guard let end, let head = String(data: buffer[..<end.lowerBound], encoding: .utf8) else { return nil }
+        var lines = head.components(separatedBy: "\r\n")
+        let start = lines.removeFirst().split(separator: " ", omittingEmptySubsequences: true)
+        guard start.count == 3 else { return nil }
+        var request = HTTPRequest(method: String(start[0]), target: String(start[1]), version: String(start[2]))
+        request.headers = lines.compactMap { line in
+            guard let colon = line.firstIndex(of: ":") else { return nil }
+            return (String(line[..<colon]).trimmingCharacters(in: .whitespaces), String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces))
+        }
+        var body = Data(buffer[end.upperBound...])
+        if request.header("Transfer-Encoding")?.lowercased().contains("chunked") == true {
+            request.chunked = true
+            request.body = body
+            return request
+        }
+        let length = Int(request.header("Content-Length") ?? "0") ?? 0
+        guard length >= 0, length <= bodyLimit else { return nil }
+        // curl and others wait for this before sending a large body.
+        if length > body.count, request.header("Expect")?.lowercased() == "100-continue" {
+            try await app.write(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
+        }
+        while body.count < length {
+            let (data, finished) = try await app.receiveSome()
+            if let data { body.append(data) }
+            if finished && body.count < length { return nil }
+        }
+        request.body = body.prefix(length)
+        return request
+    }
+}
+
+extension NWConnection {
+    /// Whether the other end is on this Mac.
+    var isLoopback: Bool {
+        guard case .hostPort(let host, _) = endpoint else { return false }
+        switch host {
+        case .ipv4(let address): return address.isLoopback
+        case .ipv6(let address): return address.isLoopback || address.asIPv4?.isLoopback == true
+        case .name(let name, _): return name == "localhost"
+        @unknown default: return false
+        }
+    }
+
+    /// Connects, or throws when nothing answers.
+    func open(on queue: DispatchQueue) async throws {
+        let once = Once()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            stateUpdateHandler = { state in
+                switch state {
+                case .ready: if once.first() { continuation.resume() }
+                case .failed(let error), .waiting(let error): if once.first() { continuation.resume(throwing: error) }
+                case .cancelled: if once.first() { continuation.resume(throwing: CancellationError()) }
+                default: break
+                }
+            }
+            start(queue: queue)
+        }
+        stateUpdateHandler = nil
+    }
+
+    func receiveSome() async throws -> (Data?, Bool) {
+        try await withCheckedThrowingContinuation { continuation in
+            receive(minimumIncompleteLength: 1, maximumLength: 256 << 10) { data, _, finished, error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume(returning: (data, finished)) }
+            }
+        }
+    }
+
+    func write(_ data: Data?, finish: Bool = false) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            send(content: data, isComplete: finish, completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            })
+        }
+    }
+
+    /// Copies what arrives here to `other` until this side finishes.
+    func pipe(to other: NWConnection) async throws {
+        while true {
+            let (data, finished) = try await receiveSome()
+            if let data, !data.isEmpty { try await other.write(data) }
+            if finished { return }
+        }
+    }
+
+    func reply(_ status: Int, json: Data, retryAfter: Int? = nil) async throws {
+        let reason = [200: "OK", 403: "Forbidden", 502: "Bad Gateway", 503: "Service Unavailable"][status] ?? "Error"
+        var head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: application/json\r\nContent-Length: \(json.count)\r\nConnection: close\r\n"
+        if let retryAfter { head += "Retry-After: \(retryAfter)\r\n" }
+        var data = Data((head + "\r\n").utf8)
+        data.append(json)
+        try await write(data, finish: true)
+    }
+
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func first() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+    }
+}
