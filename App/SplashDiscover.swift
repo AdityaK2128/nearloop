@@ -212,6 +212,7 @@ struct SplashSection: View {
     @State private var other = ""
     /// Trending uncensored builds of the models Splash suggests (`Uncensored.splash`).
     @State private var uncensored: [(name: String, variants: [Splash.Suggestion])] = []
+    @State private var lookingForUncensored = false
 
     /// Names in the order Splash lists them, each with its variants.
     private var groups: [(name: String, variants: [Splash.Suggestion])] {
@@ -245,6 +246,22 @@ struct SplashSection: View {
                             SplashModelCard(name: top.name, variants: top.variants)
                         }
                     }
+                    if lookingForUncensored {
+                        VStack(alignment: .leading, spacing: 14) {
+                            SectionHeader(title: "Uncensored", detail: "Looking on Hugging Face for uncensored, abliterated and heretic builds…")
+                            ProgressView().controlSize(.small)
+                        }
+                    } else if !uncensored.isEmpty {
+                        VStack(alignment: .leading, spacing: 14) {
+                            SectionHeader(title: "Uncensored",
+                                          detail: "The most trending uncensored, abliterated and heretic builds of Splash’s top pick, and of another model it serves · they answer without the original model’s refusals")
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
+                                ForEach(uncensored, id: \.name) { group in SplashModelCard(name: group.name, variants: group.variants) }
+                            }
+                            Text("Uploaded by people on Hugging Face, not by Splash or the model’s makers. Memory needs are judged from Splash’s own sizes for each model; Splash checks the files before it downloads them.")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     if groups.count > 1 {
                         VStack(alignment: .leading, spacing: 14) {
                             SectionHeader(title: "More from Splash",
@@ -253,17 +270,6 @@ struct SplashSection: View {
                                 ForEach(groups.dropFirst(), id: \.name) { group in SplashModelCard(name: group.name, variants: group.variants) }
                             }
                         }
-                    }
-                }
-                if !uncensored.isEmpty {
-                    VStack(alignment: .leading, spacing: 14) {
-                        SectionHeader(title: "Uncensored",
-                                      detail: "The most trending uncensored, abliterated and heretic builds of Splash’s top pick, and of another model it serves · they answer without the original model’s refusals")
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
-                            ForEach(uncensored, id: \.name) { group in SplashModelCard(name: group.name, variants: group.variants) }
-                        }
-                        Text("Uploaded by people on Hugging Face, not by Splash or the model’s makers. Memory needs are judged from Splash’s own sizes for each model; Splash checks the files before it downloads them.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 byID
@@ -281,7 +287,11 @@ struct SplashSection: View {
         }.value
         (runtime, runs, suggestions) = found
         checked = true
-        if runs, !suggestions.isEmpty { uncensored = await Uncensored.splash(suggestions) }
+        if runs, !suggestions.isEmpty, uncensored.isEmpty {
+            lookingForUncensored = true
+            uncensored = await Uncensored.splash(suggestions)
+            lookingForUncensored = false
+        }
     }
 
     private var notInstalled: some View {
