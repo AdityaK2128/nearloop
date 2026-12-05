@@ -158,7 +158,7 @@ private struct ModelDetail: View {
                     }
                 }
             }
-            if model.loadable { loadCard; if model.engine.supports(.benchmark) { performanceCard } }
+            if model.loadable { loadCard; performanceCard }
             else if model.status == .importable { convertCard }
             infoCard
         }
@@ -411,6 +411,7 @@ private struct ModelDetail: View {
                     Tile("Tool Calling", result.toolsPass ? "Pass" : "Fail", result.toolsPass ? "Agent-ready" : "Not agent-ready")
                 }
                 Text("Peak memory \(result.peakGB.map { String(format: "%.1f GB", $0) } ?? "—") · \(result.decoding)" +
+                     (result.engine == Engine.kapitsa.name ? "" : " · Nearloop’s benchmark, over \(result.engine)’s API") +
                      (result.noGeneration.map { " · " + $0 } ?? "") +
                      (result.repetition ? " · Repetition detected" : "") + (result.contention ? " · GPU contention during run" : ""))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -54,7 +54,12 @@ enum Prefs {
         get { ((defaults.dictionary(forKey: "allocatedBytes") as? [String: NSNumber]) ?? [:]).mapValues(\.int64Value) }
         set { defaults.set(newValue.mapValues { NSNumber(value: $0) }, forKey: "allocatedBytes") }
     }
-    struct FamilyMeasurement: Codable { let path: String; let name: String; let size: Int64; let allocated: Int64 }
+    /// Tokens of context the engine said it can keep in memory for each model, when it last loaded.
+    static var residentMeasured: [String: Int] {
+        get { (defaults.dictionary(forKey: "residentTokens") as? [String: Int]) ?? [:] }
+        set { defaults.set(newValue, forKey: "residentTokens") }
+    }
+    struct FamilyMeasurement: Codable { let path: String; let name: String; let size: Int64; let allocated: Int64; var resident: Int? }
     /// The latest such measurement of each model (family and format), for its other builds.
     static var familyMeasured: [String: FamilyMeasurement] {
         get { defaults.data(forKey: "familyAllocated").flatMap { try? JSONDecoder().decode([String: FamilyMeasurement].self, from: $0) } ?? [:] }

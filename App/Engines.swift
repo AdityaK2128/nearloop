@@ -94,6 +94,11 @@ struct ServedStatus {
     var allocated: String?
     /// The memory the engine allocated for the model, in bytes, when it says.
     var allocatedBytes: Int64?
+    /// How many tokens of context the engine can keep in memory for this model, when it says: past them it keeps
+    /// the rest on the SSD.
+    var residentTokens: Int?
+    /// The most memory the engine has held since it started, in bytes, when it says.
+    var peakBytes: Int64?
 }
 
 /// How to start a coding agent against an engine's running server.

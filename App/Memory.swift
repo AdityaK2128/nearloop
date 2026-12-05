@@ -83,20 +83,34 @@ enum SystemMemory {
 
     /// Whether, at this context, part of a long conversation would go to the SSD: slower, not a failure.
     static func spillsToSSD(_ model: LocalModel, tokens: Int) -> Bool {
-        guard let managed = managedNeed(model), let kv = kvBytesPerToken(model) else { return false }
+        guard let managed = managedNeed(model) else { return false }
+        if let resident = residentTokens(model) { return tokens > resident }
+        guard let kv = kvBytesPerToken(model) else { return false }
         return managed.gb + Double(kv.bytes) * Double(tokens) / 1_073_741_824 > managedBudgetGB
+    }
+
+    /// The tokens of context the engine said it can keep in memory for this model, or for another build of it when
+    /// this one hasn't loaded yet. It counts the memory it frees as a conversation grows (streamed experts give
+    /// theirs back), so it is the better guide to when the SSD takes over than the KV cache alone.
+    static func residentTokens(_ model: LocalModel) -> Int? {
+        if let own = Prefs.residentMeasured[model.path], own > 0 { return own }
+        guard let sibling = Prefs.familyMeasured[familyKey(model)], sibling.path != model.path else { return nil }
+        return sibling.resident.flatMap { $0 > 0 ? $0 : nil }
     }
 
     /// The model a measurement stands for: its family and format, under its engine.
     static func familyKey(_ model: LocalModel) -> String { "\(model.engine.rawValue)|\(model.architecture)|\(model.format)" }
 
     /// Remembers what the engine allocated for a model, for it and for other builds of the same model.
-    static func rememberAllocated(_ bytes: Int64, for model: LocalModel) {
+    static func rememberAllocated(_ bytes: Int64, resident: Int?, for model: LocalModel) {
         var measured = Prefs.allocatedMeasured
         measured[model.path] = bytes
         Prefs.allocatedMeasured = measured
+        var residents = Prefs.residentMeasured
+        residents[model.path] = resident
+        Prefs.residentMeasured = residents
         var families = Prefs.familyMeasured
-        families[familyKey(model)] = .init(path: model.path, name: model.name, size: model.size, allocated: bytes)
+        families[familyKey(model)] = .init(path: model.path, name: model.name, size: model.size, allocated: bytes, resident: resident)
         Prefs.familyMeasured = families
     }
 
@@ -110,7 +124,8 @@ enum SystemMemory {
         for (key, entry) in families where !present.contains(entry.path) { families[key] = nil; changed = true }
         for model in models where model.engine == .splash {
             guard let bytes = measured[model.path], bytes > 0, families[familyKey(model)] == nil else { continue }
-            families[familyKey(model)] = .init(path: model.path, name: model.name, size: model.size, allocated: bytes)
+            families[familyKey(model)] = .init(path: model.path, name: model.name, size: model.size, allocated: bytes,
+                                               resident: Prefs.residentMeasured[model.path])
             changed = true
         }
         if changed { Prefs.familyMeasured = families }
@@ -138,10 +153,15 @@ enum SystemMemory {
     /// Weights, drafter and buffers, plus one conversation of `tokens`; nil when the per-token cost is unknown.
     static func estimatedNeedGB(_ model: LocalModel, tokens: Int) -> Double? {
         if let managed = managedNeed(model) {
-            // The conversation's KV grows in memory up to the engine's budget; past it, the engine keeps the rest
-            // on the SSD.
+            // The conversation grows in memory up to the engine's budget; past it, the engine keeps the rest on the
+            // SSD. Where the engine said how many tokens it keeps in memory, the growth reaches the budget there;
+            // otherwise the KV cache's own size per token stands in.
+            let budget = max(managed.gb, managedBudgetGB)
+            if let resident = residentTokens(model) {
+                return managed.gb + (budget - managed.gb) * min(1, Double(tokens) / Double(resident))
+            }
             let kv = kvBytesPerToken(model).map { Double($0.bytes) * Double(tokens) / 1_073_741_824 } ?? 0
-            return min(managed.gb + kv, max(managed.gb, managedBudgetGB))
+            return min(managed.gb + kv, budget)
         }
         guard let kv = kvBytesPerToken(model) else { return nil }
         let drafter = model.drafter.isEmpty ? 0 : folderWeightsGB(model.drafter)

@@ -30,7 +30,8 @@ struct BenchmarksView: View {
             Row(id: result.id, name: store.model(at: result.modelPath ?? "")?.name ?? result.modelName,
                 writing: result.writing, note: result.noGeneration, reading: result.reading ?? 0, firstToken: result.firstToken ?? 0,
                 toolsPass: result.toolsPass, peak: result.peakGB ?? 0,
-                decoding: result.usesDrafter ? "DFlash2" : result.decoding.contains("MTP") ? "MTP" : "Standard",
+                decoding: (result.engine == Engine.kapitsa.name ? "" : result.engine + " · ")
+                    + (result.usesDrafter ? "DFlash2" : result.decoding.contains("MTP") ? "MTP" : "Standard"),
                 date: result.date ?? .distantPast)
         }
         switch sort {
@@ -42,7 +43,7 @@ struct BenchmarksView: View {
     }
 
     var body: some View {
-        PageScaffold(title: "Benchmarks", subtitle: "Measured with Kapitsa’s benchmark protocol: generation speed, prefill speed, time to first token, tool calling and peak memory.") {
+        PageScaffold(title: "Benchmarks", subtitle: "Generation speed, prefill speed, time to first token, tool calling and peak memory, measured with Kapitsa’s benchmark protocol. Kapitsa models run Kapitsa’s own benchmark; models of other engines run the same tests through their engine’s API.") {
             runCard
             VStack(alignment: .leading, spacing: 14) {
                 SectionHeader(title: "Results", detail: rows.isEmpty ? nil : rows.count == 1 ? "1 run" : "\(rows.count) runs") {
@@ -153,16 +154,17 @@ struct BenchmarksView: View {
     /// The model's name, and what its best run measured when it has one, so the list says which models are still
     /// to be benchmarked without a look at the table.
     private func pickerLabel(_ model: LocalModel) -> String {
-        guard let result = store.benchmark(for: model) else { return model.name }
-        return model.name + (result.writing.map { String(format: "  ·  %.0f tok/s", $0) } ?? "  ·  benchmarked")
+        guard let result = store.benchmark(for: model) else { return model.engine == .kapitsa ? model.name : "\(model.name) (\(model.engine.name))" }
+        let name = model.engine == .kapitsa ? model.name : "\(model.name) (\(model.engine.name))"
+        return name + (result.writing.map { String(format: "  ·  %.0f tok/s", $0) } ?? "  ·  benchmarked")
     }
 
     private var runControls: some View {
         HStack(spacing: 10) {
             Picker("Model", selection: $pick) {
                 Text("Select Model").tag("")
-                // Benchmarks run the engine's own bench, so only models of an engine that has one are offered.
-                ForEach(store.runnable.filter { $0.engine.supports(.benchmark) }) { Text(pickerLabel($0)).tag($0.path) }
+                // An engine with a benchmark of its own runs it; any other runs Nearloop's over its API.
+                ForEach(store.runnable) { Text(pickerLabel($0)).tag($0.path) }
             }.labelsHidden().fixedSize()
             Button("Run") {
                 if let model = store.model(at: pick) { store.runBenchmark(model) }

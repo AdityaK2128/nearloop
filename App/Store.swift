@@ -512,10 +512,6 @@ final class AppStore: ObservableObject {
     }
 
     func runBenchmark(_ model: LocalModel) {
-        guard model.engine.supports(.benchmark) else {
-            errorMessage = "Benchmarks run with \(Engines.list(Engine.allCases.filter { $0.supports(.benchmark) }.map(\.name), joiner: "or")), so they can’t measure a \(model.engine.name) model."
-            return
-        }
         do {
             try BenchmarkRunner.shared.run(model) { [weak self] in Task { await self?.scan() } }
             page = .benchmarks

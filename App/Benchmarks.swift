@@ -17,6 +17,8 @@ struct BenchResult: Identifiable, Hashable {
     let decoding: String
     let flags: [String]
     let invalid: [String]
+    /// The engine that served the run: Kapitsa for `kapitsa bench`, else the one Nearloop's own benchmark measured.
+    let engine: String
 
     var toolsPass: Bool { toolCalls == "pass" }
     var contention: Bool { flags.contains { $0.contains("CONTENTION") } }
@@ -32,7 +34,7 @@ struct BenchResult: Identifiable, Hashable {
     init?(file: URL, modelPath: String?) {
         guard let data = try? Data(contentsOf: file),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              json["kind"] as? String == "kapitsa-bench" else { return nil }
+              let kind = json["kind"] as? String, kind == "kapitsa-bench" || kind == "nearloop-bench" else { return nil }
         let results = json["results"] as? [String: Any] ?? [:]
         let model = json["model"] as? [String: Any] ?? [:]
         let prefill = (results["prefill"] as? [[String: Any]])?.first ?? [:]
@@ -51,6 +53,7 @@ struct BenchResult: Identifiable, Hashable {
         decoding = model["decoding_detail"] as? String ?? model["decoding"] as? String ?? ""
         flags = json["flags"] as? [String] ?? []
         invalid = json["invalid"] as? [String] ?? []
+        engine = json["engine"] as? String ?? "Kapitsa"
     }
 }
 
@@ -92,8 +95,8 @@ enum BenchmarkStore {
     }
 }
 
-/// Runs `kapitsa bench --quick` on one model, only when it fits in free memory, with a watchdog that stops it
-/// before macOS starts swapping.
+/// Runs `kapitsa bench --quick` on a Kapitsa model, and the same tests over the API (`APIBenchmark`) on a model of
+/// another engine, only when it fits in free memory, with a watchdog that stops it before macOS starts swapping.
 @MainActor
 final class BenchmarkRunner: ObservableObject {
     static let shared = BenchmarkRunner()
@@ -101,6 +104,7 @@ final class BenchmarkRunner: ObservableObject {
     @Published private(set) var lines: [String] = []
     @Published private(set) var outcome: String?
     private var process: Process?
+    private var task: Task<Void, Never>?
     private var stopReason: String?
 
     func run(_ model: LocalModel, finished: @escaping () -> Void) throws {
@@ -109,6 +113,7 @@ final class BenchmarkRunner: ObservableObject {
         guard ServerController.shared.canLoad else {
             throw Kapitsa.Failure(errorDescription: "Stop the running model first. Benchmarks start a dedicated server.")
         }
+        guard model.engine.supports(.benchmark) else { return try runOverAPI(model, finished: finished) }
         guard let binary = Kapitsa.binary else { throw Kapitsa.Failure(errorDescription: "Kapitsa engine not found. Reinstall Nearloop.") }
         if let problem = Kapitsa.storageProblem() { throw Kapitsa.Failure(errorDescription: problem) }
         // The same rule as a load (Settings › Memory): with Memory Protection on, the model must fit in what other
@@ -179,9 +184,101 @@ final class BenchmarkRunner: ObservableObject {
     private func markStopped(_ reason: String) { stopReason = reason }
 
     func cancel() {
+        if let task {
+            stopReason = "cancelled"
+            task.cancel()
+            ServerController.shared.stop()
+            return
+        }
         guard let process else { return }
         stopReason = "cancelled"
         Self.stopTree(process.processIdentifier)
+    }
+
+    /// The benchmark of a model whose engine has none of its own: Nearloop loads it as it would for a chat (the same
+    /// memory rule), runs `APIBenchmark` against it, and stops it. The watchdog is the one `kapitsa bench` runs
+    /// under; it also samples the server's memory for the peak.
+    private func runOverAPI(_ model: LocalModel, finished: @escaping () -> Void) throws {
+        let server = ServerController.shared
+        // The smallest context that holds the 4K prompt and its answers.
+        let context = ModelScanner.contexts.first { $0.1 >= 8192 && model.contexts.contains($0.0) }?.0
+            ?? model.contexts.first ?? "8k"
+        try server.start(model, context: context, remember: false)
+        let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
+            .replacingOccurrences(of: ":", with: "")
+        let out = BenchmarkStore.folder.appendingPathComponent("\(model.name.replacingOccurrences(of: "/", with: "-"))-\(stamp).json")
+        lines = ["Loading \(model.name) with \(model.engine.name)…"]
+        outcome = nil
+        stopReason = nil
+        running = model
+        let swapStart = SystemMemory.swapUsedGB(), protect = Prefs.protectMemory, started = Date()
+        task = Task { [weak self] in
+            var peak: Int64 = 0
+            // Memory: the engine's own peak where it reports one, else the most its processes held while sampled.
+            let watchdog = Task.detached { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if let pid = await ServerController.shared.record?.pid {
+                        let bytes = APIBenchmark.footprint(of: pid)
+                        await MainActor.run { peak = max(peak, bytes) }
+                    }
+                    let free = SystemMemory.availableGB(), swap = SystemMemory.swapUsedGB() - swapStart
+                    var reason: String?
+                    if SystemMemory.pressure() >= 4 { reason = "critical memory pressure" }
+                    else if protect, swap > 1 { reason = String(format: "swap activity (%.1f GB)", swap) }
+                    else if protect, free < 1.5 { reason = String(format: "low free memory (%.1f GB)", free) }
+                    else if Date().timeIntervalSince(started) > 2400 { reason = "exceeded the 40-minute time limit" }
+                    if let reason {
+                        await MainActor.run {
+                            self?.markStopped(reason)
+                            self?.task?.cancel()
+                            ServerController.shared.stop()
+                        }
+                        return
+                    }
+                }
+            }
+            defer { watchdog.cancel() }
+            do {
+                try await server.waitUntilReady(model.name)
+                guard let record = server.record, let base = URL(string: "http://127.0.0.1:\(record.enginePort ?? record.port)/v1") else {
+                    throw APIBenchmark.Failure(errorDescription: "\(model.name) stopped while loading.")
+                }
+                let target = APIBenchmark.Target(base: base, key: record.apiKey ?? "", model: record.apiId)
+                var result = try await APIBenchmark.measure(target) { line in
+                    Task { @MainActor in self?.lines.append(line) }
+                }
+                let status = await model.engine.driver.servedStatus(port: record.enginePort ?? record.port, apiKey: record.apiKey ?? "")
+                let peakBytes = max(peak, status.peakBytes ?? 0)
+                if var results = result["results"] as? [String: Any], peakBytes > 0 {
+                    results["peak_memory_gb"] = Double(peakBytes) / 1_073_741_824
+                    result["results"] = results
+                }
+                result["kind"] = "nearloop-bench"
+                result["engine"] = model.engine.name
+                result["context"] = context
+                result["time_utc"] = ISO8601DateFormatter().string(from: Date())
+                result["model"] = ["name": model.name,
+                                   "decoding": model.drafter.isEmpty ? "standard" : "DFlash2 draft (\(model.engine.name))"]
+                try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: out, options: .atomic)
+            } catch {
+                if self?.stopReason == nil, !(error is CancellationError) {
+                    self?.outcome = "Benchmark ended without a result: \(error.localizedDescription)"
+                }
+            }
+            server.stop()
+            for _ in 0..<150 where server.record != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            guard let self else { return }
+            if let reason = self.stopReason {
+                self.outcome = "Benchmark stopped: \(reason)."
+            } else if BenchResult(file: out, modelPath: model.path) != nil {
+                BenchmarkStore.remember(out, for: model.path)
+                self.outcome = "Benchmark complete."
+            }
+            self.task = nil
+            self.running = nil
+            finished()
+        }
     }
 
     /// Stops the benchmark before macOS starts swapping heavily. With Memory Protection off only critical memory

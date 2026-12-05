@@ -344,7 +344,8 @@ final class ServerController: ObservableObject {
 
     /// Starts the model's engine on `port`, or on the port in Settings › Server when none is given (choosePort picks
     /// one that is free when another app holds that). What to run comes from the engine (`EngineDriver.launch`).
-    func start(_ model: LocalModel, context: String, port chosen: Int? = nil) throws {
+    /// `remember` false (a benchmark) leaves the model and context chosen for the next load as they were.
+    func start(_ model: LocalModel, context: String, port chosen: Int? = nil, remember: Bool = true) throws {
         guard !owned else { throw Kapitsa.Failure(errorDescription: "A model is already running. Stop it before loading another.") }
         if Offload.shared.serving {
             throw Kapitsa.Failure(errorDescription: "iPhone Offload (Experimental) is serving \(Offload.shared.saved.modelName). Stop it there first.")
@@ -450,8 +451,10 @@ final class ServerController: ObservableObject {
         if launch.dashboard { trackEngine(of: process.processIdentifier) }
         memoryWarning = nil
         swapAtStart = SystemMemory.swapUsedGB()
-        Prefs.choose(model)
-        Prefs.remember(context: context, for: model)
+        if remember {
+            Prefs.choose(model)
+            Prefs.remember(context: context, for: model)
+        }
     }
 
     /// With Memory Protection on, the GPU memory the engine may use, after checking the model fits in it.
@@ -592,11 +595,14 @@ final class ServerController: ObservableObject {
                 // What the engine really holds for this model replaces the estimate for it from now on.
                 if let bytes = served.allocatedBytes, bytes > 0 {
                     if let model = AppStore.shared.model(at: record.modelPath) {
-                        SystemMemory.rememberAllocated(bytes, for: model)
+                        SystemMemory.rememberAllocated(bytes, resident: served.residentTokens, for: model)
                     } else {
                         var measured = Prefs.allocatedMeasured
                         measured[record.modelPath] = bytes
                         Prefs.allocatedMeasured = measured
+                        var residents = Prefs.residentMeasured
+                        residents[record.modelPath] = served.residentTokens
+                        Prefs.residentMeasured = residents
                     }
                 }
             }
@@ -967,7 +973,7 @@ extension ServerController {
         }
     }
 
-    private func waitUntilReady(_ name: String) async throws {
+    func waitUntilReady(_ name: String) async throws {
         while true {
             switch phase {
             case .ready: return

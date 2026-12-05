@@ -223,10 +223,30 @@ enum Splash {
         if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ServedStatus() }
-        let bytes = (object["memory_actual"] as? [String: Any])?["allocated_bytes"] as? Int
+        let memory = object["memory_actual"] as? [String: Any]
+        let bytes = memory?["allocated_bytes"] as? Int
         return ServedStatus(usableContext: object["maximum_context_tokens"] as? Int,
                             allocated: bytes.map { String(format: "%.1f GB", Double($0) / 1_073_741_824) },
-                            allocatedBytes: bytes.map(Int64.init))
+                            allocatedBytes: bytes.map(Int64.init),
+                            residentTokens: residentTokens(port: port),
+                            peakBytes: (memory?["peak_bytes"] as? Int).map(Int64.init))
+    }
+
+    /// The tokens of context Splash said, as the latest load on this port began, it can keep in memory; it keeps the
+    /// rest of a longer conversation on the SSD. Its line: "Long requests keep their KV on the SSD cache: … resident
+    /// 1007601, …".
+    static func residentTokens(port: Int) -> Int? {
+        let log = AppPaths.folder("logs").appendingPathComponent("splash-\(port).log")
+        guard let handle = try? FileHandle(forReadingFrom: log) else { return nil }
+        defer { try? handle.close() }
+        // The line comes a few lines before "Ready", which is the end of the file when this runs.
+        let end = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: end > 65_536 ? end - 65_536 : 0)
+        guard let text = (try? handle.readToEnd()).flatMap({ String(decoding: $0, as: UTF8.self) }),
+              let line = text.split(separator: "\n").last(where: { $0.contains("keep their KV on the SSD") }),
+              let range = line.range(of: "resident ") else { return nil }
+        let digits = line[range.upperBound...].prefix { $0.isNumber }
+        return Int(digits).flatMap { $0 > 0 ? $0 : nil }
     }
 }
 
