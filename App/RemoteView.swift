@@ -20,6 +20,7 @@ struct RemoteView: View {
                       text: "Send messages, photos and PDFs; search the web. The model runs here, and loads when you send if none is loaded."),
             ])
             statusCard
+            if remote.listening != nil { healthCard }
             if remote.listening != nil { pairCard }
             devicesCard
             optionsCard
@@ -149,11 +150,68 @@ struct RemoteView: View {
 
     // MARK: Options
 
+    // MARK: This Mac
+
+    /// This Mac as a device far away sees it: power, keep-awake, memory, and what needs attention.
+    private var healthCard: some View {
+        // Memory and pressure change on their own, so it reads them again every few seconds.
+        TimelineView(.periodic(from: .now, by: 5)) { _ in healthContent }
+    }
+
+    private var healthContent: some View {
+        let notices = remote.notices()
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "This Mac", detail: notices.contains { $0.attention } ? "Needs attention." : nil)
+            Text([remote.power.summary,
+                  remote.awakeHeld ? "kept awake" : "may sleep when idle",
+                  String(format: "%.0f GB of %.0f GB memory free", SystemMemory.availableGB(), SystemMemory.totalGB)]
+                .joined(separator: " · "))
+                .font(.callout).foregroundStyle(.secondary)
+            ForEach(notices, id: \.text) { notice in
+                Label(notice.text, systemImage: notice.attention ? "exclamationmark.triangle.fill" : "info.circle")
+                    .font(.callout).foregroundStyle(notice.attention ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .card()
+    }
+
     private var optionsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "Options")
+            SectionHeader(title: "Keep Awake")
             Toggle("Keep This Mac Awake While Remote Chat Is On", isOn: $remote.keepAwake)
+            if !remote.keepAwake {
+                HStack(spacing: 8) {
+                    if let until = remote.awakeUntil, until > Date() {
+                        Text("Awake until \(until.formatted(date: .omitted, time: .shortened))" + (remote.awakeSetBy.map { ", as \($0) asked" } ?? ""))
+                            .font(.callout)
+                        Button("End") { remote.awakeUntil = nil }
+                    } else {
+                        Text("Or for a while:").font(.callout).foregroundStyle(.secondary)
+                    }
+                    ForEach([1, 3, 8], id: \.self) { hours in
+                        Button("\(hours) h") { remote.awakeSetBy = nil; remote.awakeUntil = Date().addingTimeInterval(Double(hours) * 3600) }
+                    }
+                }
+            }
+            if remote.power.hasBattery {
+                Toggle("Only While Plugged In", isOn: $remote.awakeOnlyOnPower)
+                Picker("On Battery, Let It Sleep Below", selection: $remote.awakeBatteryFloor) {
+                    Text("Never").tag(0)
+                    ForEach([10, 20, 30, 50], id: \.self) { Text("\($0)%").tag($0) }
+                }
+                .fixedSize()
+                .disabled(remote.awakeOnlyOnPower)
+            }
+            Toggle("Let Devices Change Keep Awake", isOn: $remote.devicesControlAwake)
             Text("The display can still sleep. A MacBook sleeps when its lid is closed whatever this says, unless it is plugged in with an external display; leave the lid open and plugged in while you’re out.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            SectionHeader(title: "Devices")
+            Toggle("Show This Mac’s Battery, Memory and Disk on Devices", isOn: $remote.shareStatus)
+            Toggle("Warn Devices When Something Needs Attention", isOn: $remote.warnDevices)
+            Toggle("Let Devices Unload the Model", isOn: $remote.devicesUnload)
+            Text("Warnings cover keep-awake not holding, a low battery, memory pressure, heat and a nearly full startup disk.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Toggle("Allow Other Networks", isOn: $remote.otherNetworks)

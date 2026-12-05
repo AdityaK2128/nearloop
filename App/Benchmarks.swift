@@ -183,6 +183,15 @@ final class BenchmarkRunner: ObservableObject {
 
     private func markStopped(_ reason: String) { stopReason = reason }
 
+    /// The most memory the benchmarked server's processes held while sampled.
+    private var sampledPeak: Int64 = 0
+    private func notePeak(_ bytes: Int64) { sampledPeak = max(sampledPeak, bytes) }
+    private func stopForWatchdog(_ reason: String) {
+        markStopped(reason)
+        task?.cancel()
+        ServerController.shared.stop()
+    }
+
     func cancel() {
         if let task {
             stopReason = "cancelled"
@@ -212,15 +221,15 @@ final class BenchmarkRunner: ObservableObject {
         stopReason = nil
         running = model
         let swapStart = SystemMemory.swapUsedGB(), protect = Prefs.protectMemory, started = Date()
+        sampledPeak = 0
         task = Task { [weak self] in
-            var peak: Int64 = 0
             // Memory: the engine's own peak where it reports one, else the most its processes held while sampled.
             let watchdog = Task.detached { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     if let pid = await ServerController.shared.record?.pid {
                         let bytes = APIBenchmark.footprint(of: pid)
-                        await MainActor.run { peak = max(peak, bytes) }
+                        await self?.notePeak(bytes)
                     }
                     let free = SystemMemory.availableGB(), swap = SystemMemory.swapUsedGB() - swapStart
                     var reason: String?
@@ -229,11 +238,7 @@ final class BenchmarkRunner: ObservableObject {
                     else if protect, free < 1.5 { reason = String(format: "low free memory (%.1f GB)", free) }
                     else if Date().timeIntervalSince(started) > 2400 { reason = "exceeded the 40-minute time limit" }
                     if let reason {
-                        await MainActor.run {
-                            self?.markStopped(reason)
-                            self?.task?.cancel()
-                            ServerController.shared.stop()
-                        }
+                        await self?.stopForWatchdog(reason)
                         return
                     }
                 }
@@ -249,7 +254,7 @@ final class BenchmarkRunner: ObservableObject {
                     Task { @MainActor in self?.lines.append(line) }
                 }
                 let status = await model.engine.driver.servedStatus(port: record.enginePort ?? record.port, apiKey: record.apiKey ?? "")
-                let peakBytes = max(peak, status.peakBytes ?? 0)
+                let peakBytes = max(self?.sampledPeak ?? 0, status.peakBytes ?? 0)
                 if var results = result["results"] as? [String: Any], peakBytes > 0 {
                     results["peak_memory_gb"] = Double(peakBytes) / 1_073_741_824
                     result["results"] = results

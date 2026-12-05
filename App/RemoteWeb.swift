@@ -85,8 +85,15 @@ enum RemoteWeb {
     </footer>
   </main>
   <dialog id="sheet" class="sheet">
-    <div class="sheet-head"><span>Model</span><button class="text" id="sheet-close">Done</button></div>
+    <div class="sheet-head"><span>Mac and Model</span><button class="text" id="sheet-close">Done</button></div>
+    <section id="mac" class="mac" hidden>
+      <div id="mac-name" class="mac-title">This Mac</div>
+      <p id="mac-status" class="mac-status"></p>
+      <div id="notices"></div>
+      <div id="awake-row" class="awake-row" hidden><span class="awake-label">Keep awake</span><div id="awake" class="seg"></div></div>
+    </section>
     <p id="sheet-status" class="sheet-status"></p>
+    <button class="text" id="unload" hidden>Unload Model</button>
     <div id="models" class="models"></div>
     <p class="sheet-note">Chats, images and files stay on your Mac. Web searches go out from the Mac.</p>
     <button class="danger text" id="unpair">Forget This Device</button>
@@ -100,13 +107,13 @@ enum RemoteWeb {
     static let style = #"""
 :root {
   --accent: #4a8cc2; --bg: #ffffff; --bg2: #f4f4f6; --bg3: #e9e9ee; --text: #1d1d1f; --text2: #6e6e73; --text3: #a1a1a6;
-  --line: rgba(0,0,0,.09); --bubble: rgba(74,140,194,.16); --danger: #d93a32; --code: #f6f6f8;
+  --line: rgba(0,0,0,.09); --bubble: rgba(74,140,194,.16); --danger: #d93a32; --code: #f6f6f8; --warn: #b25f00; --warn-bg: rgba(255,159,10,.16);
   --safe-b: env(safe-area-inset-bottom); --safe-t: env(safe-area-inset-top);
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #1c1c1e; --bg2: #2a2a2d; --bg3: #3a3a3d; --text: #f2f2f7; --text2: #a1a1a6; --text3: #6e6e73;
-    --line: rgba(255,255,255,.1); --bubble: rgba(74,140,194,.3); --code: #232326; }
+    --line: rgba(255,255,255,.1); --bubble: rgba(74,140,194,.3); --code: #232326; --warn: #ffb340; --warn-bg: rgba(255,159,10,.2); }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
@@ -138,6 +145,18 @@ svg { width: 22px; height: 22px; display: block; }
 .dot.ready { background: #34c759; } .dot.starting { background: #ff9f0a; animation: pulse 1s infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 .banner { padding: 8px 16px; font-size: 14px; background: var(--bg2); color: var(--text2); text-align: center; }
+.banner.warn { background: var(--warn-bg); color: var(--text); cursor: pointer; }
+.mac { margin: 0 16px 10px; padding: 10px 12px; background: var(--bg2); border-radius: 12px; }
+.mac-title { font-weight: 600; font-size: 15px; }
+.mac-status { margin: 4px 0 0; font-size: 13.5px; color: var(--text2); }
+.notice { margin: 8px 0 0; font-size: 13.5px; color: var(--text2); }
+.notice.warn { color: var(--warn); }
+.awake-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.awake-label { font-size: 13.5px; color: var(--text2); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.seg button { border: 0; background: none; padding: 5px 11px; font-size: 13.5px; color: var(--text); }
+.seg button.on { background: var(--accent); color: #fff; }
+#unload { margin: 0 10px 6px; }
 
 .drawer { width: 290px; flex: none; background: var(--bg2); border-right: 1px solid var(--line); display: flex; flex-direction: column; height: 100%; }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: calc(var(--safe-t) + 10px) 10px 8px 18px; }
@@ -430,9 +449,17 @@ async function refreshState() {
     select.innerHTML = state.thinkingLevels.map(l => `<option value="${esc(l.id)}">Think: ${esc(l.title)}</option>`).join('');
   }
   select.value = state.thinking;
+  // What the Mac says needs attention shows above the chat; a tap opens the details.
   const banner = $('#banner');
-  banner.hidden = !state.launching;
-  banner.textContent = state.launching || '';
+  const warnings = ((state.health || {}).notices || []).filter(n => n.attention);
+  if (state.launching) {
+    banner.hidden = false; banner.className = 'banner'; banner.textContent = state.launching;
+  } else if (warnings.length) {
+    banner.hidden = false; banner.className = 'banner warn';
+    banner.textContent = warnings[0].text + (warnings.length > 1 ? ` (${warnings.length - 1} more)` : '');
+  } else {
+    banner.hidden = true; banner.textContent = '';
+  }
   // A reply started on the Mac in the chat open here is followed live.
   if (state.generating && state.generating === S.current && S.liveFor !== S.current) { await openChat(S.current, true); }
   updateComposer();
@@ -751,7 +778,53 @@ $('#scrim').addEventListener('click', closeDrawer);
 $('#new-chat').addEventListener('click', newChat);
 $('#new-chat-2').addEventListener('click', newChat);
 
+const AWAKE = [['off', 'Off'], ['1', '1 h'], ['3', '3 h'], ['8', '8 h'], ['always', 'Always']];
+function clock(seconds) { return new Date(seconds * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+
+function renderMac() {
+  const state = S.state, health = state.health || {}, status = health.status, awake = health.awake || {};
+  const parts = [];
+  if (status) {
+    parts.push(status.power);
+    parts.push(`${Math.round(status.memoryFreeGB)} of ${Math.round(status.memoryTotalGB)} GB memory free`);
+    if (status.diskFreeGB != null) parts.push(`${Math.round(status.diskFreeGB)} GB disk free`);
+  }
+  parts.push(awake.mode === 'always' ? (awake.held ? 'Kept awake' : 'Keep awake is on, but not holding')
+    : awake.mode === 'until' ? `Kept awake until ${clock(awake.until)}` + (awake.held ? '' : ', but not holding')
+    : 'May sleep when idle');
+  $('#mac-name').textContent = state.mac || 'This Mac';
+  $('#mac-status').textContent = parts.join(' · ');
+  $('#notices').innerHTML = (health.notices || []).map(n => `<p class="notice${n.attention ? ' warn' : ''}">${esc(n.text)}</p>`).join('');
+  const controls = health.controls || {};
+  $('#awake-row').hidden = !controls.awake;
+  const current = awake.mode === 'always' ? 'always' : awake.mode === 'off' ? 'off' : '';
+  $('#awake').innerHTML = AWAKE.map(([id, title]) => `<button data-awake="${id}" class="${id === current ? 'on' : ''}">${title}</button>`).join('');
+  $('#mac').hidden = false;
+  const model = state.model || {};
+  $('#unload').hidden = !(controls.unload && (model.phase === 'ready' || model.phase === 'starting') && model.name);
+}
+$('#awake').addEventListener('click', async e => {
+  const button = e.target.closest('[data-awake]');
+  if (!button) return;
+  const id = button.dataset.awake;
+  const body = id === 'off' || id === 'always' ? { mode: id } : { mode: 'hours', hours: Number(id) };
+  try { S.state = await post('/api/awake', body); } catch (error) { if (!(error instanceof Unpaired)) alert(error.message); }
+  await refreshState().catch(() => {});
+});
+$('#unload').addEventListener('click', async () => {
+  const name = (S.state.model || {}).name || 'the model';
+  if (!confirm(`Unload ${name}? Its memory is freed on the Mac; sending a message loads a model again.`)) return;
+  $('#sheet-status').textContent = 'Unloading…';
+  try { await post('/api/unload'); } catch (error) { if (!(error instanceof Unpaired)) alert(error.message); }
+  await refreshState().catch(() => {});
+});
+$('#banner').addEventListener('click', async () => {
+  if (!$('#banner').classList.contains('warn')) return;
+  await refreshState().catch(() => {}); renderModels(); $('#sheet').showModal();
+});
+
 function renderModels() {
+  renderMac();
   const state = S.state;
   const model = state.model || {};
   $('#sheet-status').textContent = model.phase === 'starting' ? `Loading ${model.name}…`

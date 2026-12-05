@@ -37,8 +37,42 @@ final class RemoteAccess: ObservableObject {
     @Published private(set) var pairingUntil: Date?
     @Published private(set) var tailscale: TailscaleAddress?
     @Published var keepAwake = Prefs.defaults.object(forKey: "remoteKeepAwake") as? Bool ?? true {
-        didSet { Prefs.defaults.set(keepAwake, forKey: "remoteKeepAwake"); updateAwake() }
+        didSet { Prefs.defaults.set(keepAwake, forKey: "remoteKeepAwake"); if keepAwake { awakeUntil = nil }; updateAwake() }
     }
+    /// Keep-awake for a while only (set here or from a device), when it isn't on all the time; and who asked.
+    @Published var awakeUntil = Prefs.defaults.object(forKey: "remoteAwakeUntil") as? Date {
+        didSet { Prefs.defaults.set(awakeUntil, forKey: "remoteAwakeUntil"); if awakeUntil == nil { awakeSetBy = nil }; updateAwake() }
+    }
+    @Published var awakeSetBy = Prefs.defaults.string(forKey: "remoteAwakeSetBy") {
+        didSet { Prefs.defaults.set(awakeSetBy, forKey: "remoteAwakeSetBy") }
+    }
+    /// Keep-awake holds only while this Mac is plugged in (Macs with a battery).
+    @Published var awakeOnlyOnPower = Prefs.defaults.bool(forKey: "remoteAwakeOnlyOnPower") {
+        didSet { Prefs.defaults.set(awakeOnlyOnPower, forKey: "remoteAwakeOnlyOnPower"); updateAwake() }
+    }
+    /// On battery, keep-awake stops below this charge, in percent; 0 never.
+    @Published var awakeBatteryFloor = Prefs.defaults.object(forKey: "remoteAwakeBatteryFloor") as? Int ?? 20 {
+        didSet { Prefs.defaults.set(awakeBatteryFloor, forKey: "remoteAwakeBatteryFloor"); updateAwake() }
+    }
+    /// Devices may turn keep-awake on, off or on for a while.
+    @Published var devicesControlAwake = Prefs.defaults.object(forKey: "remoteDevicesAwake") as? Bool ?? true {
+        didSet { Prefs.defaults.set(devicesControlAwake, forKey: "remoteDevicesAwake") }
+    }
+    /// Devices may unload the loaded model.
+    @Published var devicesUnload = Prefs.defaults.object(forKey: "remoteDevicesUnload") as? Bool ?? true {
+        didSet { Prefs.defaults.set(devicesUnload, forKey: "remoteDevicesUnload") }
+    }
+    /// Devices see this Mac's battery, memory and disk.
+    @Published var shareStatus = Prefs.defaults.object(forKey: "remoteShareStatus") as? Bool ?? true {
+        didSet { Prefs.defaults.set(shareStatus, forKey: "remoteShareStatus") }
+    }
+    /// Devices are warned when something here needs attention.
+    @Published var warnDevices = Prefs.defaults.object(forKey: "remoteWarnDevices") as? Bool ?? true {
+        didSet { Prefs.defaults.set(warnDevices, forKey: "remoteWarnDevices") }
+    }
+    @Published private(set) var power = MacPower.read()
+    /// Whether keep-awake holds this Mac awake now.
+    @Published private(set) var awakeHeld = false
     /// Answers devices on any network, not only Tailscale's (a home Wi-Fi, say). Paired devices only, either way.
     @Published var otherNetworks = Prefs.defaults.bool(forKey: "remoteOtherNetworks") {
         didSet { Prefs.defaults.set(otherNetworks, forKey: "remoteOtherNetworks"); server?.otherNetworks = otherNetworks }
@@ -95,13 +129,20 @@ final class RemoteAccess: ObservableObject {
             return
         }
         updateAwake()
-        // Tailscale may start, stop or change address while this is on.
+        // Tailscale may start, stop or change address while this is on, and the battery and a timed keep-awake
+        // change what keep-awake does.
         watcher = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
-                let found = await Task.detached { Self.findTailscale() }.value
+                if tick % 3 == 0 {
+                    let found = await Task.detached { Self.findTailscale() }.value
+                    guard let self else { return }
+                    if self.tailscale != found { self.tailscale = found }
+                }
                 guard let self else { return }
-                if self.tailscale != found { self.tailscale = found }
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                self.refreshPower()
+                tick += 1
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
     }
@@ -117,8 +158,17 @@ final class RemoteAccess: ObservableObject {
         updateAwake()
     }
 
+    /// Reads the battery again, ends a timed keep-awake that is over, and holds or lets go accordingly.
+    func refreshPower() {
+        let now = MacPower.read()
+        if power != now { power = now }
+        if let until = awakeUntil, until <= Date() { awakeUntil = nil }
+        updateAwake()
+    }
+
     func updateAwake() {
-        let wanted = server != nil && keepAwake
+        let wanted = server != nil && awakeAsked && awakeBlocked == nil
+        if awakeHeld != wanted { awakeHeld = wanted }
         if wanted, awake == nil {
             awake = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "Nearloop Remote Chat is on")
         } else if !wanted, let activity = awake {
@@ -282,6 +332,29 @@ final class RemoteAccess: ObservableObject {
             return .json(state(device))
         case ("POST", "model"):
             return await loadModel(Self.object(request.body)["id"] as? String ?? "")
+        case ("POST", "awake"):
+            guard devicesControlAwake else { return .error(403, "Keep awake can be changed only on the Mac (Remote Chat › Options).") }
+            let body = Self.object(request.body)
+            switch body["mode"] as? String {
+            case "always": keepAwake = true
+            case "off": keepAwake = false; awakeUntil = nil
+            case "hours":
+                guard let hours = (body["hours"] as? NSNumber)?.doubleValue, hours > 0, hours <= 24 else { return .error(400, "Hours must be from 1 to 24.") }
+                keepAwake = false
+                awakeSetBy = device.name
+                awakeUntil = Date().addingTimeInterval(hours * 3600)
+            default: return .error(400, "Unknown keep-awake mode.")
+            }
+            refreshPower()
+            return .json(state(device))
+        case ("POST", "unload"):
+            guard devicesUnload else { return .error(403, "The model can be unloaded only on the Mac (Remote Chat › Options).") }
+            let server = ServerController.shared
+            guard server.owned else { return .error(409, "No model of Nearloop’s is loaded.") }
+            guard chat.generating == nil else { return .error(409, "An answer is being written. Stop it first, then unload.") }
+            server.stop()
+            for _ in 0..<100 where server.owned { try? await Task.sleep(nanoseconds: 100_000_000) }
+            return .json(state(device))
         case ("POST", "unpair"):
             remove(device)
             var response = RemoteResponse.json(["ok": true])
@@ -443,6 +516,7 @@ final class RemoteAccess: ObservableObject {
             "webSearch": chat.webSearch,
             "thinking": chat.thinking.rawValue,
             "thinkingLevels": ThinkingLevel.allCases.map { ["id": $0.rawValue, "title": $0.title, "detail": $0.detail] },
+            "health": statusJSON(),
         ]
     }
 

@@ -468,8 +468,8 @@ final class AppStore: ObservableObject {
         if relocations[model.path] != nil { return }
         relocations[model.path] = 0
         Task {
-            let problem = await SplashMover.shared.move(model.engineModel, to: folder) { [weak self] fraction in
-                if self?.relocations[model.path] != nil { self?.relocations[model.path] = min(0.99, fraction) }
+            let problem = await SplashMover.shared.move(model.engineModel, to: folder) { fraction in
+                if self.relocations[model.path] != nil { self.relocations[model.path] = min(0.99, fraction) }
             }
             relocations[model.path] = nil
             if let problem { errorMessage = problem } else { notice = "\(model.name) now runs from \(SplashMover.short(folder))." }
