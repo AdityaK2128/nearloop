@@ -123,6 +123,12 @@ struct RemoteView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(device.name)
                         Text(seen(device)).font(.caption).foregroundStyle(.secondary)
+                        if let link = device.lastLink.flatMap(RemoteLink.init(rawValue:)) {
+                            Label(link == .network ? "Last connected over the local network, not encrypted" : link.title,
+                                  systemImage: link.encrypted ? "lock.fill" : "lock.open.fill")
+                                .font(.caption).foregroundStyle(link.encrypted ? Color.secondary : Color.orange)
+                                .help(link.detail)
+                        }
                     }
                     Spacer()
                     Button("Remove") { remote.remove(device) }

@@ -11,6 +11,52 @@ struct RemoteDevice: Codable, Identifiable, Hashable {
     var keyHash: String
     var added = Date()
     var lastSeen: Date?
+    /// How it reached this Mac last time (`RemoteLink.rawValue`).
+    var lastLink: String?
+}
+
+/// How a request reached Remote Chat, and so whether anyone between the device and this Mac could read it.
+enum RemoteLink: String {
+    /// From a Tailscale address: inside Tailscale's WireGuard tunnel, encrypted from the device to this Mac.
+    case tailscale
+    /// Through `tailscale serve` on this Mac: HTTPS from the device, inside the tunnel too.
+    case tailscaleHTTPS
+    /// From this Mac itself: it never left it.
+    case thisMac
+    /// From another network (Allow Other Networks): plain HTTP, readable by anyone on that network.
+    case network
+
+    var encrypted: Bool { self != .network }
+
+    var title: String {
+        switch self {
+        case .tailscale: return "Encrypted by Tailscale"
+        case .tailscaleHTTPS: return "Encrypted by Tailscale, over HTTPS"
+        case .thisMac: return "On this Mac"
+        case .network: return "Not encrypted"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .tailscale: return "Everything between this device and the Mac travels inside Tailscale’s WireGuard tunnel, so nobody on the way can read it. The browser says “Not Secure” only because it can’t see the tunnel."
+        case .tailscaleHTTPS: return "HTTPS from this device, inside Tailscale’s WireGuard tunnel: encrypted twice."
+        case .thisMac: return "This page is open on the Mac itself, so nothing leaves it."
+        case .network: return "This device reached the Mac over the local network in plain HTTP, so anyone on that network could read your chats. Open the Tailscale address instead, or turn off Allow Other Networks on the Mac."
+        }
+    }
+
+    /// How a request reached us: its connection's address, and on this Mac the address `tailscale serve` passes on.
+    nonisolated static func of(_ connection: NWConnection, _ request: HTTPRequest) -> RemoteLink {
+        if connection.isLoopback {
+            let forwarded = request.header("X-Forwarded-For") ?? ""
+            let client = forwarded.split(separator: ",").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+            if request.header("Tailscale-User-Login") != nil || RemoteAccess.isTailscale(address: client) { return .tailscaleHTTPS }
+            return .thisMac
+        }
+        guard case .hostPort(let host, _) = connection.endpoint else { return .network }
+        return RemoteAccess.isTailscale(host) ? .tailscale : .network
+    }
 }
 
 /// Where this Mac is on Tailscale: its address on the tailnet, and its MagicDNS name when Tailscale's command
@@ -213,6 +259,23 @@ final class RemoteAccess: ObservableObject {
         ipv4.count == 4 && ipv4[0] == 100 && ipv4[1] & 0xC0 == 64
     }
 
+    /// Whether an address is one of Tailscale's: 100.64.0.0/10, or fd7a:115c:a1e0::/48.
+    nonisolated static func isTailscale(_ host: NWEndpoint.Host) -> Bool {
+        switch host {
+        case .ipv4(let address): return isTailscale([UInt8](address.rawValue))
+        case .ipv6(let address):
+            if let v4 = address.asIPv4 { return isTailscale([UInt8](v4.rawValue)) }
+            return [UInt8](address.rawValue).prefix(6) == [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]
+        default: return false
+        }
+    }
+
+    nonisolated static func isTailscale(address text: String) -> Bool {
+        if let v4 = IPv4Address(text) { return isTailscale(.ipv4(v4)) }
+        if let v6 = IPv6Address(text) { return isTailscale(.ipv6(v6)) }
+        return false
+    }
+
     /// "macbook.tail1234.ts.net" from `tailscale status --json`, by whichever Tailscale command line is installed.
     nonisolated private static func magicDNSName() -> String? {
         let candidates = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
@@ -256,12 +319,13 @@ final class RemoteAccess: ObservableObject {
     }
 
     /// The paired device a request's key belongs to.
-    private func device(for request: HTTPRequest) -> RemoteDevice? {
+    private func device(for request: HTTPRequest, link: RemoteLink) -> RemoteDevice? {
         guard let key = Self.cookie(request, "nearloop_remote"), !key.isEmpty else { return nil }
         let hash = Self.hash(key)
         guard let index = devices.firstIndex(where: { $0.keyHash == hash }) else { return nil }
-        if Date().timeIntervalSince(devices[index].lastSeen ?? .distantPast) > 60 {
+        if Date().timeIntervalSince(devices[index].lastSeen ?? .distantPast) > 60 || devices[index].lastLink != link.rawValue {
             devices[index].lastSeen = Date()
+            devices[index].lastLink = link.rawValue
             saveDevices()
         }
         return devices[index]
@@ -300,7 +364,7 @@ final class RemoteAccess: ObservableObject {
     // MARK: Requests
 
     /// Answers one request from the web page.
-    func handle(_ request: HTTPRequest, local: Bool) async -> RemoteResponse {
+    func handle(_ request: HTTPRequest, link: RemoteLink) async -> RemoteResponse {
         let components = URLComponents(string: "http://host" + request.target)
         let path = components?.path ?? "/"
         let query = Dictionary((components?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
@@ -318,7 +382,7 @@ final class RemoteAccess: ObservableObject {
         case ("POST", "/api/pair"): return pair(Self.object(request.body))
         default: break
         }
-        guard let device = device(for: request) else { return .error(401, "This device isn’t paired.") }
+        guard let device = device(for: request, link: link) else { return .error(401, "This device isn’t paired.") }
         let parts = path.split(separator: "/").map(String.init)  // ["api", "chats", id, action]
         let chat = ChatStore.shared
 
@@ -517,6 +581,10 @@ final class RemoteAccess: ObservableObject {
             "thinking": chat.thinking.rawValue,
             "thinkingLevels": ThinkingLevel.allCases.map { ["id": $0.rawValue, "title": $0.title, "detail": $0.detail] },
             "health": statusJSON(),
+            "link": { () -> [String: Any] in
+                let link = device.lastLink.flatMap(RemoteLink.init(rawValue:)) ?? .network
+                return ["kind": link.rawValue, "encrypted": link.encrypted, "title": link.title, "detail": link.detail]
+            }(),
         ]
     }
 
@@ -687,14 +755,7 @@ final class RemoteServer: @unchecked Sendable {
     private func allowed(_ connection: NWConnection) -> Bool {
         if connection.isLoopback || otherNetworks { return true }
         guard case .hostPort(let host, _) = connection.endpoint else { return false }
-        switch host {
-        case .ipv4(let address): return RemoteAccess.isTailscale([UInt8](address.rawValue))
-        case .ipv6(let address):
-            if let v4 = address.asIPv4 { return RemoteAccess.isTailscale([UInt8](v4.rawValue)) }
-            // Tailscale's IPv6 range, fd7a:115c:a1e0::/48.
-            return [UInt8](address.rawValue).prefix(6) == [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]
-        default: return false
-        }
+        return RemoteAccess.isTailscale(host)
     }
 
     private func serve(_ connection: NWConnection) async {
@@ -704,7 +765,7 @@ final class RemoteServer: @unchecked Sendable {
         if request.chunked {
             response = .error(411, "Send a length.")
         } else {
-            response = await RemoteAccess.shared.handle(request, local: connection.isLoopback)
+            response = await RemoteAccess.shared.handle(request, link: RemoteLink.of(connection, request))
         }
         let reasons = [200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 409: "Conflict",
                        411: "Length Required", 422: "Unprocessable Content", 500: "Internal Server Error"]

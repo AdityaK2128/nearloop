@@ -59,7 +59,7 @@ enum RemoteWeb {
       <button class="icon" id="menu" aria-label="Chats" data-icon="menu"></button>
       <button class="model-button" id="model-button">
         <span id="chat-title" class="chat-title">Nearloop</span>
-        <span class="model-line"><i id="model-dot" class="dot"></i><span id="model-name">—</span></span>
+        <span class="model-line"><span id="lock" class="lock" hidden></span><i id="model-dot" class="dot"></i><span id="model-name">—</span></span>
       </button>
       <button class="icon" id="new-chat" aria-label="New Chat" data-icon="compose"></button>
     </header>
@@ -86,6 +86,7 @@ enum RemoteWeb {
   </main>
   <dialog id="sheet" class="sheet">
     <div class="sheet-head"><span>Mac and Model</span><button class="text" id="sheet-close">Done</button></div>
+    <section id="link" class="link-box" hidden><div id="link-title" class="link-title"></div><p id="link-detail" class="mac-status"></p></section>
     <section id="mac" class="mac" hidden>
       <div id="mac-name" class="mac-title">This Mac</div>
       <p id="mac-status" class="mac-status"></p>
@@ -142,6 +143,13 @@ svg { width: 22px; height: 22px; display: block; }
 .model-line { font-size: 12.5px; color: var(--text2); display: flex; align-items: center; gap: 5px; max-width: 100%; }
 .model-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text3); flex: none; }
+.lock { display: inline-flex; width: 12px; height: 12px; color: var(--text2); flex: none; }
+.lock.open { color: var(--warn); }
+.lock svg, .link-title svg { width: 100%; height: 100%; }
+.link-box { margin: 0 16px 10px; padding: 10px 12px; background: var(--bg2); border-radius: 12px; }
+.link-box.open { background: var(--warn-bg); }
+.link-title { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 6px; }
+.link-title svg { width: 15px; height: 15px; flex: none; }
 .dot.ready { background: #34c759; } .dot.starting { background: #ff9f0a; animation: pulse 1s infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 .banner { padding: 8px 16px; font-size: 14px; background: var(--bg2); color: var(--text2); text-align: center; }
@@ -297,6 +305,8 @@ const ICONS = {
   redo: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
   more: '<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
 };
 const icon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg>`;
@@ -450,10 +460,19 @@ async function refreshState() {
   }
   select.value = state.thinking;
   // What the Mac says needs attention shows above the chat; a tap opens the details.
+  // How this device reached the Mac: a padlock when it's encrypted, a warning when it isn't.
+  const link = state.link || { encrypted: true };
+  const lock = $('#lock');
+  lock.hidden = !state.link;
+  lock.className = 'lock' + (link.encrypted ? '' : ' open');
+  lock.innerHTML = icon(link.encrypted ? 'lock' : 'unlock');
+  lock.title = link.title || '';
   const banner = $('#banner');
   const warnings = ((state.health || {}).notices || []).filter(n => n.attention);
   if (state.launching) {
     banner.hidden = false; banner.className = 'banner'; banner.textContent = state.launching;
+  } else if (!link.encrypted) {
+    banner.hidden = false; banner.className = 'banner warn'; banner.textContent = 'Not encrypted: this connection skips Tailscale. Tap for details.';
   } else if (warnings.length) {
     banner.hidden = false; banner.className = 'banner warn';
     banner.textContent = warnings[0].text + (warnings.length > 1 ? ` (${warnings.length - 1} more)` : '');
@@ -792,6 +811,13 @@ function renderMac() {
   parts.push(awake.mode === 'always' ? (awake.held ? 'Kept awake' : 'Keep awake is on, but not holding')
     : awake.mode === 'until' ? `Kept awake until ${clock(awake.until)}` + (awake.held ? '' : ', but not holding')
     : 'May sleep when idle');
+  const link = state.link;
+  $('#link').hidden = !link;
+  if (link) {
+    $('#link').className = 'link-box' + (link.encrypted ? '' : ' open');
+    $('#link-title').innerHTML = icon(link.encrypted ? 'lock' : 'unlock') + esc(link.title);
+    $('#link-detail').textContent = link.detail;
+  }
   $('#mac-name').textContent = state.mac || 'This Mac';
   $('#mac-status').textContent = parts.join(' · ');
   $('#notices').innerHTML = (health.notices || []).map(n => `<p class="notice${n.attention ? ' warn' : ''}">${esc(n.text)}</p>`).join('');
