@@ -939,6 +939,10 @@ extension ServerController {
     func load(onRequest model: LocalModel) async throws -> String {
         await settled()
         if let record, record.modelPath == model.path { return record.apiId }
+        // A benchmark's model stays until the benchmark ends, so its figures are all of one model.
+        if let benchmarked = BenchmarkRunner.shared.running {
+            throw Kapitsa.Failure(errorDescription: "\(benchmarked.name) is being benchmarked on this Mac, so \(model.name) can’t be loaded until that finishes.")
+        }
         let task = Task { () throws -> String in
             defer { switching = nil }
             return try await switchModel(to: model)

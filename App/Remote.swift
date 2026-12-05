@@ -433,6 +433,7 @@ final class RemoteAccess: ObservableObject {
             let server = ServerController.shared
             guard server.owned else { return .error(409, "No model of Nearloop’s is loaded.") }
             guard chat.generating == nil else { return .error(409, "An answer is being written. Stop it first, then unload.") }
+            guard BenchmarkRunner.shared.running == nil else { return .error(409, "A benchmark is running on the Mac. Wait for it to finish.") }
             server.stop()
             for _ in 0..<100 where server.owned { try? await Task.sleep(nanoseconds: 100_000_000) }
             return .json(state(device))
@@ -560,6 +561,7 @@ final class RemoteAccess: ObservableObject {
         }
         if server.record?.modelPath == model.path { return .json(["ok": true]) }
         if ChatStore.shared.busy { return .error(409, "A reply is being written. Wait for it before changing models.") }
+        if BenchmarkRunner.shared.running != nil { return .error(409, "A benchmark is running on the Mac. Wait for it to finish before changing models.") }
         do {
             if server.owned, server.phase == .ready {
                 _ = try await server.load(onRequest: model)

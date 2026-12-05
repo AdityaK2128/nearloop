@@ -656,6 +656,10 @@ final class AppStore: ObservableObject {
     /// Stops the loaded model, loads it again with a larger context, then launches the agent.
     func reloadAndLaunch(_ agent: String, project: URL, context: String) {
         guard let record = server.record, let model = model(at: record.modelPath) else { launch(agent, project: project, force: true); return }
+        if let benchmarked = BenchmarkRunner.shared.running {
+            errorMessage = "\(benchmarked.name) is being benchmarked, so it can’t be reloaded for the agent until that finishes."
+            return
+        }
         let port = record.port
         Task {
             launching = "Reloading \(model.name) at \(model.contextLabel(context).replacingOccurrences(of: " (Max)", with: ""))…"
