@@ -301,7 +301,10 @@ private struct ModelDetail: View {
     }
 
     @ViewBuilder private var fileButtons: some View {
-        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.path)]) }
+        Button("Show in Finder") {
+            // The model's own files, where an engine keeps them apart from its entry.
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.filesRoot.isEmpty ? model.path : model.filesRoot)])
+        }
         if model.engine.supports(.manageFiles) { moveButtons }
         if model.engine == .splash { splashMoveMenu }
     }
@@ -408,9 +411,19 @@ private struct ModelDetail: View {
             GridRow { Text("Size").foregroundStyle(.secondary); Text(model.sizeLabel).monospacedDigit() }
             if let native = model.nativeContext { GridRow { Text("Context Length").foregroundStyle(.secondary); Text("\(native.formatted()) tokens") } }
             if !model.drafter.isEmpty { GridRow { Text("Drafter").foregroundStyle(.secondary); Text(model.engineDraft.isEmpty ? URL(fileURLWithPath: model.drafter).lastPathComponent : model.engineDraft) } }
-            GridRow { Text("Location").foregroundStyle(.secondary); Text((model.path as NSString).abbreviatingWithTildeInPath).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(3) }
-            if !model.filesRoot.isEmpty {
-                GridRow { Text("Files").foregroundStyle(.secondary); Text((model.filesRoot as NSString).abbreviatingWithTildeInPath).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(3) }
+            if model.filesRoot.isEmpty {
+                GridRow { Text("Location").foregroundStyle(.secondary); Text((model.path as NSString).abbreviatingWithTildeInPath).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(3) }
+            } else {
+                // An engine that keeps its own entry for a model (Splash) reads the files from elsewhere: where they
+                // are is what takes the space.
+                GridRow { Text("Model Files").foregroundStyle(.secondary); Text((model.filesRoot as NSString).abbreviatingWithTildeInPath).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(3) }
+                GridRow(alignment: .firstTextBaseline) {
+                    Text("\(model.engine.name) Entry").foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text((model.path as NSString).abbreviatingWithTildeInPath).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(3)
+                        Text("Links to the model files; it takes no space of its own.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             GridRow {
                 Text("")
