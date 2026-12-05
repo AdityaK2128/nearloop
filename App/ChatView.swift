@@ -218,7 +218,8 @@ private struct ChatThread: View {
                         } else {
                             AssistantReply(message: message, live: writing && message.id == shown.last?.id,
                                            isLast: !writing && message.id == lastAssistant, chat: chat, conversationID: conversation.id,
-                                           sources: ChatStore.sources(for: message, in: conversation))
+                                           sources: ChatStore.sources(for: message, in: conversation),
+                                           pictures: ChatStore.foundPictures(in: conversation))
                         }
                     }
                     // A question left without an answer, say because the model stopped or the app quit while it wrote.
@@ -303,6 +304,8 @@ struct AssistantReply: View {
     var conversationID: UUID?
     /// The pages behind this answer, shown under it.
     var sources: [WebSearch.Result] = []
+    /// The pictures the conversation's image searches found, which the answer may show (ChatStore.foundPictures).
+    var pictures: Set<String> = []
     @State private var showThinking = false
 
     var body: some View {
@@ -323,7 +326,7 @@ struct AssistantReply: View {
             }
             ForEach(message.steps, id: \.callID) { StepRow(step: $0) }
             if !message.text.isEmpty {
-                MarkdownText(text: message.text)
+                MarkdownText(text: message.text, pictures: pictures)
             } else if live && message.reasoning.isEmpty && message.steps.isEmpty {
                 ProgressView().controlSize(.small)
             }
@@ -916,6 +919,23 @@ private struct EndOffset: PreferenceKey {
 
 // MARK: - Markdown
 
+/// A picture a reply names that no search of the conversation found: its description (or site) as a link, so
+/// nothing is fetched until the person asks.
+struct PictureLink: View {
+    let image: MarkdownImage
+
+    var body: some View {
+        let url = URL(string: image.url)
+        let title = image.alt.isEmpty ? (url?.host ?? image.url) : image.alt
+        if let url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            Link(destination: url) { Label(title, systemImage: "photo").lineLimit(1) }
+                .font(.callout).help(image.url)
+        } else {
+            Label(title, systemImage: "photo").lineLimit(1).font(.callout).foregroundStyle(.secondary).help(image.url)
+        }
+    }
+}
+
 /// A Markdown image: ![alt](url).
 struct MarkdownImage: Hashable {
     let alt: String
@@ -942,6 +962,8 @@ struct MarkdownImage: Hashable {
 /// inline bold, italics, code and links.
 struct MarkdownText: View {
     let text: String
+    /// Pictures that load by themselves; any other one the text names is a link (ChatStore.foundPictures).
+    var pictures: Set<String> = []
 
     enum Block: Hashable {
         case heading(Int, String)
@@ -999,13 +1021,18 @@ struct MarkdownText: View {
         case .images(let images):
             HStack(alignment: .top, spacing: 10) {
                 ForEach(images, id: \.url) { image in
-                    VStack(alignment: .leading, spacing: 4) {
-                        RemoteImage(address: image.url, link: image.url, help: image.alt, fit: true)
-                            .frame(maxWidth: images.count == 1 ? 520 : 260, maxHeight: images.count == 1 ? 340 : 200)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                        if !image.alt.isEmpty {
-                            Text(image.alt).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    if pictures.contains(image.url) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            RemoteImage(address: image.url, link: image.url, help: image.alt, fit: true)
+                                .frame(maxWidth: images.count == 1 ? 520 : 260, maxHeight: images.count == 1 ? 340 : 200)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            if !image.alt.isEmpty {
+                                Text(image.alt).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
                         }
+                    } else {
+                        // Not found by a search: a link, which loads nothing until it's clicked.
+                        PictureLink(image: image)
                     }
                 }
             }

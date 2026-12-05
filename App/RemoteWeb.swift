@@ -211,6 +211,9 @@ svg { width: 22px; height: 22px; display: block; }
 .md blockquote { margin: 0 0 12px; padding-left: 12px; border-left: 3px solid var(--line); color: var(--text2); }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
 .md-img { max-width: 100%; max-height: 300px; border-radius: 12px; display: inline-block; margin: 4px 4px 4px 0; vertical-align: top; }
+.md a.img-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 10px; margin: 2px 4px 2px 0; border-radius: 999px; background: var(--bg2); color: var(--text2); font-size: 14px; vertical-align: middle; }
+.img-link svg { width: 15px; height: 15px; flex: none; }
+.img-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code { border: 1px solid var(--line); border-radius: 12px; margin: 0 0 12px; overflow: hidden; background: var(--code); }
 .code-head { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; color: var(--text2); padding: 5px 10px; border-bottom: 1px solid var(--line); }
 .code-head button { background: none; border: 0; color: var(--text2); font-size: 12.5px; }
@@ -333,11 +336,21 @@ function unesc(s) { return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace
 /** An escaped URL made safe for an attribute: web addresses and this Mac's own only. */
 function safeURL(escaped) { const raw = unesc(escaped); return /^(https?:\/\/|\/api\/)/i.test(raw) ? esc(raw) : null; }
 
+/** Whether a picture in a reply loads by itself: one of this Mac's own, or one this chat's image search found. Any
+ *  other address is the model's own, and loading it would send whatever the model put in it to that site. */
+function found(url) { return url.startsWith('/api/') || !!(S.conv && (S.conv.pictures || []).includes(url)); }
+
 function inline(text) {
   const kept = [];
   const keep = html => { kept.push(html); return `\u0000${kept.length - 1}\u0000`; };
   let t = text.replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${c}</code>`));
-  t = t.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^)]*&quot;)?\)/g, (m, alt, u) => { const s = safeURL(u); return s ? keep(`<a href="${s}" target="_blank" rel="noopener noreferrer"><img class="md-img" src="${s}" alt="${alt}" loading="lazy"></a>`) : m; });
+  t = t.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^)]*&quot;)?\)/g, (m, alt, u) => {
+    const s = safeURL(u);
+    if (!s) return m;
+    if (found(unesc(u))) return keep(`<a href="${s}" target="_blank" rel="noopener noreferrer"><img class="md-img" src="${s}" alt="${alt}" loading="lazy"></a>`);
+    // Not found by a search: a link, which loads nothing until it's tapped.
+    return keep(`<a class="img-link" href="${s}" target="_blank" rel="noopener noreferrer" title="${s}">${icon('photo')}<span>${alt || esc(host(unesc(u)))}</span></a>`);
+  });
   t = t.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;[^)]*&quot;)?\)/g, (m, label, u) => { const s = safeURL(u); return s ? keep(`<a href="${s}" target="_blank" rel="noopener noreferrer">${label}</a>`) : m; });
   t = t.replace(/(^|[\s(])(https?:\/\/[^\s<)\]]+)/g, (m, before, u) => { const s = safeURL(u); return s ? before + keep(`<a href="${s}" target="_blank" rel="noopener noreferrer">${u}</a>`) : m; });
   t = t.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
@@ -558,7 +571,7 @@ async function follow(id) {
     if (S.current !== id || !S.conv) break;
     sig = data.sig;
     S.conv.messages = S.conv.messages.slice(0, data.base).concat(data.messages);
-    S.conv.generating = data.generating; S.conv.sig = data.sig; S.conv.title = data.title;
+    S.conv.generating = data.generating; S.conv.sig = data.sig; S.conv.title = data.title; S.conv.pictures = data.pictures;
     $('#chat-title').textContent = data.title;
     renderThread(false);
     updateComposer();

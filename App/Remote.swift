@@ -435,9 +435,13 @@ final class RemoteAccess: ObservableObject {
         case ("GET", "files"):
             guard parts.count >= 3, let id = UUID(uuidString: parts[2]), let url = Attachments.original(id: id),
                   let data = try? Data(contentsOf: url) else { return .error(404, "No such file.") }
-            let type = Attachments.type(of: url.lastPathComponent)?.preferredMIMEType ?? "application/octet-stream"
+            // A document someone attached is not Remote Chat's page: it never runs as one (Attachments.served),
+            // and besides a PDF, which browsers show with their own viewer, it opens walled off from this site.
+            let (type, inline) = Attachments.served(url.lastPathComponent)
             let name = url.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file"
-            return RemoteResponse(type: type, body: data, headers: ["Content-Disposition: inline; filename*=UTF-8''\(name)"])
+            var headers = ["Content-Disposition: \(inline ? "inline" : "attachment"); filename*=UTF-8''\(name)"]
+            if type != "application/pdf" { headers.append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox") }
+            return RemoteResponse(type: type, body: data, headers: headers)
         case ("GET", "chats") where parts.count == 2:
             return .json(["chats": chat.conversations.map { ["id": $0.id.uuidString, "title": $0.title, "updated": $0.updated.timeIntervalSince1970] }])
         case ("GET", "chats") where parts.count == 3:
@@ -611,6 +615,8 @@ final class RemoteAccess: ObservableObject {
             "sig": signature(conversation),
             "base": start,
             "messages": visible[start...].map { json($0, in: conversation) },
+            // The pictures a reply may show by itself (ChatStore.foundPictures); others become links.
+            "pictures": Array(ChatStore.foundPictures(in: conversation)),
         ]
     }
 

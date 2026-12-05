@@ -52,6 +52,20 @@ enum Attachments {
 
     static func type(of name: String) -> UTType? { UTType(filenameExtension: (name as NSString).pathExtension.lowercased()) }
 
+    /// How Remote Chat hands a kept original to a browser: the type it says, and whether the browser shows it in
+    /// place. Shown are only things that can't run anything as Remote Chat's page: PDFs, pictures other than SVG,
+    /// and text, sent as plain text, so a web page or an SVG shows as its source. Anything else downloads.
+    static func served(_ name: String) -> (type: String, inline: Bool) {
+        guard let type = type(of: name) else { return ("application/octet-stream", false) }
+        if type.conforms(to: .pdf) { return ("application/pdf", true) }
+        if type.conforms(to: .html) || type.conforms(to: .xml) || type.conforms(to: .svg) { return ("text/plain; charset=utf-8", true) }
+        if type.conforms(to: .image) { return (type.preferredMIMEType ?? "application/octet-stream", type.preferredMIMEType != nil) }
+        // Word, RTF and OpenDocument files are text to macOS, but a browser would show their markup.
+        if richTypes.contains(where: { type.conforms(to: UTType($0) ?? .data) }) { return (type.preferredMIMEType ?? "application/octet-stream", false) }
+        if type.conforms(to: .text) { return ("text/plain; charset=utf-8", true) }
+        return (type.preferredMIMEType ?? "application/octet-stream", false)
+    }
+
     static func isImage(_ name: String) -> Bool { type(of: name)?.conforms(to: .image) == true }
 
     /// Reads an attached file and keeps its original. Throws a message for people when it can't be read.

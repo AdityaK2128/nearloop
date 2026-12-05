@@ -348,7 +348,8 @@ struct QuickChatView: View {
                         } else {
                             AssistantReply(message: message, live: writing && message.id == shown.last?.id,
                                            isLast: !writing && message.id == shown.last?.id, chat: chat, conversationID: conversation.id,
-                                           sources: ChatStore.sources(for: message, in: conversation))
+                                           sources: ChatStore.sources(for: message, in: conversation),
+                                           pictures: ChatStore.foundPictures(in: conversation))
                         }
                     }
                     if let launching = store.launching, writing {

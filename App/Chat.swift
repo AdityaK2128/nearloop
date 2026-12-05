@@ -864,6 +864,18 @@ final class ChatStore: ObservableObject {
         return Array(picked.prefix(8))
     }
 
+    /// The pictures this conversation's image searches found, by address (each one and its preview). A picture in
+    /// a reply loads by itself only when it is one of these: any other address is the model's own, and loading it
+    /// would send whatever the model put in it to that site, which text it read (a page, a document) can ask for.
+    nonisolated static func foundPictures(in conversation: Conversation) -> Set<String> {
+        var found = Set<String>()
+        for step in conversation.messages.lazy.flatMap(\.steps) {
+            for image in step.images ?? [] { found.insert(image.image); found.insert(image.thumbnail) }
+        }
+        found.remove("")
+        return found
+    }
+
     // MARK: Images
 
     /// An image file as a JPEG no larger than 1600 pixels on its long side.
