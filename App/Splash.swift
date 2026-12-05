@@ -145,6 +145,9 @@ enum Splash {
         row.architecture = familyName
         row.size = files.filter { $0.key.hasPrefix("target/") }.reduce(Int64(0)) { $0 + Int64(($1.value["bytes"] as? Int) ?? 0) }
         row.vision = files.keys.contains { $0.hasPrefix("vision/") }
+        if let target = files.first(where: { $0.key.hasPrefix("target/") })?.value["path"] as? String {
+            row.filesRoot = SplashStorage.place(of: target)?.root.path ?? ""
+        }
         let draft = (record["sources"] as? [String: Any]).flatMap { $0["draft"] as? [String: Any] }?["repo"] as? String
         if files.keys.contains(where: { $0.hasPrefix("draft/") }) {
             row.drafter = url.appendingPathComponent("draft").path

@@ -303,6 +303,29 @@ private struct ModelDetail: View {
     @ViewBuilder private var fileButtons: some View {
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.path)]) }
         if model.engine.supports(.manageFiles) { moveButtons }
+        if model.engine == .splash { splashMoveMenu }
+    }
+
+    /// Where a Splash model's files can go: Splash's default cache, the folder in Settings › Storage, or any other.
+    @ViewBuilder private var splashMoveMenu: some View {
+        let busy = SplashMover.shared.blocker(model.engineModel) ?? (store.relocations[model.path] != nil ? "This model is being moved." : nil)
+        let here = URL(fileURLWithPath: model.filesRoot).resolvingSymlinksInPath().standardizedFileURL.path
+        let places = [SplashStorage.standard] + (SplashStorage.custom.map { [$0] } ?? [])
+        Menu("Move To") {
+            ForEach(places.map { $0.resolvingSymlinksInPath() }.reduce(into: [URL]()) { if !$0.contains($1) { $0.append($1) } }, id: \.path) { place in
+                Button {
+                    store.relocate(model, to: place)
+                } label: {
+                    Text(SplashMover.short(place) + (place == SplashStorage.standard.resolvingSymlinksInPath() ? " (Splash’s default)" : " (Settings › Storage)"))
+                }
+                .disabled(place.standardizedFileURL.path == here || !FileManager.default.fileExists(atPath: place.deletingLastPathComponent().path))
+            }
+            Divider()
+            Button("Other Folder…") { store.relocate(model) }
+        }
+        .fixedSize()
+        .disabled(busy != nil)
+        .help(busy ?? "Move this model’s files to another folder or drive; Splash reads them from there")
     }
 
     @ViewBuilder private var moveButtons: some View {
@@ -386,6 +409,9 @@ private struct ModelDetail: View {
             if let native = model.nativeContext { GridRow { Text("Context Length").foregroundStyle(.secondary); Text("\(native.formatted()) tokens") } }
             if !model.drafter.isEmpty { GridRow { Text("Drafter").foregroundStyle(.secondary); Text(model.engineDraft.isEmpty ? URL(fileURLWithPath: model.drafter).lastPathComponent : model.engineDraft) } }
             GridRow { Text("Location").foregroundStyle(.secondary); Text((model.path as NSString).abbreviatingWithTildeInPath).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(3) }
+            if !model.filesRoot.isEmpty {
+                GridRow { Text("Files").foregroundStyle(.secondary); Text((model.filesRoot as NSString).abbreviatingWithTildeInPath).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).lineLimit(3) }
+            }
             GridRow {
                 Text("")
                 VStack(alignment: .leading, spacing: 10) {

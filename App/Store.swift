@@ -396,6 +396,17 @@ final class AppStore: ObservableObject {
     /// Moves a model folder (and anything inside it, such as a bundled drafter) to a folder the user picks,
     /// keeps it in the library, and carries its verification and benchmark records over to the new path.
     func relocate(_ model: LocalModel) {
+        if model.engine == .splash {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.prompt = "Move Here"
+            panel.message = "Choose where \(model.name)’s files go. Splash reads them from there; nothing is downloaded again."
+            guard panel.runModal() == .OK, let folder = panel.url else { return }
+            relocate(model, to: folder)
+            return
+        }
         if let reason = busyReason(model) { errorMessage = reason; return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -446,6 +457,22 @@ final class AppStore: ObservableObject {
                 }
                 errorMessage = "Couldn’t move \(model.name): \(error.localizedDescription)"
             }
+        }
+    }
+
+    /// Moves a Splash model's files to `folder` with Splash's installer (SplashMover): copies them, has Splash use
+    /// the copies, then deletes the old ones. Its record, and so its place in the Library, stays.
+    func relocate(_ model: LocalModel, to folder: URL) {
+        guard model.engine == .splash else { return }
+        if relocations[model.path] != nil { return }
+        relocations[model.path] = 0
+        Task {
+            let problem = await SplashMover.shared.move(model.engineModel, to: folder) { [weak self] fraction in
+                if self?.relocations[model.path] != nil { self?.relocations[model.path] = min(0.99, fraction) }
+            }
+            relocations[model.path] = nil
+            if let problem { errorMessage = problem } else { notice = "\(model.name) now runs from \(SplashMover.short(folder))." }
+            await scan()
         }
     }
 
