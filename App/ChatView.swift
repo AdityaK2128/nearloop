@@ -43,7 +43,14 @@ private struct ChatHeader: View {
         HStack(spacing: 12) {
             Button(action: toggleHistory) { Image(systemName: "sidebar.left") }
                 .buttonStyle(.borderless).help("Show or Hide Chat History")
+            if let selected = chat.selected, chat.isLocked(selected.id) {
+                Image(systemName: "lock.fill").foregroundStyle(.secondary).help("Locked: encrypted with your password and hidden from paired devices")
+            }
             Text(chat.selected?.title ?? "New Chat").font(.headline).lineLimit(1).truncationMode(.tail)
+            if let origin = chat.selected?.origin {
+                Label(origin.device, systemImage: origin.symbol).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .help("Started on \(origin.device) through Remote Chat")
+            }
             Spacer(minLength: 12)
             HStack(spacing: 6) {
                 Circle().fill(dot).frame(width: 7, height: 7)
@@ -87,6 +94,8 @@ private struct ChatHistory: View {
     @State private var renaming: Conversation?
     @State private var newTitle = ""
     @State private var hovered: UUID?
+    @State private var lockSheet: LockSheet.Mode?
+    @State private var erasing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -101,16 +110,28 @@ private struct ChatHistory: View {
             .padding(.horizontal, 10).padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
             .padding(12)
-            if chat.conversations.isEmpty {
+            if let problem = chat.storageProblem {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(problem).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button { chat.storageProblem = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+                }
+                .font(.caption).padding(10)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.1)))
+                .padding(.horizontal, 12).padding(.bottom, 8)
+            }
+            if chat.conversations.isEmpty && chat.lockedIDs.isEmpty {
                 Text("Your chats appear here. They stay on this Mac.")
                     .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 4)
                 Spacer()
-            } else if groups.isEmpty {
+            } else if groups.isEmpty && lockedChats.isEmpty && (chat.unlocked || chat.lockedIDs.isEmpty) {
                 Text("No chats match “\(query)”.").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 4)
                 Spacer()
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
+                        lockedSection
                         ForEach(groups, id: \.title) { group in
                             Text(group.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                                 .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 4)
@@ -126,6 +147,67 @@ private struct ChatHistory: View {
             Button("Rename") { if let renaming { chat.rename(renaming.id, to: newTitle) }; renaming = nil }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
+        .sheet(item: $lockSheet) { LockSheet(mode: $0, chat: chat) }
+        .alert("Erase Locked Chats?", isPresented: $erasing) {
+            Button("Erase", role: .destructive) { chat.eraseLocked() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All \(chat.lockedIDs.count) locked chat\(chat.lockedIDs.count == 1 ? "" : "s") and their attached files are deleted, and the password with them. This can’t be undone.")
+        }
+    }
+
+    /// The locked chats: one row to unlock them while they are locked; unlocked, a group of their own.
+    @ViewBuilder private var lockedSection: some View {
+        if !chat.lockedIDs.isEmpty && !chat.unlocked {
+            Button { lockSheet = .unlock(then: nil) } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.fill").foregroundStyle(.secondary)
+                    Text("\(chat.lockedIDs.count) Locked Chat\(chat.lockedIDs.count == 1 ? "" : "s")")
+                    Spacer(minLength: 4)
+                    Text("Unlock").foregroundStyle(Color.accentColor)
+                }
+                .font(.callout).padding(.horizontal, 10).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.05)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).padding(.top, 4)
+            .help("Locked chats are encrypted with your password and hidden from paired devices.")
+            .contextMenu { Button("Erase Locked Chats…", role: .destructive) { erasing = true } }
+        } else if chat.unlocked && !chat.lockedIDs.isEmpty {
+            HStack(spacing: 6) {
+                Text("Locked").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Menu {
+                    Button("Lock Now") { chat.lockLocked() }
+                    Button("Change Password…") { lockSheet = .change }
+                    Divider()
+                    Button("Erase Locked Chats…", role: .destructive) { erasing = true }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                Button { chat.lockLocked() } label: { Image(systemName: "lock.open.fill") }
+                    .buttonStyle(.borderless).help("Lock Now: the locked chats leave memory until the password is entered again")
+            }
+            .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 4)
+            ForEach(lockedChats) { row($0) }
+        }
+    }
+
+    private var lockedChats: [Conversation] {
+        guard chat.unlocked else { return [] }
+        return matching.filter { chat.isLocked($0.id) }
+    }
+
+    private var matching: [Conversation] {
+        query.isEmpty ? chat.conversations : chat.conversations.filter {
+            $0.title.localizedCaseInsensitiveContains(query) || $0.messages.contains { $0.role == .user && $0.text.localizedCaseInsensitiveContains(query) }
+        }
+    }
+
+    /// Locks a chat, asking first for the password: to set it, the first time, or to unlock the locked chats.
+    private func requestLock(_ id: UUID) {
+        if chat.unlocked { chat.lock(id) }
+        else if chat.hasLockPassword { lockSheet = .unlock(then: id) }
+        else { lockSheet = .create(then: id) }
     }
 
     private func row(_ conversation: Conversation) -> some View {
@@ -135,6 +217,10 @@ private struct ChatHistory: View {
             picked()
         } label: {
             HStack(spacing: 6) {
+                if let origin = conversation.origin {
+                    Image(systemName: origin.symbol).foregroundStyle(.secondary).frame(width: 14)
+                        .help("Started on \(origin.device)")
+                }
                 Text(conversation.title).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
                 if chat.generating == conversation.id { ProgressView().controlSize(.mini) }
@@ -150,6 +236,12 @@ private struct ChatHistory: View {
         .onHover { hovered = $0 ? conversation.id : (hovered == conversation.id ? nil : hovered) }
         .contextMenu {
             Button("Rename…") { newTitle = conversation.title; renaming = conversation }
+            if chat.isLocked(conversation.id) {
+                Button("Remove Lock") { chat.removeLock(conversation.id) }
+            } else {
+                Button("Lock Chat…") { requestLock(conversation.id) }
+            }
+            Divider()
             Button("Delete", role: .destructive) { chat.delete(conversation.id) }
         }
     }
@@ -157,9 +249,7 @@ private struct ChatHistory: View {
     private var groups: [(title: String, chats: [Conversation])] {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
-        let matching = query.isEmpty ? chat.conversations : chat.conversations.filter {
-            $0.title.localizedCaseInsensitiveContains(query) || $0.messages.contains { $0.role == .user && $0.text.localizedCaseInsensitiveContains(query) }
-        }
+        let matching = self.matching.filter { !chat.isLocked($0.id) }
         func bucket(_ date: Date) -> String {
             let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: today).day ?? 0
             switch days {
@@ -273,7 +363,7 @@ struct UserBubble: View {
             VStack(alignment: .trailing, spacing: 8) {
                 if let files = message.files, !files.isEmpty {
                     ForEach(files) { file in
-                        Button { NSWorkspace.shared.open(Attachments.url(of: file)) } label: { FileChip(file: file) }
+                        Button { ChatStore.shared.open(file) } label: { FileChip(file: file) }
                             .buttonStyle(.plain).help("Open \(file.name)")
                     }
                 }
@@ -1194,5 +1284,144 @@ struct ChatSettings: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .formStyle(.grouped)
+    }
+}
+
+
+// MARK: - Locked chats
+
+/// Setting the password for locked chats, unlocking them, or changing the password.
+struct LockSheet: View {
+    enum Mode: Identifiable {
+        /// The first lock: set the password, then lock `then`.
+        case create(then: UUID?)
+        case unlock(then: UUID?)
+        case change
+        var id: String {
+            switch self {
+            case .create: return "create"
+            case .unlock: return "unlock"
+            case .change: return "change"
+            }
+        }
+    }
+
+    let mode: Mode
+    @ObservedObject var chat: ChatStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var current = ""
+    @State private var password = ""
+    @State private var confirm = ""
+    @State private var problem: String?
+    @State private var working = false
+    @FocusState private var focused: Bool
+
+    static let minimumLength = 8
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(title, systemImage: "lock.fill").font(.title3.weight(.semibold))
+            Text(explanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                switch mode {
+                case .unlock:
+                    SecureField("Password", text: $password).focused($focused)
+                case .create:
+                    SecureField("Password", text: $password).focused($focused)
+                    SecureField("Confirm Password", text: $confirm)
+                case .change:
+                    SecureField("Current Password", text: $current).focused($focused)
+                    SecureField("New Password", text: $password)
+                    SecureField("Confirm New Password", text: $confirm)
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            .disabled(working)
+            if let problem {
+                Text(problem).font(.callout).foregroundStyle(.red)
+            } else if needsNew {
+                Text("At least \(Self.minimumLength) characters. A long passphrase of several words is far harder to guess.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                if working { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(action: submit) { Text(action) }
+                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!ready || working)
+            }
+        }
+        .padding(20).frame(width: 400)
+        .onAppear { focused = true }
+    }
+
+    private var title: String {
+        switch mode {
+        case .create: return "Set a Password for Locked Chats"
+        case .unlock: return "Unlock Locked Chats"
+        case .change: return "Change Password"
+        }
+    }
+
+    private var explanation: String {
+        switch mode {
+        case .create:
+            return "Locked chats, and the files attached to them, are encrypted with a key made from this password, and paired devices never see them. The password isn’t kept anywhere: if you forget it, nothing can open them again, and they can only be erased."
+        case .unlock:
+            return "They stay unlocked on this Mac until you lock them, the Mac sleeps, its screen locks or Nearloop quits."
+        case .change:
+            return "The locked chats stay as they are; the new password opens them from now on. There is still no way to recover it."
+        }
+    }
+
+    private var action: String {
+        switch mode {
+        case .create: return "Set Password and Lock"
+        case .unlock(let then): return then == nil ? "Unlock" : "Unlock and Lock Chat"
+        case .change: return "Change Password"
+        }
+    }
+
+    private var needsNew: Bool { if case .unlock = mode { return false } else { return true } }
+
+    private var ready: Bool {
+        switch mode {
+        case .unlock: return !password.isEmpty
+        case .create: return password.count >= Self.minimumLength && password == confirm
+        case .change: return !current.isEmpty && password.count >= Self.minimumLength && password == confirm
+        }
+    }
+
+    private func submit() {
+        guard ready, !working else { return }
+        working = true
+        problem = nil
+        Task {
+            defer { working = false }
+            do {
+                switch mode {
+                case .create(let then):
+                    try await chat.setLockPassword(password)
+                    if let then { chat.lock(then) }
+                case .unlock(let then):
+                    guard try await chat.unlockLocked(password) else {
+                        problem = "That password is wrong."
+                        password = ""
+                        focused = true
+                        return
+                    }
+                    if let then { chat.lock(then) }
+                case .change:
+                    guard try await chat.changeLockPassword(from: current, to: password) else {
+                        problem = "The current password is wrong."
+                        current = ""
+                        return
+                    }
+                }
+                dismiss()
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
     }
 }

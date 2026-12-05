@@ -1,11 +1,12 @@
 import AppKit
+import CryptoKit
 import Foundation
 import PDFKit
 import UniformTypeIdentifiers
 import Vision
 
-/// A document attached to a chat message. The model reads its text; the original is kept in Chats/Files so it
-/// can be opened again, on this Mac or from a paired phone.
+/// A document attached to a chat message. The model reads its text; the original is kept in Chats/Files, sealed
+/// like its chat (ChatCrypto), so it can be opened again, on this Mac or from a paired phone.
 struct ChatFile: Codable, Hashable, Identifiable {
     var id = UUID()
     var name: String
@@ -29,16 +30,96 @@ enum Attachments {
 
     static var folder: URL { AppPaths.support.appendingPathComponent("Chats/Files") }
 
-    /// Where a file's original is kept: a folder named for its ID, holding it under its own name.
+    /// Where a file's original is kept: a folder named for its ID, holding it sealed under its own name.
     static func url(of file: ChatFile) -> URL {
-        folder.appendingPathComponent(file.id.uuidString).appendingPathComponent(safeName(file.name))
+        folder.appendingPathComponent(file.id.uuidString).appendingPathComponent(safeName(file.name) + ".sealed")
     }
 
-    /// The original of the file with this ID, if it is kept.
+    /// The kept original of the file with this ID: sealed, or, from before chats were encrypted, as it was.
     static func original(id: UUID) -> URL? {
         let directory = folder.appendingPathComponent(id.uuidString)
-        return (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil))?.first
+        return (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil))?
+            .first { !$0.lastPathComponent.hasPrefix(".") }
     }
+
+    /// The original's name and bytes. One sealed with the locked-chats key needs `vaultKey`; without it, nil.
+    static func contents(id: UUID, vaultKey: SymmetricKey?) -> (name: String, data: Data)? {
+        guard let url = original(id: id), let data = try? Data(contentsOf: url) else { return nil }
+        guard url.pathExtension == "sealed" else { return (url.lastPathComponent, data) }
+        let key: SymmetricKey?
+        switch ChatCrypto.seal(of: data) {
+        case .device: key = try? ChatCrypto.deviceKey()
+        case .vault: key = vaultKey
+        case nil: key = nil
+        }
+        guard let key, let plain = try? ChatCrypto.open(data, id: id, key: key) else { return nil }
+        return (url.deletingPathExtension().lastPathComponent, plain)
+    }
+
+    /// Keeps a copy of `url` as the original of `file`, sealed with this Mac's key.
+    private static func keep(_ url: URL, as file: ChatFile) throws {
+        let destination = Self.url(of: file)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let sealed = try ChatCrypto.seal(try Data(contentsOf: url), id: file.id, as: .device, key: ChatCrypto.deviceKey())
+        try sealed.write(to: destination, options: .atomic)
+    }
+
+    /// Seals these files' originals again, as their chat now is. False when one couldn't be.
+    @discardableResult
+    static func reseal(_ files: [ChatFile], as seal: ChatSeal, vaultKey: SymmetricKey?) -> Bool {
+        var done = true
+        for file in files {
+            guard let (name, data) = contents(id: file.id, vaultKey: vaultKey) else { continue }
+            let key = seal == .vault ? vaultKey : try? ChatCrypto.deviceKey()
+            guard let key, let sealed = try? ChatCrypto.seal(data, id: file.id, as: seal, key: key) else { done = false; continue }
+            let directory = folder.appendingPathComponent(file.id.uuidString)
+            let destination = directory.appendingPathComponent(safeName(name) + ".sealed")
+            guard (try? sealed.write(to: destination, options: .atomic)) != nil else { done = false; continue }
+            // An original from before encryption goes once its sealed copy is there.
+            for other in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            where other.lastPathComponent != destination.lastPathComponent { try? FileManager.default.removeItem(at: other) }
+        }
+        return done
+    }
+
+    /// Originals kept before chats were encrypted, sealed now with this Mac's key.
+    static func sealOld() {
+        let fm = FileManager.default
+        for directory in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            guard let id = UUID(uuidString: directory.lastPathComponent), let url = original(id: id),
+                  url.pathExtension != "sealed" else { continue }
+            reseal([ChatFile(id: id, name: url.lastPathComponent, kind: "", bytes: 0, text: "")], as: .device, vaultKey: nil)
+        }
+    }
+
+    /// Deletes every original sealed with the locked-chats key: what erasing the locked chats leaves behind.
+    static func eraseLocked() {
+        let fm = FileManager.default
+        for directory in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            guard let id = UUID(uuidString: directory.lastPathComponent), let url = original(id: id),
+                  ChatCrypto.seal(at: url) == .vault else { continue }
+            try? fm.removeItem(at: directory)
+        }
+    }
+
+    /// Where originals opened on this Mac are put, readable, for the app that shows them; emptied when locked
+    /// chats lock, and at launch and quit.
+    static var opened: URL { FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-opened") }
+
+    /// Opens an original in the app macOS picks for it, from a readable copy only this user can reach.
+    static func open(_ file: ChatFile, vaultKey: SymmetricKey?) {
+        guard let (name, data) = contents(id: file.id, vaultKey: vaultKey) else { NSSound.beep(); return }
+        let fm = FileManager.default
+        let directory = opened.appendingPathComponent(file.id.uuidString)
+        try? fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: opened.path)
+        let url = directory.appendingPathComponent(safeName(name))
+        guard (try? data.write(to: url, options: .atomic)) != nil else { NSSound.beep(); return }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        NSWorkspace.shared.open(url)
+    }
+
+    static func clearOpened() { try? FileManager.default.removeItem(at: opened) }
 
     /// The types the Attach panel offers along with images.
     static var documentTypes: [UTType] {
@@ -92,9 +173,7 @@ enum Attachments {
         file.bytes = size
         file.text = String(file.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxCharacters))
         guard !file.text.isEmpty else { throw Kapitsa.Failure(errorDescription: "\(name) has no text Nearloop could read.") }
-        let destination = Self.url(of: file)
-        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: url, to: destination)
+        try keep(url, as: file)
         return file
     }
 

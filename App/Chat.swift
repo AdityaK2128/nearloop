@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 /// How much the model reasons before it answers. Kapitsa switches a model's thinking on or off; the levels
@@ -116,6 +117,34 @@ struct Conversation: Codable, Identifiable, Hashable {
     var created = Date()
     var updated = Date()
     var messages: [ChatMessage] = []
+    /// The device it was started on, through Remote Chat; nil for a chat started on this Mac (and chats from
+    /// before this was kept).
+    var origin: ChatOrigin?
+}
+
+/// Where a chat was started, when not on this Mac: the paired device's name, and what kind of device it is.
+struct ChatOrigin: Codable, Hashable {
+    var device: String
+    /// iphone, ipad, android, mac, windows, linux or other: what the device's browser says it runs on.
+    var platform: String
+
+    static let platforms: Set<String> = ["iphone", "ipad", "android", "mac", "windows", "linux", "other"]
+
+    init(device: String, platform: String) {
+        self.device = String(device.prefix(80))
+        self.platform = Self.platforms.contains(platform) ? platform : "other"
+    }
+
+    /// The SF Symbol for the kind of device.
+    var symbol: String {
+        switch platform {
+        case "iphone", "android": return "iphone"
+        case "ipad": return "ipad"
+        case "mac": return "laptopcomputer"
+        case "windows", "linux": return "pc"
+        default: return "globe"
+        }
+    }
 }
 
 /// Conversations with the loaded model, kept in Application Support/Nearloop/Chats, one file each, and the
@@ -137,7 +166,25 @@ final class ChatStore: ObservableObject {
     /// Tool rounds per reply; the last round offers no tools, so the model has to answer.
     private let maxRounds = 6
 
-    private static var folder: URL { AppPaths.support.appendingPathComponent("Chats") }
+    /// Chats sealed with the locked-chats key, whether they are unlocked now or not. Locked, they aren't read at
+    /// all (not in `conversations`); unlocked, they are, until they lock again. Devices never get them.
+    @Published private(set) var lockedIDs: Set<UUID> = []
+    /// The locked chats are unlocked: their key, made from the password, is in memory (nowhere else).
+    @Published private(set) var unlocked = false
+    /// Why chats couldn't be encrypted or read, for the Chat page.
+    @Published var storageProblem: String?
+    private var vaultKey: SymmetricKey?
+
+    nonisolated private static var folder: URL { AppPaths.support.appendingPathComponent("Chats") }
+    nonisolated private static var vaultURL: URL { folder.appendingPathComponent("vault.json") }
+    nonisolated private static func file(_ id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).nlchat") }
+    nonisolated private static func oldFile(_ id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).json") }
+
+    /// A password for locked chats has been set.
+    var hasLockPassword: Bool { FileManager.default.fileExists(atPath: Self.vaultURL.path) }
+    func isLocked(_ id: UUID) -> Bool { lockedIDs.contains(id) }
+    /// The chats a paired device may see: all but the locked ones.
+    var deviceConversations: [Conversation] { conversations.filter { !lockedIDs.contains($0.id) } }
 
     private init() {
         webSearch = Prefs.defaults.object(forKey: "chatWebSearch") as? Bool ?? true
@@ -145,23 +192,74 @@ final class ChatStore: ObservableObject {
         thinking = ThinkingLevel(rawValue: Prefs.defaults.string(forKey: "chatThinkingLevel") ?? "")
             ?? ((Prefs.defaults.object(forKey: "chatThinking") as? Bool) == false ? .off : .auto)
         // Chats (with their images) are read off the main thread, so opening Chat or Quick Chat doesn't stall.
-        let folder = Self.folder
         Task {
-            let loaded = await Task.detached { () -> [Conversation] in
-                let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-                let decoder = JSONDecoder()
-                return files.filter { $0.pathExtension == "json" }.compactMap { try? decoder.decode(Conversation.self, from: Data(contentsOf: $0)) }
-            }.value
+            let loaded = await Task.detached { Self.readAll() }.value
             // Anything started before the files were read is kept.
             let current = Set(conversations.map(\.id))
-            conversations = (conversations + loaded.filter { !current.contains($0.id) }).sorted { $0.updated > $1.updated }
+            conversations = (conversations + loaded.chats.filter { !current.contains($0.id) }).sorted { $0.updated > $1.updated }
+            lockedIDs.formUnion(loaded.locked)
+            if let problem = loaded.problem { storageProblem = problem }
         }
+        // Unlocked chats lock again when the Mac sleeps or its screen locks.
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in Task { @MainActor in ChatStore.shared.lockLocked() } }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
+            Task { @MainActor in ChatStore.shared.lockLocked() }
+        }
+    }
+
+    /// Reads every chat that opens with this Mac's key, and notes the locked ones. Chats saved before encryption
+    /// are sealed now, and their readable files go once the sealed ones read back.
+    nonisolated private static func readAll() -> (chats: [Conversation], locked: Set<UUID>, problem: String?) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        Attachments.clearOpened()
+        let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        let decoder = JSONDecoder(), encoder = JSONEncoder()
+        var chats: [UUID: Conversation] = [:], locked = Set<UUID>(), problem: String?
+        let key: SymmetricKey?
+        do { key = try ChatCrypto.deviceKey() } catch { key = nil; problem = error.localizedDescription }
+        for url in files where url.pathExtension == "nlchat" {
+            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+                  let data = try? Data(contentsOf: url) else { continue }
+            switch ChatCrypto.seal(of: data) {
+            case .vault: locked.insert(id)
+            case .device:
+                guard let key else { continue }
+                if let plain = try? ChatCrypto.open(data, id: id, key: key), let chat = try? decoder.decode(Conversation.self, from: plain) {
+                    chats[id] = chat
+                } else {
+                    problem = "Some chats couldn’t be decrypted with this Mac’s chat key, so they aren’t shown."
+                }
+            case nil: continue
+            }
+        }
+        for url in files where url.pathExtension == "json" {
+            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
+            // Sealed already (a launch that stopped part-way): the readable copy only goes.
+            if chats[id] != nil || locked.contains(id) { try? fm.removeItem(at: url); continue }
+            guard let chat = try? decoder.decode(Conversation.self, from: Data(contentsOf: url)) else { continue }
+            chats[id] = chat
+            guard let key, let plain = try? encoder.encode(chat),
+                  let sealed = try? ChatCrypto.seal(plain, id: id, as: .device, key: key),
+                  (try? sealed.write(to: file(id), options: .atomic)) != nil,
+                  let back = try? Data(contentsOf: file(id)), (try? ChatCrypto.open(back, id: id, key: key)) == plain else { continue }
+            try? fm.removeItem(at: url)
+        }
+        if key != nil { Attachments.sealOld() }
+        return (Array(chats.values), locked, problem)
     }
 
     /// When the app quits mid-reply: keep what was written.
     func saveInProgress() {
         if let generating { save(generating) }
+        Attachments.clearOpened()
     }
+
+    /// Opens an attached file's original on this Mac.
+    func open(_ file: ChatFile) { Attachments.open(file, vaultKey: vaultKey) }
 
     var selected: Conversation? { conversations.first { $0.id == selectedID } }
     var busy: Bool { generating != nil }
@@ -186,18 +284,134 @@ final class ChatStore: ObservableObject {
             Attachments.remove(conversation.messages.flatMap { $0.files ?? [] })
         }
         conversations.removeAll { $0.id == id }
-        try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent("\(id.uuidString).json"))
+        lockedIDs.remove(id)
+        try? FileManager.default.removeItem(at: Self.file(id))
+        try? FileManager.default.removeItem(at: Self.oldFile(id))
         if selectedID == id { selectedID = conversations.first?.id }
     }
 
     private func index(of id: UUID) -> Int? { conversations.firstIndex { $0.id == id } }
 
+    /// Writes a chat sealed: with the locked-chats key when it is locked, else this Mac's. Should the keychain
+    /// refuse this Mac's key, the chat is kept readable rather than lost, and sealed at the next launch.
     private func save(_ id: UUID) {
-        guard let conversation = conversations.first(where: { $0.id == id }) else { return }
+        guard let conversation = conversations.first(where: { $0.id == id }),
+              let plain = try? JSONEncoder().encode(conversation) else { return }
         try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(conversation) {
-            try? data.write(to: Self.folder.appendingPathComponent("\(id.uuidString).json"), options: .atomic)
+        if lockedIDs.contains(id) {
+            guard let vaultKey, let sealed = try? ChatCrypto.seal(plain, id: id, as: .vault, key: vaultKey) else { return }
+            try? sealed.write(to: Self.file(id), options: .atomic)
+            try? FileManager.default.removeItem(at: Self.oldFile(id))
+            return
         }
+        do {
+            let sealed = try ChatCrypto.seal(plain, id: id, as: .device, key: ChatCrypto.deviceKey())
+            try sealed.write(to: Self.file(id), options: .atomic)
+            try? FileManager.default.removeItem(at: Self.oldFile(id))
+        } catch {
+            storageProblem = error.localizedDescription
+            try? plain.write(to: Self.oldFile(id), options: .atomic)
+        }
+    }
+
+    // MARK: Locked chats
+
+    struct LockFailure: LocalizedError { var errorDescription: String? }
+
+    /// Sets the password for locked chats, the first time one is locked, and unlocks them.
+    func setLockPassword(_ password: String) async throws {
+        guard !hasLockPassword else { throw LockFailure(errorDescription: "A password for locked chats is set already.") }
+        let (vault, key) = try await Task.detached { try ChatCrypto.makeVault(password: password) }.value
+        try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(vault).write(to: Self.vaultURL, options: .atomic)
+        vaultKey = key
+        unlocked = true
+    }
+
+    private func readVault() throws -> ChatCrypto.Vault {
+        guard let data = try? Data(contentsOf: Self.vaultURL), let vault = try? JSONDecoder().decode(ChatCrypto.Vault.self, from: data) else {
+            throw LockFailure(errorDescription: "No password for locked chats is set.")
+        }
+        return vault
+    }
+
+    /// Unlocks the locked chats with the password: they are read and shown until they lock again. False when
+    /// the password is wrong.
+    func unlockLocked(_ password: String) async throws -> Bool {
+        if unlocked { return true }
+        let vault = try readVault()
+        guard let key = try await Task.detached(operation: { try ChatCrypto.unwrap(vault, password: password) }).value else { return false }
+        let ids = lockedIDs
+        let (chats, failed) = await Task.detached { () -> ([Conversation], Int) in
+            var chats: [Conversation] = [], failed = 0
+            for id in ids {
+                guard let data = try? Data(contentsOf: Self.file(id)), let plain = try? ChatCrypto.open(data, id: id, key: key),
+                      let chat = try? JSONDecoder().decode(Conversation.self, from: plain) else { failed += 1; continue }
+                chats.append(chat)
+            }
+            return (chats, failed)
+        }.value
+        vaultKey = key
+        unlocked = true
+        let current = Set(conversations.map(\.id))
+        conversations = (conversations + chats.filter { !current.contains($0.id) }).sorted { $0.updated > $1.updated }
+        if failed > 0 { storageProblem = "\(failed) locked chat\(failed == 1 ? "" : "s") couldn’t be decrypted." }
+        return true
+    }
+
+    /// Locks the locked chats again: they leave memory with their key, and opened copies of their files go. A
+    /// reply being written in one stops, and what it wrote is kept.
+    func lockLocked() {
+        guard unlocked else { return }
+        if let generating, lockedIDs.contains(generating) {
+            save(generating)
+            stop()
+        }
+        conversations.removeAll { lockedIDs.contains($0.id) }
+        if let selectedID, lockedIDs.contains(selectedID) { self.selectedID = nil }
+        if let quickID, lockedIDs.contains(quickID) { self.quickID = nil }
+        vaultKey = nil
+        unlocked = false
+        Attachments.clearOpened()
+    }
+
+    /// Locks one chat (the locked chats must be unlocked, or have no password yet).
+    func lock(_ id: UUID) {
+        guard unlocked, let vaultKey, let conversation = conversations.first(where: { $0.id == id }) else { return }
+        lockedIDs.insert(id)
+        save(id)
+        Attachments.reseal(conversation.messages.flatMap { $0.files ?? [] }, as: .vault, vaultKey: vaultKey)
+    }
+
+    /// Takes the lock off one chat: it is sealed with this Mac's key again, and devices see it.
+    func removeLock(_ id: UUID) {
+        guard unlocked, lockedIDs.contains(id), let conversation = conversations.first(where: { $0.id == id }) else { return }
+        lockedIDs.remove(id)
+        save(id)
+        Attachments.reseal(conversation.messages.flatMap { $0.files ?? [] }, as: .device, vaultKey: vaultKey)
+    }
+
+    /// Replaces the password; the chats stay sealed with the same key. False when the current one is wrong.
+    func changeLockPassword(from old: String, to new: String) async throws -> Bool {
+        let vault = try readVault()
+        let changed = try await Task.detached { () -> ChatCrypto.Vault? in
+            guard let key = try ChatCrypto.unwrap(vault, password: old) else { return nil }
+            return try ChatCrypto.wrap(key, password: new)
+        }.value
+        guard let changed else { return false }
+        try JSONEncoder().encode(changed).write(to: Self.vaultURL, options: .atomic)
+        return true
+    }
+
+    /// Deletes every locked chat, their files and the password: the only way on when the password is forgotten.
+    func eraseLocked() {
+        lockLocked()
+        for id in lockedIDs {
+            try? FileManager.default.removeItem(at: Self.file(id))
+        }
+        Attachments.eraseLocked()
+        try? FileManager.default.removeItem(at: Self.vaultURL)
+        lockedIDs = []
     }
 
     // MARK: Sending
@@ -209,8 +423,10 @@ final class ChatStore: ObservableObject {
 
     /// From a paired phone (Remote): into the conversation it has open, or a new one, leaving this Mac's Chat
     /// page where it is. Nil when a reply is being written already.
-    func sendRemote(_ text: String, images: [Data], files: [ChatFile], into target: UUID?) -> UUID? {
-        post(text, images: images, files: files, into: target, quick: false)
+    func sendRemote(_ text: String, images: [Data], files: [ChatFile], into target: UUID?, origin: ChatOrigin) -> UUID? {
+        // A device never writes into a locked chat, nor learns it is there.
+        if let target, lockedIDs.contains(target) { return nil }
+        return post(text, images: images, files: files, into: target, quick: false, origin: origin)
     }
 
     /// From the Quick Chat window: into its conversation while that is recent, else a new one.
@@ -219,7 +435,8 @@ final class ChatStore: ObservableObject {
         if let id = post(text, images: images, into: recent ? quickID : nil, quick: true) { quickID = id }
     }
 
-    private func post(_ text: String, images: [Data], files: [ChatFile] = [], into target: UUID?, quick: Bool) -> UUID? {
+    private func post(_ text: String, images: [Data], files: [ChatFile] = [], into target: UUID?, quick: Bool,
+                      origin: ChatOrigin? = nil) -> UUID? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !busy, !text.isEmpty || !images.isEmpty || !files.isEmpty else { return nil }
         let id: UUID
@@ -227,6 +444,7 @@ final class ChatStore: ObservableObject {
             id = target
         } else {
             var conversation = Conversation()
+            conversation.origin = origin
             conversation.title = Self.title(for: !text.isEmpty ? text : files.first?.name ?? "Image")
             conversations.insert(conversation, at: 0)
             id = conversation.id
@@ -234,6 +452,7 @@ final class ChatStore: ObservableObject {
         guard let index = index(of: id) else { return nil }
         var message = ChatMessage(role: .user, text: text, images: images)
         if !files.isEmpty { message.files = files }
+        if lockedIDs.contains(id), !files.isEmpty { Attachments.reseal(files, as: .vault, vaultKey: vaultKey) }
         conversations[index].messages.append(message)
         conversations[index].updated = Date()
         moveToTop(id)

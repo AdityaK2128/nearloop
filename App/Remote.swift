@@ -451,43 +451,54 @@ final class RemoteAccess: ObservableObject {
                   let n = Int(parts[4]), message.images.indices.contains(n) else { return .error(404, "No such image.") }
             return RemoteResponse(type: "image/jpeg", body: message.images[n])
         case ("GET", "files"):
-            guard parts.count >= 3, let id = UUID(uuidString: parts[2]), let url = Attachments.original(id: id),
-                  let data = try? Data(contentsOf: url) else { return .error(404, "No such file.") }
+            // Only the files of chats a device may see (not locked ones), and uploads not yet sent.
+            guard parts.count >= 3, let id = UUID(uuidString: parts[2]),
+                  uploads[id] != nil || chat.deviceConversations.contains(where: { $0.messages.contains { $0.files?.contains { $0.id == id } == true } }),
+                  let (name, data) = Attachments.contents(id: id, vaultKey: nil) else { return .error(404, "No such file.") }
             // A document someone attached is not Remote Chat's page: it never runs as one (Attachments.served),
             // and besides a PDF, which browsers show with their own viewer, it opens walled off from this site.
-            let (type, inline) = Attachments.served(url.lastPathComponent)
-            let name = url.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file"
-            var headers = ["Content-Disposition: \(inline ? "inline" : "attachment"); filename*=UTF-8''\(name)"]
+            let (type, inline) = Attachments.served(name)
+            let encoded = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file"
+            var headers = ["Content-Disposition: \(inline ? "inline" : "attachment"); filename*=UTF-8''\(encoded)"]
             if type != "application/pdf" { headers.append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox") }
             return RemoteResponse(type: type, body: data, headers: headers)
         case ("GET", "chats") where parts.count == 2:
-            return .json(["chats": chat.conversations.map { ["id": $0.id.uuidString, "title": $0.title, "updated": $0.updated.timeIntervalSince1970] }])
+            return .json(["chats": chat.deviceConversations.map { conversation -> [String: Any] in
+                var entry: [String: Any] = ["id": conversation.id.uuidString, "title": conversation.title,
+                                            "updated": conversation.updated.timeIntervalSince1970]
+                if let origin = conversation.origin { entry["origin"] = ["device": origin.device, "platform": origin.platform] }
+                return entry
+            }])
         case ("GET", "chats") where parts.count == 3:
             guard let conversation = conversation(parts[2]) else { return .error(404, "No such chat.") }
             return .json(json(conversation, tail: false))
         case ("GET", "chats") where parts.count == 4 && parts[3] == "live":
             return await live(parts[2], since: query["sig"] ?? "")
         case ("POST", "chats") where parts.count == 4:
-            return chatAction(parts[2], parts[3], Self.object(request.body))
+            return chatAction(parts[2], parts[3], Self.object(request.body), from: device)
         default:
             return .error(404, "Not found.")
         }
     }
 
+    /// A chat a device may see: never a locked one.
     private func conversation(_ id: String) -> Conversation? {
-        ChatStore.shared.conversations.first { $0.id.uuidString == id }
+        ChatStore.shared.deviceConversations.first { $0.id.uuidString == id }
     }
 
-    private func chatAction(_ id: String, _ action: String, _ body: [String: Any]) -> RemoteResponse {
+    private func chatAction(_ id: String, _ action: String, _ body: [String: Any], from device: RemoteDevice) -> RemoteResponse {
         let chat = ChatStore.shared
         let uuid = UUID(uuidString: id)
+        // To a device, a locked chat isn't there.
+        if let uuid, chat.isLocked(uuid) { return .error(404, "No such chat.") }
         switch action {
         case "send":
             if chat.busy { return .error(409, "A reply is being written already. Wait for it, or stop it.") }
             let images = ((body["images"] as? [String]) ?? []).compactMap { Data(base64Encoded: $0) }
                 .compactMap { NSImage(data: $0) }.compactMap(ChatStore.jpeg(from:))
             let files = ((body["files"] as? [String]) ?? []).compactMap(UUID.init(uuidString:)).compactMap { uploads.removeValue(forKey: $0)?.file }
-            guard let sent = chat.sendRemote(body["text"] as? String ?? "", images: images, files: files, into: uuid) else {
+            let origin = ChatOrigin(device: device.name, platform: body["platform"] as? String ?? "other")
+            guard let sent = chat.sendRemote(body["text"] as? String ?? "", images: images, files: files, into: uuid, origin: origin) else {
                 return .error(400, "There’s nothing to send.")
             }
             return .json(["id": sent.uuidString])
@@ -597,7 +608,8 @@ final class RemoteAccess: ObservableObject {
             "launching": AppStore.shared.launching as Any,
             "defaultModel": AppStore.shared.agentModel?.name as Any,
             "models": AppStore.shared.runnable.map { ["id": ServerController.apiId(for: $0), "name": $0.name, "gb": Double($0.size) / 1e9] },
-            "generating": chat.generating?.uuidString as Any,
+            // A reply being written in a locked chat shows only that the Mac is busy.
+            "generating": chat.generating.map { chat.isLocked($0) ? "elsewhere" : $0.uuidString } as Any,
             "readsImages": chat.imageSupport() as Any,
             "imageSidecar": ImageSidecar.enabled,
             "webSearch": chat.webSearch,

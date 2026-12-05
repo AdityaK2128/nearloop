@@ -174,6 +174,9 @@ svg { width: 22px; height: 22px; display: block; }
 .chat-row.active { background: var(--bg3); }
 .chat-row a { flex: 1; min-width: 0; padding: 10px 10px; color: var(--text); text-decoration: none; font-size: 15.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-row .more { opacity: .55; padding: 6px; }
+.chat-row .origin { display: flex; padding-left: 10px; color: var(--text); opacity: .45; }
+.chat-row .origin svg { width: 16px; height: 16px; }
+.chat-row .origin + a { padding-left: 8px; }
 .chat-group { font-size: 12.5px; font-weight: 600; color: var(--text2); padding: 14px 10px 4px; }
 .scrim { display: none; }
 @media (max-width: 899px) {
@@ -310,6 +313,10 @@ const ICONS = {
   check: '<path d="m5 12 5 5 9-10"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
+  phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+  tablet: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M11 18h2"/>',
+  laptop: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
+  desktop: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>',
   more: '<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
 };
 const icon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ''}</svg>`;
@@ -504,6 +511,26 @@ async function loadChats() {
   renderChats();
 }
 
+// What this device is, so a chat started here says so on the Mac and in this list.
+function platform() {
+  const ua = navigator.userAgent;
+  if (/iPhone|iPod/.test(ua)) return 'iphone';
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ipad';
+  if (/Android/.test(ua)) return 'android';
+  if (/Macintosh|Mac OS X/.test(ua)) return 'mac';
+  if (/Windows/.test(ua)) return 'windows';
+  if (/Linux|CrOS/.test(ua)) return 'linux';
+  return 'other';
+}
+const ORIGIN_ICONS = { iphone: 'phone', android: 'phone', ipad: 'tablet', mac: 'laptop', windows: 'desktop', linux: 'desktop', other: 'globe' };
+function origin(c) {
+  if (!c.origin) {
+    const mac = (S.state && S.state.mac) || 'the Mac';
+    return `<span class="origin" title="Started on ${esc(mac)}">${icon('desktop')}</span>`;
+  }
+  return `<span class="origin" title="Started on ${esc(c.origin.device)}">${icon(ORIGIN_ICONS[c.origin.platform] || 'globe')}</span>`;
+}
+
 function renderChats() {
   const list = $('#chat-list');
   const now = Date.now() / 1000, day = 86400;
@@ -514,7 +541,7 @@ function renderChats() {
     const chats = S.chats.filter(c => !used.has(c.id) && test(c));
     if (!chats.length) continue;
     chats.forEach(c => used.add(c.id));
-    html += `<div class="chat-group">${name}</div>` + chats.map(c => `<div class="chat-row${c.id === S.current ? ' active' : ''}" data-id="${c.id}"><a href="#" data-open="${c.id}">${esc(c.title)}</a><button class="icon more" data-more="${c.id}" aria-label="More">${icon('more')}</button></div>`).join('');
+    html += `<div class="chat-group">${name}</div>` + chats.map(c => `<div class="chat-row${c.id === S.current ? ' active' : ''}" data-id="${c.id}">${origin(c)}<a href="#" data-open="${c.id}">${esc(c.title)}</a><button class="icon more" data-more="${c.id}" aria-label="More">${icon('more')}</button></div>`).join('');
   }
   list.innerHTML = html || '<div class="chat-group">No chats yet</div>';
 }
@@ -777,7 +804,7 @@ $('#file').addEventListener('change', async e => {
 async function send() {
   if ($('#send').disabled) return;
   S.sending = true; updateComposer();
-  const body = { text: input.value, images: S.images, files: S.files.filter(f => f.id).map(f => f.id) };
+  const body = { text: input.value, images: S.images, files: S.files.filter(f => f.id).map(f => f.id), platform: platform() };
   try {
     const { id } = await post(`/api/chats/${S.current || 'new'}/send`, body);
     input.value = ''; grow();
