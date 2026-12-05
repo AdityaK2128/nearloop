@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Metal
 
 /// What macOS can give a model right now, read the way Activity Monitor does.
 enum SystemMemory {
@@ -49,8 +50,27 @@ enum SystemMemory {
         return .comfortable
     }
 
+    /// What a model needs when its engine fits it to memory itself, as Splash does: it reads from the SSD the
+    /// weights it can stream (experts, embedding tables) and the KV cache of long contexts, so the context barely
+    /// changes it. The memory Splash allocated when the model last loaded; before that, what Splash's own list
+    /// says it is meant for, as the share of such a Mac's memory the GPU may use. Nil for other engines.
+    static func managedNeed(_ model: LocalModel) -> (gb: Double, measured: Bool, macGB: Int?)? {
+        guard model.engine == .splash else { return nil }
+        if let bytes = Prefs.allocatedMeasured[model.path], bytes > 0 { return (Double(bytes) / 1_073_741_824 + 0.5, true, nil) }
+        guard let mac = Splash.listedMemoryGB(model) else { return nil }
+        let full = Double(model.size) / 1_073_741_824 + (model.drafter.isEmpty ? 0 : folderWeightsGB(model.drafter)) + 1.0
+        return (min(full, Double(mac) * gpuShare), false, mac)
+    }
+
+    /// The share of memory macOS lets the GPU use (Metal's recommended working set), on this Mac.
+    static let gpuShare: Double = {
+        guard let device = MTLCreateSystemDefaultDevice(), totalGB > 0 else { return 0.75 }
+        return min(1, Double(device.recommendedMaxWorkingSetSize) / 1_073_741_824 / totalGB)
+    }()
+
     /// Rough need of a model at a small working set: weights, drafter, and KV/buffers.
     static func estimatedNeedGB(_ model: LocalModel) -> Double {
+        if let managed = managedNeed(model) { return managed.gb }
         let drafter = model.drafter.isEmpty ? 0 : folderWeightsGB(model.drafter)
         return Double(model.size) / 1_073_741_824 + drafter + 1.5
     }
@@ -63,6 +83,7 @@ enum SystemMemory {
 
     /// Weights, drafter and buffers, plus one conversation of `tokens`; nil when the per-token cost is unknown.
     static func estimatedNeedGB(_ model: LocalModel, tokens: Int) -> Double? {
+        if let managed = managedNeed(model) { return managed.gb }
         guard let kv = kvBytesPerToken(model) else { return nil }
         let drafter = model.drafter.isEmpty ? 0 : folderWeightsGB(model.drafter)
         return Double(model.size) / 1_073_741_824 + drafter + 1.0 + Double(kv.bytes) * Double(tokens) / 1_073_741_824
@@ -70,6 +91,8 @@ enum SystemMemory {
 
     /// How many tokens of context fit in the memory Kapitsa may use now, after the weights.
     static func tokensThatFit(_ model: LocalModel) -> Int? {
+        // An engine that fits the model itself keeps what memory can't hold of a long context on the SSD.
+        guard managedNeed(model) == nil else { return nil }
         guard let kv = kvBytesPerToken(model), let base = estimatedNeedGB(model, tokens: 0) else { return nil }
         let budget = Prefs.protectMemory ? safeBudgetGB() : totalGB * 0.9
         let tokens = (budget - base) * 1_073_741_824 / Double(kv.bytes)

@@ -49,6 +49,11 @@ enum Prefs {
         set { defaults.set(newValue, forKey: "loadRefusals") }
     }
     /// KV-cache bytes per token Kapitsa reported when each model last loaded, by model path.
+    /// The memory an engine that reports it (Splash) allocated for each model when it last loaded, in bytes.
+    static var allocatedMeasured: [String: Int64] {
+        get { ((defaults.dictionary(forKey: "allocatedBytes") as? [String: NSNumber]) ?? [:]).mapValues(\.int64Value) }
+        set { defaults.set(newValue.mapValues { NSNumber(value: $0) }, forKey: "allocatedBytes") }
+    }
     static var kvMeasured: [String: Int] {
         get { (defaults.dictionary(forKey: "kvBytesPerToken") as? [String: Int]) ?? [:] }
         set { defaults.set(newValue, forKey: "kvBytesPerToken") }

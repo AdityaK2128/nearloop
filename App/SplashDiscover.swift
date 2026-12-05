@@ -33,6 +33,24 @@ extension Splash {
         }
     }
 
+    private static let listLock = NSLock()
+    private static var listed: (root: String, suggestions: [Suggestion])?
+
+    /// The Mac memory Splash's own list means an installed model for: its variant's, or for a variant the list
+    /// doesn't name, judged from the list's sizes for its family and format (`Uncensored.memoryGB`).
+    static func listedMemoryGB(_ model: LocalModel) -> Int? {
+        guard let runtime = Splash.runtime ?? Splash.findRuntime() else { return nil }
+        listLock.lock()
+        if listed?.root != runtime.root.path { listed = (runtime.root.path, suggestions(of: runtime)) }
+        let suggestions = listed?.suggestions ?? []
+        listLock.unlock()
+        if let exact = suggestions.first(where: { $0.id == model.engineModel }) { return exact.memoryGB }
+        let format = model.engineModel.contains(":") ? "GGUF" : "MLX"
+        let sizes = suggestions.filter { $0.name == model.architecture && $0.format == format }
+        guard !sizes.isEmpty else { return nil }
+        return Uncensored.memoryGB(Double(model.size) / 1e9, sizes: sizes)
+    }
+
     /// Per name, the variant Splash offers this Mac: the one meant for the most memory the Mac has (as the Splash app
     /// picks it), the larger download of two meant for the same memory.
     static func pick(_ variants: [Suggestion]) -> Suggestion? {

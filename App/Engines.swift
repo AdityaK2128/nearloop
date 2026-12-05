@@ -92,6 +92,8 @@ struct ServedStatus {
     /// The context a conversation can actually have, which memory can make smaller than the one asked for.
     var usableContext: Int?
     var allocated: String?
+    /// The memory the engine allocated for the model, in bytes, when it says.
+    var allocatedBytes: Int64?
 }
 
 /// How to start a coding agent against an engine's running server.

@@ -230,7 +230,7 @@ private struct ModelDetail: View {
                 }
             }
             Label(String(format: "Estimated memory%@: %.1f GB of %.0f GB",
-                         tokens != nil && SystemMemory.kvBytesPerToken(model) != nil ? " at " + model.contextLabel(store.context).replacingOccurrences(of: " (Max)", with: "") : "",
+                         tokens != nil && SystemMemory.managedNeed(model) == nil && SystemMemory.kvBytesPerToken(model) != nil ? " at " + model.contextLabel(store.context).replacingOccurrences(of: " (Max)", with: "") : "",
                          need, SystemMemory.totalGB) + {
                 switch fit {
                 case .comfortable: return ""
@@ -342,7 +342,11 @@ private struct ModelDetail: View {
 
     /// The estimate for every context option, so the cost of a larger one is visible before loading.
     @ViewBuilder private var contextEstimates: some View {
-        if let kv = SystemMemory.kvBytesPerToken(model) {
+        if let managed = SystemMemory.managedNeed(model) {
+            Text("\(model.engine.name) fits the model to memory itself: it reads from the SSD the weights it can stream and the cache of long conversations, so every context needs about the same. " +
+                 (managed.measured ? "Measured when this model last loaded." : managed.macGB.map { "\(model.engine.name)’s list is for Macs with \($0) GB or more; measured once it loads." } ?? ""))
+                .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+        } else if let kv = SystemMemory.kvBytesPerToken(model) {
             VStack(alignment: .leading, spacing: 6) {
                 // A grid that wraps: six fixed figures in one row made the page wider than a narrow window, which
                 // grew the window whenever the sidebar came back.

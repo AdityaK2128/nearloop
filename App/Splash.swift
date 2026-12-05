@@ -225,7 +225,8 @@ enum Splash {
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return ServedStatus() }
         let bytes = (object["memory_actual"] as? [String: Any])?["allocated_bytes"] as? Int
         return ServedStatus(usableContext: object["maximum_context_tokens"] as? Int,
-                            allocated: bytes.map { String(format: "%.1f GB", Double($0) / 1_073_741_824) })
+                            allocated: bytes.map { String(format: "%.1f GB", Double($0) / 1_073_741_824) },
+                            allocatedBytes: bytes.map(Int64.init))
     }
 }
 
