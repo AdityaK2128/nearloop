@@ -236,7 +236,7 @@ enum Splash {
     }
 
     /// What the running server reports once it's ready (`/status`): the context it serves and the memory it holds.
-    static func servedStatus(port: Int, apiKey: String) async -> ServedStatus {
+    static func servedStatus(port: Int, apiKey: String, logStart: UInt64?) async -> ServedStatus {
         guard let url = URL(string: "http://127.0.0.1:\(port)/status") else { return ServedStatus() }
         var request = URLRequest(url: url)
         request.timeoutInterval = 3
@@ -248,20 +248,22 @@ enum Splash {
         return ServedStatus(usableContext: object["maximum_context_tokens"] as? Int,
                             allocated: bytes.map { String(format: "%.1f GB", Double($0) / 1_073_741_824) },
                             allocatedBytes: bytes.map(Int64.init),
-                            residentTokens: residentTokens(port: port),
+                            residentTokens: residentTokens(port: port, from: logStart),
                             peakBytes: (memory?["peak_bytes"] as? Int).map(Int64.init))
     }
 
-    /// The tokens of context Splash said, as the latest load on this port began, it can keep in memory; it keeps the
-    /// rest of a longer conversation on the SSD. Its line: "Long requests keep their KV on the SSD cache: … resident
-    /// 1007601, …".
-    static func residentTokens(port: Int) -> Int? {
+    /// The tokens of context Splash said, as this run began, it can keep in memory; it keeps the rest of a longer
+    /// conversation on the SSD. Its line: "Long requests keep their KV on the SSD cache: … resident 1007601, …".
+    /// Only lines from `start` on count: the log keeps earlier runs, often of other models, above this one's.
+    static func residentTokens(port: Int, from start: UInt64?) -> Int? {
         let log = AppPaths.folder("logs").appendingPathComponent("splash-\(port).log")
         guard let handle = try? FileHandle(forReadingFrom: log) else { return nil }
         defer { try? handle.close() }
         // The line comes a few lines before "Ready", which is the end of the file when this runs.
         let end = (try? handle.seekToEnd()) ?? 0
-        try? handle.seek(toOffset: end > 65_536 ? end - 65_536 : 0)
+        let from = max(start ?? 0, end > 65_536 ? end - 65_536 : 0)
+        guard from < end else { return nil }
+        try? handle.seek(toOffset: from)
         guard let text = (try? handle.readToEnd()).flatMap({ String(decoding: $0, as: UTF8.self) }),
               let line = text.split(separator: "\n").last(where: { $0.contains("keep their KV on the SSD") }),
               let range = line.range(of: "resident ") else { return nil }
@@ -317,7 +319,9 @@ struct SplashEngine: EngineDriver {
                            writesOwnLog: false, dashboard: false)
     }
 
-    func servedStatus(port: Int, apiKey: String) async -> ServedStatus { await Splash.servedStatus(port: port, apiKey: apiKey) }
+    func servedStatus(port: Int, apiKey: String, logStart: UInt64?) async -> ServedStatus {
+        await Splash.servedStatus(port: port, apiKey: apiKey, logStart: logStart)
+    }
 
     /// Splash's line for a finished request: "12:04:31 Done · request 3 · input 1,234 · cached 0 · output 56 · TTFT 0.4s · 41.2 tok/s · 3.1 tok/cycle".
     private static let request = LogStats.regex(#"^\d\d:\d\d:\d\d (Done|Cancelled)(?: · request \d+)? · input ([\d,]+) · cached ([\d,]+)(?: · deduplicated [\d,]+)? · output ([\d,]+)(?: · tools \S*)?(?: · TTFT ([\d.]+)s)?(?: · ([\d.]+) tok/s)?"#)

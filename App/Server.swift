@@ -586,7 +586,7 @@ final class ServerController: ObservableObject {
                 phase = .ready
                 // An engine that doesn't log its context and memory says them once it's ready. The context asked
                 // for stays as the context; what memory lets a conversation have is the usable one.
-                let served = await driver.servedStatus(port: enginePort, apiKey: apiKey)
+                let served = await driver.servedStatus(port: enginePort, apiKey: apiKey, logStart: record.logStart)
                 if let usable = served.usableContext {
                     if stats.context == nil { stats.context = requestedContext ?? usable }
                     stats.usableContext = usable
@@ -875,6 +875,9 @@ extension ServerController {
         guard let record, let model = AppStore.shared.model(at: record.modelPath) else { return nil }
         return Thinking.level(for: model)
     }
+
+    /// A model is being loaded for an app (`load(onRequest:)`).
+    var switchingModel: Bool { switching != nil }
 
     /// Returns once no model is being loaded for an app.
     func settled() async {

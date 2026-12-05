@@ -71,6 +71,18 @@ final class Gateway: @unchecked Sendable {
         return count(0) == 0
     }
 
+    /// Counts a request as being answered once no switch is under way. A switch that began just before it was
+    /// counted may already have found nothing being answered, so it then stops counting, waits for that switch, and
+    /// tries again.
+    private func admit(_ controller: ServerController) async {
+        while true {
+            await controller.settled()
+            count(1)
+            if await !controller.switchingModel { return }
+            count(-1)
+        }
+    }
+
     @discardableResult
     private func count(_ change: Int) -> Int {
         lock.lock(); defer { lock.unlock() }
@@ -96,8 +108,11 @@ final class Gateway: @unchecked Sendable {
         let controller = await ServerController.shared
         let path = String(request.target.split(separator: "?", maxSplits: 1).first ?? "")
         let key = request.apiKey
-        // A switch under way finishes first, so this request goes to the model the switch leaves loaded.
-        await controller.settled()
+        // A switch under way finishes first, so this request goes to the model the switch leaves loaded; from then
+        // on it counts as answered, so a switch another request starts waits for it.
+        await admit(controller)
+        var counted = true
+        defer { if counted { count(-1) } }
 
         if request.method == "GET", path == "/v1/models", let list = await controller.modelList(key: key) {
             try? await app.reply(200, json: list)
@@ -108,20 +123,23 @@ final class Gateway: @unchecked Sendable {
             case .forward: break
             case .rename(let id): request.rename(to: id)
             case .load(let model):
+                // The switch waits for the requests being answered, which this one isn't while it waits for it.
+                count(-1)
+                counted = false
                 do {
                     request.rename(to: try await controller.load(onRequest: model))
                 } catch {
                     try? await app.reply(503, json: Self.error(error.localizedDescription, type: "model_not_loaded"), retryAfter: 30)
                     return
                 }
+                await admit(controller)
+                counted = true
             }
         }
         if request.method == "POST", !request.chunked, HTTPRequest.thinkingPaths.contains(path),
            let level = await controller.thinkingLevel {
             request.setThinking(level, path: path)
         }
-        count(1)
-        defer { count(-1) }
         guard let enginePort = await controller.engineAddress else {
             try? await app.reply(503, json: Self.error("No model is loaded in Nearloop.", type: "no_model_loaded"), retryAfter: 30)
             return

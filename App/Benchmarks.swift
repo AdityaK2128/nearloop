@@ -253,7 +253,8 @@ final class BenchmarkRunner: ObservableObject {
                 var result = try await APIBenchmark.measure(target) { line in
                     Task { @MainActor in self?.lines.append(line) }
                 }
-                let status = await model.engine.driver.servedStatus(port: record.enginePort ?? record.port, apiKey: record.apiKey ?? "")
+                let status = await model.engine.driver.servedStatus(port: record.enginePort ?? record.port, apiKey: record.apiKey ?? "",
+                                                                       logStart: record.logStart)
                 let peakBytes = max(self?.sampledPeak ?? 0, status.peakBytes ?? 0)
                 if var results = result["results"] as? [String: Any], peakBytes > 0 {
                     results["peak_memory_gb"] = Double(peakBytes) / 1_073_741_824

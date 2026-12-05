@@ -131,8 +131,9 @@ protocol EngineDriver {
     func launch(_ model: LocalModel, _ settings: ServeSettings) throws -> ServeLaunch
     /// The address that answers once the model is ready to serve, and the status it then reports.
     var readiness: (path: String, status: String) { get }
-    /// What the ready server reports of itself; empty for an engine whose log says it.
-    func servedStatus(port: Int, apiKey: String) async -> ServedStatus
+    /// What the ready server reports of itself; empty for an engine whose log says it. `logStart` is where this
+    /// run's lines begin in the engine's log, which keeps earlier runs' lines above them.
+    func servedStatus(port: Int, apiKey: String, logStart: UInt64?) async -> ServedStatus
     /// The line of a failed start's output that says why.
     func failure(in lines: [String]) -> String?
     /// For a start that failed before it was ready: remember that the engine refused the model, when its output
@@ -157,7 +158,7 @@ extension EngineDriver {
     var library: (path: String, title: String)? { nil }
     func modelPage(_ model: LocalModel) -> URL? { nil }
     func thinking(of model: LocalModel) -> ThinkingOptions? { nil }
-    func servedStatus(port: Int, apiKey: String) async -> ServedStatus { ServedStatus() }
+    func servedStatus(port: Int, apiKey: String, logStart: UInt64?) async -> ServedStatus { ServedStatus() }
     func rememberRefusal(of modelPath: String, from lines: [String]) -> Bool { false }
     func failure(in lines: [String]) -> String? {
         let markers = ["fatal", "error", "permission denied", "can't", "can’t", "insufficient memory", "no such", "not enough"]
