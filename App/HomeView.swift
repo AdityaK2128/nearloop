@@ -101,7 +101,8 @@ private struct ServerCard: View {
             ForEach(model.contexts, id: \.self) { context in
                 let label = model.contextLabel(context)
                 if let tokens = model.contextTokens(context), let need = SystemMemory.estimatedNeedGB(model, tokens: tokens) {
-                    Text(label + String(format: "  ·  about %.1f GB", need)).tag(context)
+                    Text(label + String(format: "  ·  about %.1f GB", need)
+                         + (SystemMemory.spillsToSSD(model, tokens: tokens) ? ", rest on SSD" : "")).tag(context)
                 } else {
                     Text(label).tag(context)
                 }

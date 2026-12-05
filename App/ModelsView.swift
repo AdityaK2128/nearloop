@@ -171,7 +171,7 @@ private struct ModelDetail: View {
     private var loadCard: some View {
         let tokens = model.contextTokens(store.context)
         let need = tokens.flatMap { SystemMemory.estimatedNeedGB(model, tokens: $0) } ?? SystemMemory.estimatedNeedGB(model)
-        let fit = SystemMemory.fit(needGB: need)
+        let fit = SystemMemory.fit(model, needGB: need)
         let warns = fit == .tight || (fit == .reclaims && Prefs.protectMemory)
         return VStack(alignment: .leading, spacing: 14) {
             // The action sits beside the title and the context control on its own row, so neither is
@@ -219,7 +219,7 @@ private struct ModelDetail: View {
             if let selected = model.contextTokens(store.context), selected < 65_536 {
                 let suggestion = model.contexts.contains("128k") ? "128k" : model.contexts.contains("64k") ? "64k" : nil
                 let fits = suggestion.flatMap { model.contextTokens($0) }.flatMap { tokens in
-                    SystemMemory.estimatedNeedGB(model, tokens: tokens).map { SystemMemory.fit(needGB: $0) != .tight } } ?? true
+                    SystemMemory.estimatedNeedGB(model, tokens: tokens).map { SystemMemory.fit(model, needGB: $0) != .tight } } ?? true
                 if let suggestion, fits {
                     HStack(spacing: 8) {
                         Label("Coding agents need 64K or more, and Claude Code works best at 128K; on \(model.contextLabel(store.context)) their replies get cut off within a few steps.",
@@ -230,7 +230,7 @@ private struct ModelDetail: View {
                 }
             }
             Label(String(format: "Estimated memory%@: %.1f GB of %.0f GB",
-                         tokens != nil && SystemMemory.managedNeed(model) == nil && SystemMemory.kvBytesPerToken(model) != nil ? " at " + model.contextLabel(store.context).replacingOccurrences(of: " (Max)", with: "") : "",
+                         tokens != nil && SystemMemory.kvBytesPerToken(model) != nil ? " at " + model.contextLabel(store.context).replacingOccurrences(of: " (Max)", with: "") : "",
                          need, SystemMemory.totalGB) + {
                 switch fit {
                 case .comfortable: return ""
@@ -238,7 +238,9 @@ private struct ModelDetail: View {
                                                            : "  ·  macOS will compress idle app memory to make room"
                 case .tight: return "  ·  May not fit on this Mac"
                 }
-            }(), systemImage: warns ? "exclamationmark.triangle" : "memorychip")
+            }() + (tokens.map { SystemMemory.spillsToSSD(model, tokens: $0) } == true
+                   ? "  ·  \(model.engine.name) keeps the rest of a long conversation on the SSD" : ""),
+                  systemImage: warns ? "exclamationmark.triangle" : "memorychip")
                 .font(.caption).foregroundStyle(warns ? .orange : .secondary)
             contextEstimates
             if isLoaded, let usable = server.stats.usableContext {
@@ -343,8 +345,26 @@ private struct ModelDetail: View {
     /// The estimate for every context option, so the cost of a larger one is visible before loading.
     @ViewBuilder private var contextEstimates: some View {
         if let managed = SystemMemory.managedNeed(model) {
-            Text("\(model.engine.name) fits the model to memory itself: it reads from the SSD the weights it can stream and the cache of long conversations, so every context needs about the same. " +
-                 (managed.measured ? "Measured when this model last loaded." : managed.macGB.map { "\(model.engine.name)’s list is for Macs with \($0) GB or more; measured once it loads." } ?? ""))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 4) {
+                ForEach(model.contextOptions(including: store.context), id: \.self) { context in
+                    if let tokens = model.contextTokens(context), let need = SystemMemory.estimatedNeedGB(model, tokens: tokens) {
+                        let fit = SystemMemory.fit(model, needGB: need)
+                        Text(model.contextLabel(context).replacingOccurrences(of: " (Max)", with: "") + String(format: "  %.1f GB", need)
+                             + (SystemMemory.spillsToSSD(model, tokens: tokens) ? " + SSD" : ""))
+                            .font(.caption.monospacedDigit()).lineLimit(1)
+                            .foregroundStyle(fit == .tight ? Color.red : fit == .reclaims && Prefs.protectMemory ? Color.orange : Color.secondary)
+                            .fontWeight(context == store.context ? .semibold : .regular)
+                    }
+                }
+            }
+            Text(String(format: "%@ reads from the SSD the weights it can stream. A conversation then grows in memory, up to about %.0f GB on this Mac; past that (+ SSD), %@ keeps the rest of it on the SSD, which is slower but still loads. ", model.engine.name, SystemMemory.managedBudgetGB, model.engine.name) +
+                 {
+                     switch managed.source {
+                     case .measured: return "Measured when this model last loaded."
+                     case let .sibling(name): return "Judged from \(name), another build of this model measured on this Mac, until this one loads."
+                     case let .listed(mac): return "\(model.engine.name)’s list is for Macs with \(mac) GB or more; measured once it loads."
+                     }
+                 }())
                 .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         } else if let kv = SystemMemory.kvBytesPerToken(model) {
             VStack(alignment: .leading, spacing: 6) {
@@ -353,7 +373,7 @@ private struct ModelDetail: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 4) {
                     ForEach(model.contextOptions(including: store.context), id: \.self) { context in
                         if let tokens = model.contextTokens(context), let need = SystemMemory.estimatedNeedGB(model, tokens: tokens) {
-                            let fit = SystemMemory.fit(needGB: need)
+                            let fit = SystemMemory.fit(model, needGB: need)
                             Text(model.contextLabel(context).replacingOccurrences(of: " (Max)", with: "") + String(format: "  %.1f GB", need))
                                 .font(.caption.monospacedDigit()).lineLimit(1)
                                 .foregroundStyle(fit == .tight ? Color.red : fit == .reclaims && Prefs.protectMemory ? Color.orange : Color.secondary)

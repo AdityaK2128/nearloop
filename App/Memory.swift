@@ -43,6 +43,13 @@ enum SystemMemory {
 
     enum Fit { case comfortable, reclaims, tight }
 
+    /// How a model sits on this Mac right now at this need. An engine that fits the model itself (Splash) holds
+    /// back and keeps the rest on the SSD rather than fail, so for it a large need squeezes other apps at worst.
+    static func fit(_ model: LocalModel, needGB: Double) -> Fit {
+        let fit = fit(needGB: needGB)
+        return fit == .tight && managedNeed(model) != nil ? .reclaims : fit
+    }
+
     /// How a model of this size sits on this Mac right now.
     static func fit(needGB: Double) -> Fit {
         if needGB > totalGB * 0.85 { return .tight }
@@ -54,12 +61,59 @@ enum SystemMemory {
     /// weights it can stream (experts, embedding tables) and the KV cache of long contexts, so the context barely
     /// changes it. The memory Splash allocated when the model last loaded; before that, what Splash's own list
     /// says it is meant for, as the share of such a Mac's memory the GPU may use. Nil for other engines.
-    static func managedNeed(_ model: LocalModel) -> (gb: Double, measured: Bool, macGB: Int?)? {
+    static func managedNeed(_ model: LocalModel) -> (gb: Double, source: NeedSource)? {
         guard model.engine == .splash else { return nil }
-        if let bytes = Prefs.allocatedMeasured[model.path], bytes > 0 { return (Double(bytes) / 1_073_741_824 + 0.5, true, nil) }
-        guard let mac = Splash.listedMemoryGB(model) else { return nil }
         let full = Double(model.size) / 1_073_741_824 + (model.drafter.isEmpty ? 0 : folderWeightsGB(model.drafter)) + 1.0
-        return (min(full, Double(mac) * gpuShare), false, mac)
+        if let bytes = Prefs.allocatedMeasured[model.path], bytes > 0 { return (Double(bytes) / 1_073_741_824 + 0.5, .measured) }
+        // Another build of the same model (family and format) measured on this Mac: what it held, give or take the
+        // difference in the files' sizes. Builds of one model stream the same parts.
+        if let sibling = Prefs.familyMeasured[familyKey(model)], sibling.path != model.path, sibling.allocated > 0 {
+            let gb = (Double(sibling.allocated) + Double(model.size - sibling.size)) / 1_073_741_824 + 0.5
+            return (min(full, max(1, gb)), .sibling(sibling.name))
+        }
+        guard let mac = Splash.listedMemoryGB(model) else { return nil }
+        return (min(full, Double(mac) * gpuShare), .listed(mac))
+    }
+
+    enum NeedSource { case measured, sibling(String), listed(Int) }
+
+    /// The memory an engine that fits models itself (Splash) lets a model grow to by default: the GPU's
+    /// recommended working set, leaving a tenth of the Mac's memory to the rest.
+    static var managedBudgetGB: Double { min(totalGB * gpuShare, totalGB * 0.9) }
+
+    /// Whether, at this context, part of a long conversation would go to the SSD: slower, not a failure.
+    static func spillsToSSD(_ model: LocalModel, tokens: Int) -> Bool {
+        guard let managed = managedNeed(model), let kv = kvBytesPerToken(model) else { return false }
+        return managed.gb + Double(kv.bytes) * Double(tokens) / 1_073_741_824 > managedBudgetGB
+    }
+
+    /// The model a measurement stands for: its family and format, under its engine.
+    static func familyKey(_ model: LocalModel) -> String { "\(model.engine.rawValue)|\(model.architecture)|\(model.format)" }
+
+    /// Remembers what the engine allocated for a model, for it and for other builds of the same model.
+    static func rememberAllocated(_ bytes: Int64, for model: LocalModel) {
+        var measured = Prefs.allocatedMeasured
+        measured[model.path] = bytes
+        Prefs.allocatedMeasured = measured
+        var families = Prefs.familyMeasured
+        families[familyKey(model)] = .init(path: model.path, name: model.name, size: model.size, allocated: bytes)
+        Prefs.familyMeasured = families
+    }
+
+    /// Lends each measured model's figure to the other builds of the same model that have none to go by: a
+    /// measurement taken before builds shared theirs, or whose remembered build has since been removed.
+    static func shareMeasurements(_ models: [LocalModel]) {
+        var families = Prefs.familyMeasured
+        let measured = Prefs.allocatedMeasured
+        let present = Set(models.map(\.path))
+        var changed = false
+        for (key, entry) in families where !present.contains(entry.path) { families[key] = nil; changed = true }
+        for model in models where model.engine == .splash {
+            guard let bytes = measured[model.path], bytes > 0, families[familyKey(model)] == nil else { continue }
+            families[familyKey(model)] = .init(path: model.path, name: model.name, size: model.size, allocated: bytes)
+            changed = true
+        }
+        if changed { Prefs.familyMeasured = families }
     }
 
     /// The share of memory macOS lets the GPU use (Metal's recommended working set), on this Mac.
@@ -83,7 +137,12 @@ enum SystemMemory {
 
     /// Weights, drafter and buffers, plus one conversation of `tokens`; nil when the per-token cost is unknown.
     static func estimatedNeedGB(_ model: LocalModel, tokens: Int) -> Double? {
-        if let managed = managedNeed(model) { return managed.gb }
+        if let managed = managedNeed(model) {
+            // The conversation's KV grows in memory up to the engine's budget; past it, the engine keeps the rest
+            // on the SSD.
+            let kv = kvBytesPerToken(model).map { Double($0.bytes) * Double(tokens) / 1_073_741_824 } ?? 0
+            return min(managed.gb + kv, max(managed.gb, managedBudgetGB))
+        }
         guard let kv = kvBytesPerToken(model) else { return nil }
         let drafter = model.drafter.isEmpty ? 0 : folderWeightsGB(model.drafter)
         return Double(model.size) / 1_073_741_824 + drafter + 1.0 + Double(kv.bytes) * Double(tokens) / 1_073_741_824

@@ -54,6 +54,12 @@ enum Prefs {
         get { ((defaults.dictionary(forKey: "allocatedBytes") as? [String: NSNumber]) ?? [:]).mapValues(\.int64Value) }
         set { defaults.set(newValue.mapValues { NSNumber(value: $0) }, forKey: "allocatedBytes") }
     }
+    struct FamilyMeasurement: Codable { let path: String; let name: String; let size: Int64; let allocated: Int64 }
+    /// The latest such measurement of each model (family and format), for its other builds.
+    static var familyMeasured: [String: FamilyMeasurement] {
+        get { defaults.data(forKey: "familyAllocated").flatMap { try? JSONDecoder().decode([String: FamilyMeasurement].self, from: $0) } ?? [:] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "familyAllocated") }
+    }
     static var kvMeasured: [String: Int] {
         get { (defaults.dictionary(forKey: "kvBytesPerToken") as? [String: Int]) ?? [:] }
         set { defaults.set(newValue, forKey: "kvBytesPerToken") }

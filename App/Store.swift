@@ -206,6 +206,7 @@ final class AppStore: ObservableObject {
         // The models engines installed themselves follow the folders' own; the search for those engines runs here,
         // off the main thread.
         models = await Task.detached { ModelScanner.scan(libraries: roots, verified: verified) + Engine.allCases.flatMap { $0.driver.installedModels() } }.value
+        SystemMemory.shareMeasurements(models)
         // Re-read the shell's PATH each scan, so Refresh finds an agent installed while the app was open.
         let previous = Agents.supported
         let (supported, found) = await Task.detached { () -> ([Engine: [(id: String, name: String)]], [String: String]) in

@@ -591,9 +591,13 @@ final class ServerController: ObservableObject {
                 if let allocated = served.allocated { stats.allocated = allocated }
                 // What the engine really holds for this model replaces the estimate for it from now on.
                 if let bytes = served.allocatedBytes, bytes > 0 {
-                    var measured = Prefs.allocatedMeasured
-                    measured[record.modelPath] = bytes
-                    Prefs.allocatedMeasured = measured
+                    if let model = AppStore.shared.model(at: record.modelPath) {
+                        SystemMemory.rememberAllocated(bytes, for: model)
+                    } else {
+                        var measured = Prefs.allocatedMeasured
+                        measured[record.modelPath] = bytes
+                        Prefs.allocatedMeasured = measured
+                    }
                 }
             }
             if phase == .ready, tick % 6 == 0, !(await Self.healthy(enginePort, readiness: driver.readiness)) { phase = .starting }
