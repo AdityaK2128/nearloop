@@ -146,6 +146,9 @@ final class AppStore: ObservableObject {
         guard !booted else { return }
         booted = true
         Updater.shared.startAutomaticChecks()
+        // A Splash move cut short (the app quit or crashed) leaves files set aside; the models get them back first.
+        let restored = await Task.detached { SplashStorage.restoreSetAside() }.value
+        if restored > 0 { notice = "Put back \(restored) Splash model file\(restored == 1 ? "" : "s") a move had set aside when Nearloop stopped." }
         await scan()
         await loadCatalog()
         if Prefs.autoStart, !server.running, let path = Prefs.lastModel, let model = model(at: path) {
@@ -380,6 +383,7 @@ final class AppStore: ObservableObject {
     /// GGUF conversion, whose process would carry on unmanaged.
     var unfinishedFileWork: String? {
         if !relocations.isEmpty { return "A model is being moved to another folder" }
+        if SplashMover.shared.busy { return "Splash model files are being moved" }
         if !converting.isEmpty { return "A GGUF model is being converted" }
         return nil
     }

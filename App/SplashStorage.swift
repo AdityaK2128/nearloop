@@ -157,6 +157,23 @@ enum SplashStorage {
         return (URL(fileURLWithPath: NSString.path(withComponents: Array(parts[..<index]))), parts[index...].joined(separator: "/"))
     }
 
+    /// Puts back the originals a move set aside ("NAME.nearloop-moving") when Nearloop stopped before Splash had
+    /// switched a model to the copies: each file a model's record names that is gone while its set-aside original
+    /// is there. A model already switched names the copies, so its set-aside files stay (the move deletes them when
+    /// it finishes; after a stop they are left for the person). Returns how many went back.
+    @discardableResult
+    nonisolated static func restoreSetAside() -> Int {
+        let fm = FileManager.default
+        var restored = 0
+        for path in Set(recordedPaths().values.joined()) {
+            // attributesOfItem reads the entry itself, so a link whose blob is gone still counts as there.
+            let aside = path + ".nearloop-moving"
+            guard (try? fm.attributesOfItem(atPath: path)) == nil, (try? fm.attributesOfItem(atPath: aside)) != nil else { continue }
+            if (try? fm.moveItem(atPath: aside, toPath: path)) != nil { restored += 1 }
+        }
+        return restored
+    }
+
     /// Every file path the installed Splash models' records name, complete or not.
     static func recordedPaths() -> [String: [String]] {
         var paths: [String: [String]] = [:]
@@ -388,18 +405,10 @@ final class SplashMover: ObservableObject {
         process.environment = environment
         process.currentDirectoryURL = runtime.root
         process.standardInput = FileHandle.nullDevice
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        let output: String = await withCheckedContinuation { continuation in
-            process.terminationHandler = { _ in
-                continuation.resume(returning: String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
-            }
-            do { try process.run() } catch { continuation.resume(returning: "error: \(error.localizedDescription)") }
-        }
-        guard process.terminationStatus != 0 else { return nil }
+        let (status, output) = await Splash.collect(process)
+        guard status != 0 else { return nil }
         let lines = output.split(separator: "\n").map(String.init)
-        return lines.last { $0.hasPrefix("error:") }.map { String($0.dropFirst(7)) } ?? lines.last ?? "code \(process.terminationStatus)"
+        return lines.last { $0.hasPrefix("error:") }.map { String($0.dropFirst(7)) } ?? lines.last ?? "code \(status.map(String.init) ?? "?")"
     }
 
     /// Copies each file (following its link to the blob) to the same place under `target`, 8 MB at a time, and each

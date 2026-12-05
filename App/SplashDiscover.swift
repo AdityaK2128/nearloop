@@ -199,16 +199,9 @@ final class SplashDownloads: ObservableObject {
         removing.insert(model)
         defer { removing.remove(model) }
         let process = installer(runtime, ["--model", model, "remove"])
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        let output: String = try await withCheckedThrowingContinuation { continuation in
-            process.terminationHandler = { _ in
-                continuation.resume(returning: String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
-            }
-            do { try process.run() } catch { continuation.resume(throwing: error) }
-        }
-        if process.terminationStatus != 0 {
+        let (status, output) = await Splash.collect(process)
+        guard let status else { throw Kapitsa.Failure(errorDescription: output) }
+        if status != 0 {
             let lines = output.split(separator: "\n").map(String.init)
             let message = lines.compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
                 .first { $0["event"] as? String == "error" }?["message"] as? String

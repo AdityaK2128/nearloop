@@ -85,6 +85,26 @@ enum Splash {
         return families
     }
 
+    /// Runs a process to its end, reading what it writes while it runs: a pipe holds only about 64 KB, and a
+    /// process that fills it waits for a reader and never exits. Its exit status (nil when it couldn't start) and
+    /// what it wrote to standard output and error.
+    nonisolated static func collect(_ process: Process) async -> (status: Int32?, output: String) {
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                do { try process.run() } catch {
+                    continuation.resume(returning: (nil, "error: \(error.localizedDescription)"))
+                    return
+                }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                continuation.resume(returning: (process.terminationStatus, String(decoding: data, as: UTF8.self)))
+            }
+        }
+    }
+
     /// The environment Splash runs in: the login shell's PATH, and no bytecode written into a signed app.
     static func environment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
