@@ -83,10 +83,14 @@ final class Gateway: @unchecked Sendable {
     private func serve(_ app: NWConnection) async {
         defer { app.cancel() }
         guard var request = try? await HTTPRequest.read(from: app) else { return }
-        // A page in a browser on this Mac could otherwise reach a server kept to this Mac by naming its own site
-        // for 127.0.0.1 (DNS rebinding): kept to this Mac, only this Mac's own names are answered, as the engines do.
-        if !network, let host = request.header("Host"), !HTTPRequest.isLocal(host: host) {
-            try? await app.reply(403, json: Self.error("Host \(host) is not allowed: Nearloop answers on this Mac only. Turn on Settings › Server › Allow Network Access to reach it from other computers.", type: "forbidden"))
+        // A page in a browser on this Mac can reach the server by pointing a site of its own at this Mac (DNS
+        // rebinding); its requests then name that site, not this Mac. Kept to this Mac, only this Mac's own names
+        // are answered, as the engines do. Shared, such a request is one from another computer: it gets no more
+        // than the network does (`route`'s `local`).
+        let host = request.header("Host")
+        let namesThisMac = host.map(HTTPRequest.isLocal(host:)) ?? true
+        if !network, !namesThisMac {
+            try? await app.reply(403, json: Self.error("Host \(host ?? "") is not allowed: Nearloop answers on this Mac only. Turn on Settings › Server › Allow Network Access to reach it from other computers.", type: "forbidden"))
             return
         }
         let controller = await ServerController.shared
@@ -100,7 +104,7 @@ final class Gateway: @unchecked Sendable {
             return
         }
         if request.method == "POST", !request.chunked, let asked = request.modelName {
-            switch await controller.route(asked, key: key, local: app.isLoopback) {
+            switch await controller.route(asked, key: key, local: app.isLoopback && namesThisMac) {
             case .forward: break
             case .rename(let id): request.rename(to: id)
             case .load(let model):
@@ -211,12 +215,25 @@ struct HTTPRequest {
         if let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) { body = data }
     }
 
-    /// Whether a Host header names this Mac's loopback: localhost, 127.x or ::1, with any port.
+    /// Whether a Host header names this Mac's loopback, with any port: localhost or a name under .localhost, or a
+    /// loopback address (127.0.0.0/8 in any form a browser or curl writes, ::1). A name that only starts like an
+    /// address ("127.0.0.1.example.com") is somebody's site, which DNS can point anywhere.
     static func isLocal(host: String) -> Bool {
-        var name = host.lowercased()
-        if name.hasPrefix("[") { name = String(name.dropFirst().prefix { $0 != "]" }) }
-        else if let colon = name.lastIndex(of: ":") { name = String(name[..<colon]) }
-        return name == "localhost" || name.hasSuffix(".localhost") || name == "::1" || name.hasPrefix("127.")
+        var name = host.trimmingCharacters(in: .whitespaces).lowercased()
+        if name.hasPrefix("[") {
+            guard let close = name.firstIndex(of: "]") else { return false }
+            name = String(name[name.index(after: name.startIndex)..<close])
+        } else if let colon = name.lastIndex(of: ":") {
+            name = String(name[..<colon])
+        }
+        if name.hasSuffix(".") { name.removeLast() }
+        if name == "localhost" || name.hasSuffix(".localhost") { return true }
+        // An address tied to an interface ("127.0.0.1%en0") is no name a browser sends.
+        guard !name.isEmpty, !name.contains("%") else { return false }
+        // Network's isLoopback covers 127.0.0.1 alone; the whole of 127.0.0.0/8 is this Mac's.
+        if let address = IPv4Address(name) { return address.rawValue.first == 127 }
+        if let address = IPv6Address(name) { return address.isLoopback || address.asIPv4?.rawValue.first == 127 }
+        return false
     }
 
     /// The request for the engine on `port`: one request per connection, with the length of the body as it is now.
