@@ -318,6 +318,23 @@ final class RemoteAccess: ObservableObject {
         SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// How large a body a request may send, from its head: anything up to the limit from a paired device; from
+    /// anyone else (pairing included), only what a refusal or a pairing code needs.
+    func bodyLimit(for head: HTTPRequest) -> Int {
+        if head.method != "GET", head.header("X-Nearloop") != "1" { return 0 }
+        guard let key = Self.cookie(head, "nearloop_remote"), !key.isEmpty,
+              devices.contains(where: { $0.keyHash == Self.hash(key) }) else { return HTTPRequest.unprovenLimit }
+        return HTTPRequest.bodyLimit
+    }
+
+    /// The answer to a request whose body was too large to read (`bodyLimit`): what `handle` would say without it.
+    func refusal(of request: HTTPRequest) -> RemoteResponse {
+        if request.method != "GET", request.header("X-Nearloop") != "1" { return .error(403, "Missing header.") }
+        let path = URLComponents(string: "http://host" + request.target)?.path ?? "/"
+        if bodyLimit(for: request) < HTTPRequest.bodyLimit, path != "/api/pair" { return .error(401, "This device isn’t paired.") }
+        return .error(413, "That is too large to send.")
+    }
+
     /// The paired device a request's key belongs to.
     private func device(for request: HTTPRequest, link: RemoteLink) -> RemoteDevice? {
         guard let key = Self.cookie(request, "nearloop_remote"), !key.isEmpty else { return nil }
@@ -766,15 +783,19 @@ final class RemoteServer: @unchecked Sendable {
 
     private func serve(_ connection: NWConnection) async {
         defer { connection.cancel() }
-        guard let request = try? await HTTPRequest.read(from: connection) else { return }
+        guard let request = try? await HTTPRequest.read(from: connection, limit: { head in
+            await RemoteAccess.shared.bodyLimit(for: head)
+        }) else { return }
         let response: RemoteResponse
         if request.chunked {
             response = .error(411, "Send a length.")
+        } else if request.refused {
+            response = await RemoteAccess.shared.refusal(of: request)
         } else {
             response = await RemoteAccess.shared.handle(request, link: RemoteLink.of(connection, request))
         }
         let reasons = [200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 409: "Conflict",
-                       411: "Length Required", 422: "Unprocessable Content", 500: "Internal Server Error"]
+                       411: "Length Required", 413: "Content Too Large", 422: "Unprocessable Content", 500: "Internal Server Error"]
         var head = "HTTP/1.1 \(response.status) \(reasons[response.status] ?? "Error")\r\n"
         head += "Content-Type: \(response.type)\r\nContent-Length: \(response.body.count)\r\n"
         head += "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nConnection: close\r\n"

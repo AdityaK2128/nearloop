@@ -94,7 +94,12 @@ final class Gateway: @unchecked Sendable {
 
     private func serve(_ app: NWConnection) async {
         defer { app.cancel() }
-        guard var request = try? await HTTPRequest.read(from: app) else { return }
+        let network = network
+        guard var request = try? await HTTPRequest.read(from: app, limit: { head in
+            // A large body is read only from an app with the key, and kept to this Mac, one naming it.
+            if !network, !(head.header("Host").map(HTTPRequest.isLocal(host:)) ?? true) { return 0 }
+            return await ServerController.shared.authorized(head.apiKey) ? HTTPRequest.bodyLimit : HTTPRequest.unprovenLimit
+        }) else { return }
         // A page in a browser on this Mac can reach the server by pointing a site of its own at this Mac (DNS
         // rebinding); its requests then name that site, not this Mac. Kept to this Mac, only this Mac's own names
         // are answered, as the engines do. Shared, such a request is one from another computer: it gets no more
@@ -103,6 +108,10 @@ final class Gateway: @unchecked Sendable {
         let namesThisMac = host.map(HTTPRequest.isLocal(host:)) ?? true
         if !network, !namesThisMac {
             try? await app.reply(403, json: Self.error("Host \(host ?? "") is not allowed: Nearloop answers on this Mac only. Turn on Settings › Server › Allow Network Access to reach it from other computers.", type: "forbidden"))
+            return
+        }
+        if request.refused {
+            try? await app.reply(401, json: Self.error("Incorrect API key: Nearloop needs the key set in Settings › Server.", type: "authentication_error"))
             return
         }
         let controller = await ServerController.shared
@@ -202,10 +211,15 @@ struct HTTPRequest {
     var body = Data()
     /// Its body comes in chunks, passed on as they arrive and never looked at.
     var chunked = false
+    /// Its body was larger than its head allowed (`read`'s `limit`), so it wasn't read: the request gets an answer
+    /// without it.
+    var refused = false
 
     static let headLimit = 1 << 20
     /// Images and PDFs come inside the JSON; engines take up to 128 MB of it.
     static let bodyLimit = 512 << 20
+    /// What a request that may not send more (no key, or an unpaired device) still can: enough for any refusal.
+    static let unprovenLimit = 64 << 10
 
     func header(_ name: String) -> String? {
         headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
@@ -268,8 +282,10 @@ struct HTTPRequest {
         return data
     }
 
-    /// Reads one request; nil when the app closes first or sends something that isn't one.
-    static func read(from app: NWConnection) async throws -> HTTPRequest? {
+    /// Reads one request; nil when the app closes first or sends something that isn't one. `limit` says, from the
+    /// head, how large a body this request may send; a larger one isn't read (`refused`), so no one can make this Mac
+    /// hold hundreds of megabytes without the key.
+    static func read(from app: NWConnection, limit: (HTTPRequest) async -> Int = { _ in bodyLimit }) async throws -> HTTPRequest? {
         var buffer = Data()
         let separator = Data("\r\n\r\n".utf8)
         var end: Range<Data.Index>?
@@ -296,6 +312,10 @@ struct HTTPRequest {
         }
         let length = Int(request.header("Content-Length") ?? "0") ?? 0
         guard length >= 0, length <= bodyLimit else { return nil }
+        if length > body.count, length > (await limit(request)) {
+            request.refused = true
+            return request
+        }
         // curl and others wait for this before sending a large body.
         if length > body.count, request.header("Expect")?.lowercased() == "100-continue" {
             try await app.write(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))

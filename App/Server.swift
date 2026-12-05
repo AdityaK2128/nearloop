@@ -884,7 +884,8 @@ extension ServerController {
         while let switching { _ = try? await switching.value }
     }
 
-    private func authorized(_ key: String?) -> Bool {
+    /// The key an app sent is the server's, or the server needs none.
+    func authorized(_ key: String?) -> Bool {
         let expected = record?.apiKey ?? ""
         return expected.isEmpty || key == expected
     }
