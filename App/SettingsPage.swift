@@ -151,6 +151,7 @@ struct ServerSettings: View {
     @AppStorage("apiKey") private var apiKey = ""
     @AppStorage("loadOnRequest") private var loadOnRequest = true
     @AppStorage("restartEngine") private var restartEngine = true
+    @AppStorage("repairToolCalls") private var repairToolCalls = true
     /// Bumped when Keep Awake is set, whose default follows Allow Network Access until then.
     @State private var awakeChanges = 0
     @ObservedObject private var server = ServerController.shared
@@ -184,6 +185,9 @@ struct ServerSettings: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Toggle("Restart the Model If It Stops Unexpectedly", isOn: $restartEngine)
             Text("If the engine crashes, or stops responding for a while with nothing happening, Nearloop loads the same model again on the same port, with the memory check. Apps’ requests wait for it, and one the engine dropped before answering goes to the new one, so agents carry on. After \(RecoveryPolicy.limit) restarts in \(Int(RecoveryPolicy.window / 60)) minutes it stops trying.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle("Repair Tool Calls", isOn: $repairToolCalls)
+            Text("Small local models sometimes get a tool call slightly wrong: a missing bracket, a trailing comma, a number in quotes, an object sent as text, the tool’s name spelled differently, or the call written into the reply instead of made. Nearloop mends these on their way to the agent, against the tools it offered, so the agent doesn’t fail the call and retry. Usage shows how often each model needed it.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Toggle("Keep This Mac Awake While Serving", isOn: Binding(get: { _ = awakeChanges; return Prefs.keepAwake }, set: { on in
                 UserDefaults.standard.set(on, forKey: "keepAwake")

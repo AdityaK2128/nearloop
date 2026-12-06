@@ -137,6 +137,8 @@ enum Prefs {
     /// Settings › Server: an engine that crashes or stops working is started again with the same model and port
     /// (`RecoveryPolicy`). On unless turned off.
     static var restartEngine: Bool { defaults.object(forKey: "restartEngine") as? Bool ?? true }
+    /// Tool calls a model gets slightly wrong are mended on their way to apps (`ToolCallMender`).
+    static var repairToolCalls: Bool { defaults.object(forKey: "repairToolCalls") as? Bool ?? true }
     /// Settings › Server: no idle sleep while a model is loaded. Until it is set, on when the server is shared.
     static var keepAwake: Bool { defaults.object(forKey: "keepAwake") as? Bool ?? shareOnNetwork }
     static var autoStart: Bool { defaults.bool(forKey: "autoStartLastModel") }

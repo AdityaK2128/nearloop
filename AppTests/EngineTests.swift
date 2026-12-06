@@ -39,6 +39,13 @@ enum EngineTests {
         try await waitUntilServing(server, seconds: 300)
         try await ask(port)
 
+        // Tool calls through the gateway's mender, read by URLSession as an agent's HTTP client reads them.
+        var calls = try await askWithTools(port, stream: false)
+        calls += try await askWithTools(port, stream: true)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let counted = UsageStore.shared.all.toolCalls[model.name]?.calls ?? 0
+        try expectEqual(counted, calls, "tool calls counted for \(model.name)")
+
         // A crash, as when macOS ends the engine for memory: a request sent at once waits for the restart.
         let crashed = try unwrap(server.record?.pid, "the engine's process")
         let crashedAt = Date()
@@ -91,6 +98,50 @@ enum EngineTests {
         guard status == 200, (try? json(data))?["choices"] != nil else {
             throw TestFailure(description: "the request got \(status): \(String(decoding: data.prefix(300), as: UTF8.self))")
         }
+    }
+
+    /// A request offering a tool, as an agent sends one; returns how many calls came back, each checked to be
+    /// valid JSON for an object.
+    static func askWithTools(_ port: Int, stream: Bool) async throws -> Int {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!, timeoutInterval: 300)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": ServeSettings.anyModel, "max_tokens": 200, "temperature": 0, "stream": stream,
+            "messages": [["role": "user", "content": "Use the read_file tool to read notes.txt."]],
+            "tools": [["type": "function", "function": ["name": "read_file", "description": "Reads a file",
+                                                      "parameters": ["type": "object", "properties": ["path": ["type": "string"]], "required": ["path"]]]]],
+            "chat_template_kwargs": ["enable_thinking": false],
+        ] as [String: Any])
+        var calls: [ChatToolCall] = []
+        if stream {
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            try expectEqual((response as? HTTPURLResponse)?.statusCode, 200, "stream status")
+            var pieces: [Int: ChatToolCall] = [:], done = false
+            for try await line in bytes.lines where line.hasPrefix("data: ") {
+                let payload = line.dropFirst(6)
+                if payload == "[DONE]" { done = true; continue }
+                let chunk = try json(Data(payload.utf8))
+                for choice in chunk["choices"] as? [[String: Any]] ?? [] {
+                    ChatToolCall.add((choice["delta"] as? [String: Any])?["tool_calls"] as? [[String: Any]] ?? [], to: &pieces)
+                }
+            }
+            try expect(done, "the stream ended with [DONE]")
+            calls = pieces.keys.sorted().map { pieces[$0]! }
+        } else {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            try expectEqual((response as? HTTPURLResponse)?.statusCode, 200, "status")
+            let message = ((try json(data))["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]
+            for call in message?["tool_calls"] as? [[String: Any]] ?? [] {
+                let function = call["function"] as? [String: Any] ?? [:]
+                calls.append(ChatToolCall(id: call["id"] as? String ?? "", name: function["name"] as? String ?? "", arguments: function["arguments"] as? String ?? ""))
+            }
+        }
+        for call in calls {
+            try expect(ToolRepair.parseObject(call.arguments)?.mended == false, "valid arguments: \(call.arguments)")
+        }
+        print("      tools\(stream ? ", streamed" : ""): \(calls.isEmpty ? "no call" : calls.map { "\($0.name)(\($0.arguments))" }.joined(separator: ", "))")
+        return calls.count
     }
 
     static func unwrap<T>(_ value: T?, _ what: String) throws -> T {

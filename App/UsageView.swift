@@ -22,6 +22,9 @@ struct UsageView: View {
                     Breakdown(title: "By Model", symbol: "cpu", items: all.models).frame(maxWidth: .infinity, alignment: .topLeading).card()
                     Breakdown(title: "By App or Agent", symbol: "terminal", items: all.clients).frame(maxWidth: .infinity, alignment: .topLeading).card()
                 }
+                if !all.toolCalls.isEmpty {
+                    ToolCallCard(tallies: all.toolCalls).frame(maxWidth: .infinity, alignment: .topLeading).card()
+                }
             }
         }
     }
@@ -235,5 +238,47 @@ private struct Breakdown: View {
                 }
             }
         }
+    }
+}
+
+/// Each model's tool calls in agents' requests: how many, and how many Nearloop had to mend on the way
+/// (Settings › Server › Repair Tool Calls), with what was wrong most often.
+private struct ToolCallCard: View {
+    let tallies: [String: ToolCallTally]
+
+    var body: some View {
+        let ordered = tallies.filter { $0.value.calls > 0 }.sorted { $0.value.calls != $1.value.calls ? $0.value.calls > $1.value.calls : $0.key < $1.key }
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Tool Calls", systemImage: "wrench.and.screwdriver").font(.headline)
+            Text("Calls the models made in agents’ requests. Mended: slightly wrong, fixed by Nearloop on the way. Failed: a tool that wasn’t offered, or arguments that couldn’t be read.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ForEach(ordered, id: \.key) { model, tally in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(model).font(.callout).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text("\(tally.calls.formatted()) calls").font(.callout).monospacedDigit()
+                        Text("· \(Self.share(tally.mended, of: tally.calls)) mended · \(Self.share(tally.failed, of: tally.calls)) failed")
+                            .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    if let common = Self.common(tally) {
+                        Text(common).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    static func share(_ part: Int, of whole: Int) -> String {
+        guard whole > 0, part > 0 else { return "0%" }
+        let percent = Double(part) / Double(whole) * 100
+        return percent < 1 ? "<1%" : "\(Int(percent.rounded()))%"
+    }
+
+    /// "Most often: invalid JSON (12), quoted numbers or booleans (3)".
+    static func common(_ tally: ToolCallTally) -> String? {
+        let fixes = tally.fixes.filter { $0.value > 0 }.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(3)
+        guard !fixes.isEmpty else { return nil }
+        return "Most often: " + fixes.map { key, count in "\(ToolRepair.Fix(rawValue: key)?.label ?? key) (\(count.formatted()))" }.joined(separator: ", ")
     }
 }

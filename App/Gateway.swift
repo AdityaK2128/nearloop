@@ -171,6 +171,12 @@ final class Gateway: @unchecked Sendable {
     /// request whose whole body is at hand goes once more, to the engine Nearloop starts in its place.
     private func forward(_ request: HTTPRequest, from app: NWConnection, to enginePort: Int) async {
         let again = !request.chunked
+        // A request offering tools has the calls in its answer mended on the way (`ToolCallMender`), one mender to
+        // each answer the engine gives it.
+        let path = String(request.target.split(separator: "?", maxSplits: 1).first ?? "")
+        let repairs = await host.repairsToolCalls
+        let mends = repairs && request.method == "POST" && !request.chunked && ToolCallMender.api(for: path) != nil
+        let mender = { mends ? ToolCallMender(path: path, body: request.body) : nil }
         let first: NWConnection
         do {
             first = try await connect(request, to: enginePort)
@@ -185,10 +191,10 @@ final class Gateway: @unchecked Sendable {
         enum Side { case engineDone, appDone, appFailed }
         await withTaskGroup(of: Side.self) { group in
             group.addTask {
-                if !(await self.relay(from: first, to: app)), again, let port = await self.host.engineAfterRestart(),
+                if !(await self.relay(from: first, to: app, mending: mender())), again, let port = await self.host.engineAfterRestart(),
                    !Task.isCancelled, let engine = try? await self.connect(request, to: port) {
                     current.replace(with: engine)
-                    _ = await self.relay(from: engine, to: app)
+                    _ = await self.relay(from: engine, to: app, mending: mender())
                 }
                 try? await app.write(nil, finish: true)
                 return .engineDone
@@ -228,18 +234,32 @@ final class Gateway: @unchecked Sendable {
         }
     }
 
-    /// Copies the engine's answer to the app as it comes, until the engine finishes or either side fails; true when
-    /// any of it reached the app.
-    private func relay(from engine: NWConnection, to app: NWConnection) async -> Bool {
+    /// Copies the engine's answer to the app as it comes, through `mender` when there is one, until the engine
+    /// finishes or either side fails; true when any of it reached the app.
+    private func relay(from engine: NWConnection, to app: NWConnection, mending mender: ToolCallMender? = nil) async -> Bool {
         var answered = false
+        func send(_ data: Data) async -> Bool {
+            guard !data.isEmpty else { return true }
+            answered = true
+            return (try? await app.write(data)) != nil
+        }
+        defer {
+            if let report = mender?.report, report.calls > 0 { Task { @MainActor [host] in host.noteToolCalls(report) } }
+        }
         while true {
-            guard let (data, finished) = try? await engine.receiveSome() else { return answered }
-            if let data, !data.isEmpty {
-                answered = true
-                lock.withLock { sent &+= UInt64(data.count) }
-                guard (try? await app.write(data)) != nil else { return true }
+            guard let (data, finished) = try? await engine.receiveSome() else {
+                // Gone before answering: nothing held goes out, so the request can go to a restarted engine.
+                if answered, let mender { _ = await send(mender.finish()) }
+                return answered
             }
-            if finished { return answered }
+            if let data, !data.isEmpty {
+                lock.withLock { sent &+= UInt64(data.count) }
+                guard await send(mender?.feed(data) ?? data) else { return true }
+            }
+            if finished {
+                if let mender { _ = await send(mender.finish()) }
+                return answered
+            }
         }
     }
 
@@ -285,6 +305,10 @@ final class Gateway: @unchecked Sendable {
     func load(onRequest model: LocalModel) async throws -> String
     /// The new engine's port once the restart under way finishes; nil when there is none, or it failed.
     func engineAfterRestart() async -> Int?
+    /// Tool calls in answers are mended on the way to apps (Settings › Server).
+    var repairsToolCalls: Bool { get }
+    /// What one answer's tool calls needed.
+    func noteToolCalls(_ report: ToolCallMender.Report)
 }
 
 extension ServerController: GatewayHost {}

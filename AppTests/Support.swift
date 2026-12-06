@@ -15,6 +15,8 @@ final class FakeEngine: @unchecked Sendable {
         case partial(String)
         /// Never answers; counts the connections the other side closes.
         case hang
+        /// Sends these bytes, head and all, as they are, one piece after another.
+        case raw([String])
     }
 
     private(set) var port = 0
@@ -75,6 +77,9 @@ final class FakeEngine: @unchecked Sendable {
                 try? await connection.write(Data(piece.utf8))
             }
             await finish(connection)
+        case .raw(let pieces):
+            for piece in pieces { try? await connection.write(Data(piece.utf8)) }
+            await finish(connection)
         case .drop:
             connection.forceCancel()
         case .partial(let text):
@@ -127,6 +132,10 @@ final class FakeHost: GatewayHost {
     var restartAsked = 0
 
     var switchingModel: Bool { switching != nil || restart != nil }
+    var repairsToolCalls = true
+    /// Each answer's tool-call report, as the gateway sends it.
+    var toolReports: [ToolCallMender.Report] = []
+    func noteToolCalls(_ report: ToolCallMender.Report) { toolReports.append(report) }
 
     func settled() async {
         while true {

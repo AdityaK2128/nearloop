@@ -8,11 +8,13 @@ struct DayUsage: Codable, Equatable {
     var output = 0
     var models: [String: Int] = [:]
     var clients: [String: Int] = [:]
+    /// Tool calls in answers that offered tools, by model.
+    var toolCalls: [String: ToolCallTally] = [:]
     var total: Int { prompt + output }
     /// Requests whose app the dashboard didn't name.
     static let unidentified = "Unidentified"
 
-    private enum CodingKeys: String, CodingKey { case requests, prompt, cached, output, models, clients }
+    private enum CodingKeys: String, CodingKey { case requests, prompt, cached, output, models, clients, toolCalls }
 
     init() {}
 
@@ -28,6 +30,33 @@ struct DayUsage: Codable, Equatable {
         var clients = try c.decodeIfPresent([String: Int].self, forKey: .clients) ?? [:]
         if let other = clients.removeValue(forKey: "Other") { clients[Self.unidentified, default: 0] += other }
         self.clients = clients
+        toolCalls = try c.decodeIfPresent([String: ToolCallTally].self, forKey: .toolCalls) ?? [:]
+    }
+}
+
+/// One model's tool calls: how many, how many Nearloop mended and couldn't, and what each mending was.
+struct ToolCallTally: Codable, Equatable {
+    var calls = 0
+    var mended = 0
+    var failed = 0
+    /// By `ToolRepair.Fix` raw value, so a kind added later still loads in an older build.
+    var fixes: [String: Int] = [:]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        calls = try c.decodeIfPresent(Int.self, forKey: .calls) ?? 0
+        mended = try c.decodeIfPresent(Int.self, forKey: .mended) ?? 0
+        failed = try c.decodeIfPresent(Int.self, forKey: .failed) ?? 0
+        fixes = try c.decodeIfPresent([String: Int].self, forKey: .fixes) ?? [:]
+    }
+
+    private enum CodingKeys: String, CodingKey { case calls, mended, failed, fixes }
+
+    mutating func add(_ other: ToolCallTally) {
+        calls += other.calls; mended += other.mended; failed += other.failed
+        for (fix, count) in other.fixes { fixes[fix, default: 0] += count }
     }
 }
 
@@ -75,6 +104,21 @@ final class UsageStore: ObservableObject {
         if let data = try? JSONEncoder().encode(days) { try? data.write(to: Self.url, options: .atomic) }
     }
 
+    /// Adds one answer's tool calls for `model`, on the day's usage.
+    func record(toolCalls report: ToolCallMender.Report, model: String, on date: Date = Date()) {
+        guard report.calls > 0 else { return }
+        let key = Self.dayFormat.string(from: date)
+        var day = days[key] ?? DayUsage()
+        var tally = ToolCallTally()
+        tally.calls = report.calls
+        tally.mended = report.mended
+        tally.failed = report.failed
+        for (fix, count) in report.fixes { tally.fixes[fix.rawValue, default: 0] += count }
+        day.toolCalls[model, default: ToolCallTally()].add(tally)
+        days[key] = day
+        if let data = try? JSONEncoder().encode(days) { try? data.write(to: Self.url, options: .atomic) }
+    }
+
     // MARK: Summaries
 
     var all: DayUsage {
@@ -82,6 +126,7 @@ final class UsageStore: ObservableObject {
             sum.requests += day.requests; sum.prompt += day.prompt; sum.cached += day.cached; sum.output += day.output
             for (name, tokens) in day.models { sum.models[name, default: 0] += tokens }
             for (name, tokens) in day.clients { sum.clients[name, default: 0] += tokens }
+            for (name, tally) in day.toolCalls { sum.toolCalls[name, default: ToolCallTally()].add(tally) }
         }
     }
 

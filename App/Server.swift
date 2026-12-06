@@ -676,6 +676,14 @@ final class ServerController: ObservableObject {
         return engineAddress
     }
 
+    var repairsToolCalls: Bool { Prefs.repairToolCalls }
+
+    /// Counts one answer's tool calls, and what they needed, for the loaded model in Usage.
+    func noteToolCalls(_ report: ToolCallMender.Report) {
+        guard let model = record?.modelName, !model.isEmpty else { return }
+        UsageStore.shared.record(toolCalls: report, model: model)
+    }
+
     private func save() {
         guard var record else { return }
         record.offset = logOffset
