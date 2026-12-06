@@ -45,6 +45,9 @@ struct BenchmarksView: View {
     var body: some View {
         PageScaffold(title: "Benchmarks", subtitle: "Generation speed, prefill speed, time to first token, tool calling and peak memory, measured with Kapitsa’s benchmark protocol. Kapitsa models run Kapitsa’s own benchmark; models of other engines run the same tests through their engine’s API.") {
             runCard
+            if !store.agentResults.isEmpty {
+                AgentScores(results: store.agentResults) { store.model(at: $0.modelPath ?? "")?.name ?? $0.modelName }
+            }
             VStack(alignment: .leading, spacing: 14) {
                 SectionHeader(title: "Results", detail: rows.isEmpty ? nil : rows.count == 1 ? "1 run" : "\(rows.count) runs") {
                     Picker("Sort by", selection: $sort) {
@@ -136,8 +139,9 @@ struct BenchmarksView: View {
                     }
                 }
                 if let outcome = runner.outcome {
-                    Label(outcome, systemImage: outcome == "Benchmark complete." ? "checkmark.circle" : "exclamationmark.triangle")
-                        .font(.callout).foregroundStyle(outcome == "Benchmark complete." ? .green : .orange)
+                    let done = outcome.hasSuffix(" complete.")
+                    Label(outcome, systemImage: done ? "checkmark.circle" : "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(done ? .green : .orange)
                 }
             }
         }.card()
@@ -148,6 +152,8 @@ struct BenchmarksView: View {
             Text("New Benchmark").font(.headline)
             Text(!server.canLoad ? "Stop the loaded model first; a benchmark needs the memory to itself." : "Typically 3–8 minutes. Requires no model to be running.")
                 .font(.callout).foregroundStyle(.secondary)
+            Text("Agent Test: nine tool-call tasks a coding agent meets, a 32K-token prompt, writing speed and the context that fits in memory, as one agent-ready score.")
+                .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -169,6 +175,73 @@ struct BenchmarksView: View {
             Button("Run") {
                 if let model = store.model(at: pick) { store.runBenchmark(model) }
             }.buttonStyle(.borderedProminent).controlSize(.large).disabled(pick.isEmpty || !server.canLoad)
+            Button("Agent Test") {
+                if let model = store.model(at: pick) { store.runAgentTest(model) }
+            }.controlSize(.large).disabled(pick.isEmpty || !server.canLoad)
+                .help("Loads the model with room for a 32K-token prompt and runs the agent tasks against it: about 2–10 minutes.")
         }.fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The agent tests run on this Mac, best score first: each model's latest.
+struct AgentScores: View {
+    /// Newest first.
+    let results: [AgentResult]
+    let name: (AgentResult) -> String
+
+    var body: some View {
+        var seen = Set<String>()
+        let latest = results.filter { seen.insert($0.modelPath ?? $0.modelName).inserted }
+            .sorted { $0.score.total > $1.score.total }
+        return VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "Agent-Ready Score", detail: "Tool calls 40 · reading a 32K prompt 20 · writing 20 · context in memory 20")
+            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 0) {
+                GridRow {
+                    Text("Model")
+                    Text("Score").gridColumnAlignment(.trailing)
+                    Text("Tool Calls").gridColumnAlignment(.trailing)
+                    Text("32K Prompt").gridColumnAlignment(.trailing).help("Time to read a 32K-token prompt, at the speed measured")
+                    Text("Writing").gridColumnAlignment(.trailing)
+                    Text("Context").gridColumnAlignment(.trailing).help("The longest conversation that fits in memory")
+                }
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.bottom, 10)
+                ForEach(latest) { result in
+                    let score = result.score
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    GridRow {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(name(result)).font(.callout.weight(.medium))
+                                .lineLimit(1).truncationMode(.middle)
+                            Text(score.grade).font(.caption).foregroundStyle(Self.color(score.total))
+                        }.frame(minWidth: 120, maxWidth: .infinity, alignment: .leading).layoutPriority(1)
+                        .help(score.limit ?? "")
+                        Text("\(score.total)").font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(Self.color(score.total))
+                        Text("\(result.right + (result.mending ? result.mended : 0)) of \(result.tasks.count)").monospacedDigit()
+                            .help(Self.tasks(result))
+                        Text(score.readSeconds.map { Self.seconds($0) } ?? "Didn’t fit").monospacedDigit()
+                            .foregroundStyle(score.readSeconds == nil ? .secondary : .primary)
+                            .help(result.readTokens.map { "Read \(compactTokens($0)) tokens at \(Int(result.readingSpeed ?? 0)) tok/s" } ?? "Too little context fits to read a long prompt")
+                        Text(result.writing.map { String(format: "%.0f tok/s", $0) } ?? "—").monospacedDigit()
+                        Text(result.usable > 0 ? compactTokens(result.usable) : "—").monospacedDigit()
+                    }
+                    .font(.callout).padding(.vertical, 10)
+                }
+            }.card()
+        }
+    }
+
+    static func color(_ total: Int) -> Color { total >= 80 ? .green : total >= 60 ? .accentColor : total >= 40 ? .orange : .secondary }
+
+    static func seconds(_ value: Double) -> String { value < 60 ? String(format: "%.0f s", value) : String(format: "%.1f min", value / 60) }
+
+    /// Each task's outcome, for the tool-call cell's help.
+    static func tasks(_ result: AgentResult) -> String {
+        result.tasks.map { task in
+            switch task.outcome {
+            case .right: return "✓ \(task.name)"
+            case .mended: return "✓ \(task.name): right once Nearloop mended the call" + (result.mending ? "" : " (Repair Tool Calls is off, so not counted)")
+            case .wrong: return "✗ \(task.name)"
+            }
+        }.joined(separator: "\n")
     }
 }

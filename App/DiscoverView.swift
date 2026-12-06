@@ -135,6 +135,7 @@ private struct CatalogSection: View {
             } else if store.catalog.isEmpty {
                 ProgressView("Loading catalog…").frame(maxWidth: .infinity).padding(40)
             }
+            if let best = store.bestForAgents { BestForAgentsCard(model: best.model, result: best.result) }
             if let pick = store.recommended, let family = store.catalog.first(where: { $0.id == pick.family }) {
                 RecommendedCard(family: family, variant: pick)
             }
@@ -633,5 +634,43 @@ private struct HuggingFaceRow: View {
                     checking = false
                 }
             }.disabled(checking || !compatible).help("Checks size and compatibility before downloading")
+    }
+}
+
+/// The model of this Mac's own that did best in the agent test (Benchmarks › Agent Test), measured here rather than
+/// judged from the catalog.
+struct BestForAgentsCard: View {
+    let model: LocalModel
+    let result: AgentResult
+    @ObservedObject var store = AppStore.shared
+
+    var body: some View {
+        let score = result.score
+        HStack(alignment: .center, spacing: 18) {
+            Text("\(score.total)").font(.title2.weight(.bold)).monospacedDigit().foregroundStyle(.green)
+                .frame(width: 48, height: 48).background(Circle().fill(Color.green.opacity(0.14)))
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Best for Coding Agents on This Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(model.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    Text(score.grade).foregroundStyle(.secondary)
+                }
+                Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 16)
+            Button("Use for Agents") {
+                Prefs.agentModel = model.path
+                store.page = .agents
+            }.help("Agents start with this model when none is loaded")
+        }.card(padding: 22)
+    }
+
+    private var summary: String {
+        var parts = ["\(result.right + (result.mending ? result.mended : 0)) of \(result.tasks.count) tool tasks right"]
+        if let seconds = result.score.readSeconds { parts.append(seconds < 60 ? String(format: "reads 32K tokens in %.0f s", seconds) : String(format: "reads 32K tokens in %.1f min", seconds / 60)) }
+        if let writing = result.writing { parts.append(String(format: "writes %.0f tok/s", writing)) }
+        if result.usable > 0 { parts.append("\(compactTokens(result.usable)) context in memory") }
+        let others = store.agentResults.filter { $0.modelPath != model.path }.count
+        return parts.joined(separator: " · ") + (others > 0 ? ". Measured on this Mac against the other tested models." : ". Measured on this Mac; test more models in Benchmarks to compare.")
     }
 }

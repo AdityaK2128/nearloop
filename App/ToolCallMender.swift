@@ -638,6 +638,9 @@ final class ToolCallMender {
 
     // MARK: Whole answers
 
+    /// A whole answer's body (not streamed) with its calls mended; nil when nothing changed or it can't be read.
+    func mendWhole(_ body: Data) -> Data? { mendBody(body) }
+
     /// The answer's body with its calls mended; nil when nothing changed or it can't be read.
     private func mendBody(_ body: Data) -> Data? {
         guard var object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }

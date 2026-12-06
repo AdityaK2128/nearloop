@@ -5,31 +5,68 @@ import Foundation
 /// loads the model as the app does, crashes the engine and then freezes it, and checks that Nearloop starts it again
 /// on the same port while requests wait. The memory check applies as for any load, so pick a model that fits.
 enum EngineTests {
-    static let all: [Test] = [
-        Test(name: "engine: a crashed or stuck engine is restarted on the same port, and requests carry on", timeout: 900) {
-            try await crashAndFreeze()
-        },
-    ]
-
-    @MainActor
-    static func crashAndFreeze() async throws {
-        guard let path = ProcessInfo.processInfo.environment["NEARLOOP_TEST_MODEL"], !path.isEmpty else {
-            throw TestFailure(description: "set NEARLOOP_TEST_MODEL to the folder of a small model the engine runs")
+    static var all: [Test] {
+        var tests = [
+            Test(name: "engine: a crashed or stuck engine is restarted on the same port, and requests carry on", timeout: 900) {
+                try await crashAndFreeze()
+            },
+        ]
+        // With NEARLOOP_TEST_AGENT_MODEL set too: the whole agent test on that model, as Benchmarks runs it.
+        if ProcessInfo.processInfo.environment["NEARLOOP_TEST_AGENT_MODEL"].map({ !$0.isEmpty }) == true {
+            tests.append(Test(name: "engine: the agent test runs to an agent-ready score", timeout: 1500) { try await agentTest() })
         }
-        let folder = URL(fileURLWithPath: path).standardizedFileURL.path
-        // This run's own settings (the test program's, not the app's): a free port, no SSD prompt cache, and the
-        // engine's logs and caches in the run's folder.
+        return tests
+    }
+
+    /// This run's own settings (the test program's, not the app's): a free port, no SSD prompt cache, and the
+    /// engine's logs and caches in the run's folder. Returns the port.
+    static func prepare() throws -> Int {
         let defaults = UserDefaults.standard
         let port = try unusedPort()
         defaults.set(port, forKey: "port")
         defaults.set("0", forKey: "diskCache")
         defaults.set(1, forKey: "slots")
         defaults.set(AppPaths.folder("engine").path, forKey: "runtimeFolder")
+        return port
+    }
 
+    static func model(at path: String) throws -> LocalModel {
+        let folder = URL(fileURLWithPath: path).standardizedFileURL.path
         guard let model = ModelScanner.scan(libraries: [folder], verified: [:])
             .first(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == folder }) else {
             throw TestFailure(description: "no model at \(folder)")
         }
+        return model
+    }
+
+    @MainActor
+    static func agentTest() async throws {
+        let path = ProcessInfo.processInfo.environment["NEARLOOP_TEST_AGENT_MODEL"] ?? ""
+        _ = try prepare()
+        let model = try model(at: path)
+        let runner = BenchmarkRunner.shared
+        var finished = false
+        print("      agent test of \(model.name)…")
+        try runner.runAgentTest(model) { finished = true }
+        try await waitFor("the agent test", seconds: 1400) { finished }
+        try expect(runner.outcome == "Agent test complete.", "outcome: \(runner.outcome ?? "none"); \(runner.lines.suffix(3))")
+        let result = try unwrap(BenchmarkStore.agentResults(models: [model]).first, "an agent result")
+        try expectEqual(result.tasks.count, AgentBenchmark.tasks.count, "every task graded")
+        let score = result.score
+        print("      score \(score.total) (\(score.grade)): tools \(result.right) right + \(result.mended) mended of \(result.tasks.count); "
+              + "read \(result.readTokens ?? 0) tokens at \(Int(result.readingSpeed ?? 0)) tok/s; writing \(Int(result.writing ?? 0)) tok/s; "
+              + "context \(result.usable)")
+        for task in result.tasks { print("        \(task.outcome.rawValue.padding(toLength: 7, withPad: " ", startingAt: 0)) \(task.name)") }
+        try expect(ServerController.shared.record == nil, "the model was stopped after")
+    }
+
+    @MainActor
+    static func crashAndFreeze() async throws {
+        guard let path = ProcessInfo.processInfo.environment["NEARLOOP_TEST_MODEL"], !path.isEmpty else {
+            throw TestFailure(description: "set NEARLOOP_TEST_MODEL to the folder of a small model the engine runs")
+        }
+        let port = try prepare()
+        let model = try model(at: path)
         let context = ModelScanner.contexts.first { model.contexts.contains($0.0) }?.0 ?? model.contexts.first ?? "8k"
         let server = ServerController.shared
         defer { if server.owned { server.stopAndWait() } }

@@ -77,6 +77,7 @@ final class AppStore: ObservableObject {
     @Published var hubFiles: [String: HuggingFace.Files] = [:]
     private static let typesKey = "catalogModelTypes"
     @Published private(set) var benchmarks: [BenchResult] = []
+    @Published private(set) var agentResults: [AgentResult] = []
     @Published private(set) var scanning = false
     @Published var selectedModelID: String? = UserDefaults.standard.string(forKey: "selectedModel")
     @Published var context = Prefs.lastContext
@@ -224,6 +225,7 @@ final class AppStore: ObservableObject {
         agentCatalog = Agents.catalog
         let current = models
         benchmarks = await Task.detached { BenchmarkStore.load(models: current) }.value
+        agentResults = await Task.detached { BenchmarkStore.agentResults(models: current) }.value
         if selected == nil { selectedModelID = runnable.first?.id ?? models.first?.id }
         clampContext()
         Task {
@@ -331,6 +333,16 @@ final class AppStore: ObservableObject {
     }
 
     func benchmark(for model: LocalModel) -> BenchResult? { BenchmarkStore.best(benchmarks, for: model) }
+
+    /// A model's latest agent test.
+    func agentResult(for model: LocalModel) -> AgentResult? { agentResults.first { $0.modelPath == model.path } }
+
+    /// The tested model that scored best as an agent's model on this Mac, of those it can run; ties go to the newer test.
+    var bestForAgents: (model: LocalModel, result: AgentResult)? {
+        runnable.compactMap { model in agentResult(for: model).map { (model, $0) } }
+            .max { $0.result.score.total != $1.result.score.total ? $0.result.score.total < $1.result.score.total
+                : ($0.result.date ?? .distantPast) < ($1.result.date ?? .distantPast) }
+    }
 
     func clampContext() {
         guard let model = selected, model.loadable, !model.accepts(context) else { return }
@@ -522,14 +534,22 @@ final class AppStore: ObservableObject {
         } catch { errorMessage = error.localizedDescription }
     }
 
+    func runAgentTest(_ model: LocalModel) {
+        do {
+            try BenchmarkRunner.shared.runAgentTest(model) { [weak self] in Task { await self?.scan() } }
+            page = .benchmarks
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     // MARK: Agents
 
-    /// The model agents start with when none is running: the chosen one, else the last loaded, else the
-    /// largest model that fits and passed the tool-call benchmark (capability matters more than speed for
-    /// coding), else the largest that fits.
+    /// The model agents start with when none is running: the chosen one, else the last loaded, else the one that
+    /// scored best in the agent test, else the largest model that fits and passed the tool-call benchmark
+    /// (capability matters more than speed for coding), else the largest that fits.
     var agentModel: LocalModel? {
         if let path = Prefs.agentModel, let model = model(at: path), model.loadable { return model }
         if let path = Prefs.lastModel, let model = model(at: path), model.loadable { return model }
+        if let best = bestForAgents, best.model.loadable, best.result.score.total >= 40 { return best.model }
         let fitting = runnable.filter { SystemMemory.estimatedNeedGB($0) < SystemMemory.totalGB * 0.7 }
         let capable = fitting.filter { benchmark(for: $0)?.toolsPass == true }
         return (capable.isEmpty ? fitting : capable).max { $0.size < $1.size }

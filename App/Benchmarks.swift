@@ -89,6 +89,17 @@ enum BenchmarkStore {
         }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
     }
 
+    /// Agent tests this app ran.
+    static func agentResults(models: [LocalModel]) -> [AgentResult] {
+        let known = index()
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" && $0.lastPathComponent != "index.json" }.compactMap { file in
+            guard var result = AgentResult(file: file, modelPath: known[file.lastPathComponent]) else { return nil }
+            if result.modelPath == nil { result.modelPath = models.first { result.modelName == $0.name }?.path }
+            return result
+        }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
     /// The fastest result for a model (with its drafter, if one was used).
     static func best(_ results: [BenchResult], for model: LocalModel) -> BenchResult? {
         results.filter { $0.modelPath == model.path }.max { ($0.writing ?? 0) < ($1.writing ?? 0) }
@@ -205,17 +216,41 @@ final class BenchmarkRunner: ObservableObject {
     }
 
     /// The benchmark of a model whose engine has none of its own: Nearloop loads it as it would for a chat (the same
-    /// memory rule), runs `APIBenchmark` against it, and stops it. The watchdog is the one `kapitsa bench` runs
-    /// under; it also samples the server's memory for the peak.
+    /// memory rule), runs `APIBenchmark` against it, and stops it.
     private func runOverAPI(_ model: LocalModel, finished: @escaping () -> Void) throws {
-        let server = ServerController.shared
         // The smallest context that holds the 4K prompt and its answers.
         let context = ModelScanner.contexts.first { $0.1 >= 8192 && model.contexts.contains($0.0) }?.0
             ?? model.contexts.first ?? "8k"
+        try runServed(model, context: context, kind: "nearloop-bench", suffix: "", finished: finished) { target, _, log in
+            try await APIBenchmark.measure(target, log: log)
+        }
+    }
+
+    /// The agent test (`AgentBenchmark`), for a model of any engine: loaded with room for a 32K-token prompt and a
+    /// conversation after it (64K, or the longest the model takes below that), within the memory rule as for a chat.
+    func runAgentTest(_ model: LocalModel, finished: @escaping () -> Void) throws {
+        guard running == nil else { throw Kapitsa.Failure(errorDescription: "A benchmark is already running.") }
+        guard ServerController.shared.canLoad else {
+            throw Kapitsa.Failure(errorDescription: "Stop the running model first. The agent test loads the model by itself.")
+        }
+        let offered = ModelScanner.contexts.filter { model.contexts.contains($0.0) }
+        let context = offered.first { $0.1 >= Int(AgentScore.contextTokens.good) }?.0 ?? offered.last?.0 ?? model.contexts.last ?? "8k"
+        try runServed(model, context: context, kind: "nearloop-agent", suffix: "-agent", finished: finished) { target, usable, log in
+            try await AgentBenchmark.measure(target, usable: usable, log: log)
+        }
+    }
+
+    /// Loads `model` as for a chat (the same memory rule), runs `measure` against its engine, saves what it returns
+    /// as a result of `kind`, and stops the model. The watchdog is the one `kapitsa bench` runs under; it also samples
+    /// the server's memory for the peak. `measure` gets the engine, the longest conversation the model holds in
+    /// memory as loaded, and a log.
+    private func runServed(_ model: LocalModel, context: String, kind: String, suffix: String, finished: @escaping () -> Void,
+                           measure: @escaping (APIBenchmark.Target, Int, @escaping @Sendable (String) -> Void) async throws -> [String: Any]) throws {
+        let server = ServerController.shared
         try server.start(model, context: context, remember: false)
         let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
             .replacingOccurrences(of: ":", with: "")
-        let out = BenchmarkStore.folder.appendingPathComponent("\(model.name.replacingOccurrences(of: "/", with: "-"))-\(stamp).json")
+        let out = BenchmarkStore.folder.appendingPathComponent("\(model.name.replacingOccurrences(of: "/", with: "-"))\(suffix)-\(stamp).json")
         lines = ["Loading \(model.name) with \(model.engine.name)…"]
         outcome = nil
         stopReason = nil
@@ -250,7 +285,12 @@ final class BenchmarkRunner: ObservableObject {
                     throw APIBenchmark.Failure(errorDescription: "\(model.name) stopped while loading.")
                 }
                 let target = APIBenchmark.Target(base: base, key: record.apiKey ?? "", model: record.apiId)
-                var result = try await APIBenchmark.measure(target) { line in
+                // The engine says how much of the context fits in memory a moment after it is ready.
+                for _ in 0..<30 where server.stats.usableContext == nil && model.engine == .kapitsa {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                let usable = server.stats.effectiveContext ?? model.contextTokens(context) ?? 0
+                var result = try await measure(target, usable) { line in
                     Task { @MainActor in self?.lines.append(line) }
                 }
                 let status = await model.engine.driver.servedStatus(port: record.enginePort ?? record.port, apiKey: record.apiKey ?? "",
@@ -260,7 +300,7 @@ final class BenchmarkRunner: ObservableObject {
                     results["peak_memory_gb"] = Double(peakBytes) / 1_073_741_824
                     result["results"] = results
                 }
-                result["kind"] = "nearloop-bench"
+                result["kind"] = kind
                 result["engine"] = model.engine.name
                 result["context"] = context
                 result["time_utc"] = ISO8601DateFormatter().string(from: Date())
@@ -269,7 +309,7 @@ final class BenchmarkRunner: ObservableObject {
                 try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: out, options: .atomic)
             } catch {
                 if self?.stopReason == nil, !(error is CancellationError) {
-                    self?.outcome = "Benchmark ended without a result: \(error.localizedDescription)"
+                    self?.outcome = (kind == "nearloop-agent" ? "The agent test" : "Benchmark") + " ended without a result: \(error.localizedDescription)"
                 }
             }
             server.stop()
@@ -277,9 +317,9 @@ final class BenchmarkRunner: ObservableObject {
             guard let self else { return }
             if let reason = self.stopReason {
                 self.outcome = "Benchmark stopped: \(reason)."
-            } else if BenchResult(file: out, modelPath: model.path) != nil {
+            } else if BenchResult(file: out, modelPath: model.path) != nil || AgentResult(file: out, modelPath: model.path) != nil {
                 BenchmarkStore.remember(out, for: model.path)
-                self.outcome = "Benchmark complete."
+                self.outcome = kind == "nearloop-agent" ? "Agent test complete." : "Benchmark complete."
             }
             self.task = nil
             self.running = nil
