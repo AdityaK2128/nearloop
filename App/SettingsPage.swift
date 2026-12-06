@@ -841,14 +841,40 @@ struct SplashEngineSection: View {
     @State private var runtime: Splash.Runtime?
     @State private var families: [(name: String, context: Int)] = []
     @State private var checked = false
+    @State private var check: SplashUpdate.Check?
+    @State private var updating = false
+    @State private var step = ""
+    @State private var result: String?
 
     var body: some View {
         Section {
             if !checked {
                 HStack { ProgressView().controlSize(.small); Text("Looking for Splash…").foregroundStyle(.secondary) }
             } else if let runtime {
-                LabeledContent("Splash", value: "\(runtime.version) · " + (runtime.root.path.contains(".app/") ? "Splash app" : "Homebrew"))
+                LabeledContent("Splash", value: "\(runtime.version) · " + installName(runtime))
                 LabeledContent("Runtime Path", value: (runtime.root.path as NSString).abbreviatingWithTildeInPath)
+                LabeledContent("Splash Update") {
+                    HStack(spacing: 8) {
+                        if updating || (check == nil && result == nil) { ProgressView().controlSize(.small) }
+                        Text(status).foregroundStyle(statusColor)
+                    }
+                }
+                if case .available(let release) = check, !release.notes.isEmpty, !updating, result == nil {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("What's New").foregroundStyle(.secondary)
+                        ForEach(Array(release.notes.enumerated()), id: \.offset) { _, line in
+                            Text("•  " + line).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                HStack {
+                    if case .available(let release) = check {
+                        Link("Release Notes", destination: release.page).font(.callout)
+                    }
+                    Spacer()
+                    Button("Check for Updates") { checkForUpdate(runtime) }.disabled(updating)
+                    Button(updating ? "Updating…" : "Update") { update(runtime) }.disabled(updating || !available)
+                }
                 if families.isEmpty {
                     Text("This Splash doesn’t run on this Mac, so its models aren’t offered.").foregroundStyle(.orange)
                 } else {
@@ -864,18 +890,75 @@ struct SplashEngineSection: View {
         } footer: {
             Text(runtime == nil
                  ? "Splash is an optional second engine (github.com/incoai/splash). Install the Splash app or run brew install incoai/tap/splash, install a model in it, then refresh the Library."
-                 : "Models of these families run with Splash. One appears in the Library under Splash once it is installed in Splash: install it in the Splash app, or run splash serve --model OWNER/REPO:VARIANT once, then refresh the Library.")
+                 : "Models of these families run with Splash. One appears in the Library under Splash once it is installed in Splash: install it in the Splash app, or run splash serve --model OWNER/REPO:VARIANT once, then refresh the Library. Check for Updates asks GitHub for Splash's latest release. Update installs it the way this Splash was installed: for the app, the release's disk image, checked against the release's checksums and installed only if it is Splash, newer and signed by the same developer (the old copy goes to the Trash; a running Splash is quit and opened again); for Homebrew, brew upgrade.")
                 .foregroundStyle(.secondary)
         }
-        .task {
-            let (found, served) = await Task.detached { () -> (Splash.Runtime?, [(name: String, context: Int)]) in
-                guard let runtime = Splash.findRuntime() else { return (nil, []) }
-                let served = Splash.families(of: runtime).map { (name: $0.key, context: $0.value.contextTokens) }
-                return (runtime, served.sorted { $0.name < $1.name })
-            }.value
-            runtime = found
-            families = served
-            checked = true
+        .task { await look() }
+    }
+
+    private func installName(_ runtime: Splash.Runtime) -> String {
+        switch SplashUpdate.install(of: runtime) {
+        case .app: return "Splash app"
+        case .homebrew: return "Homebrew"
+        case .other: return "Installed"
+        }
+    }
+
+    private var status: String {
+        if updating { return step.isEmpty ? "Updating Splash…" : step }
+        if let result { return result }
+        switch check {
+        case .none: return "Checking…"
+        case .upToDate(let words), .unknown(let words): return words
+        case .available(let release): return "\(runtime?.version ?? "") → \(release.version) available"
+        }
+    }
+    private var statusColor: Color {
+        if updating { return .secondary }
+        if let result { return result.hasPrefix("Update failed") ? .orange : .secondary }
+        switch check {
+        case .available: return .primary
+        case .unknown: return .orange
+        default: return .secondary
+        }
+    }
+    private var available: Bool { if case .available = check { return true } else { return false } }
+
+    /// Finds the runtime in use and its families off the main thread, then asks whether a newer Splash is out.
+    private func look() async {
+        let (found, served) = await Task.detached { () -> (Splash.Runtime?, [(name: String, context: Int)]) in
+            guard let runtime = Splash.findRuntime() else { return (nil, []) }
+            let served = Splash.families(of: runtime).map { (name: $0.key, context: $0.value.contextTokens) }
+            return (runtime, served.sorted { $0.name < $1.name })
+        }.value
+        runtime = found
+        families = served
+        checked = true
+        if let found, result == nil { check = await SplashUpdate.check(found) }
+    }
+
+    private func checkForUpdate(_ runtime: Splash.Runtime) {
+        result = nil
+        check = nil
+        Task { check = await SplashUpdate.check(runtime) }
+    }
+
+    /// Installs the release the check found, then finds Splash again: the outcome names the version it went to.
+    private func update(_ runtime: Splash.Runtime) {
+        guard case .available(let release) = check else { return }
+        updating = true
+        result = nil
+        step = "Starting…"
+        Task.detached {
+            let outcome: String
+            do {
+                outcome = try await SplashUpdate.update(runtime, to: release) { words in Task { @MainActor in step = words } }
+            } catch {
+                outcome = "Update failed: \(error.localizedDescription)"
+            }
+            await MainActor.run { updating = false; step = ""; result = outcome; check = nil }
+            await look()
+            await AppStore.shared.scan()
         }
     }
 }
