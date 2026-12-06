@@ -152,7 +152,7 @@ struct MainWindow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(server.record?.modelName ?? (server.phase == .external ? Offload.shared.externalName : "No Model Loaded"))
                         .font(.caption.weight(.medium)).lineLimit(1)
-                    Text(server.phase == .ready || server.phase == .external ? [server.owned || !Offload.shared.serving ? server.engine?.name : nil, "Port \(String(server.port))"].compactMap { $0 }.joined(separator: " · ") : server.phase == .starting ? "Loading…" : "Idle")
+                    Text(server.phase == .ready || server.phase == .external ? [server.owned || !Offload.shared.serving ? server.engine?.name : nil, "Port \(String(server.port))"].compactMap { $0 }.joined(separator: " · ") : server.phase == .starting ? (server.restarting == nil ? "Loading…" : "Restarting…") : "Idle")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -329,36 +329,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SplashDownloads.shared.pauseAllAndWait()
             ChatStore.shared.saveInProgress()
             return .terminateNow
-        }
-    }
-}
-
-@main
-struct NearloopApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @ObservedObject private var server = ServerController.shared
-
-    init() { Prefs.migrate() }
-
-    var body: some Scene {
-        Window("Nearloop", id: "main") {
-            MainWindow().tint(Color(red: 0.29, green: 0.55, blue: 0.76))
-        }
-        .defaultSize(width: 1180, height: 800)
-        .windowResizability(.contentMinSize)
-        .commands {
-            CommandGroup(after: .appInfo) { CheckForUpdatesButton() }
-            // Settings is a page of the main window, so ⌘, opens it there.
-            CommandGroup(replacing: .appSettings) { OpenSettingsButton() }
-            CommandGroup(after: .newItem) {
-                Button("Add Model Folder…") { AppStore.shared.addLibrary() }.keyboardShortcut("o")
-            }
-            CommandMenu("Go") { GoMenu() }
-        }
-        MenuBarExtra {
-            MenuBarContent()
-        } label: {
-            Image(nsImage: MenuBarIcon.image(active: server.phase == .ready))
         }
     }
 }

@@ -72,6 +72,8 @@ Sources: [Kapitsa README, Models section](https://github.com/nace-ai/kapitsa/blo
 
 Other apps can use the running model too. The base URL is `http://127.0.0.1:8000/v1`, which is OpenAI-compatible (chat completions and responses) and Anthropic-compatible (messages); any API key works unless you set one in Settings. The model ID `local` always means the model loaded, and `/v1/models` lists every model in the Library: a request naming another one loads it in its place. For a model whose thinking can be set, the **Thinking** menu on Home sets it for every app's requests at once (Off, or a level the model offers), taking effect on the next request. With **Settings ▸ Server ▸ Allow Network Access**, other computers on your network use the Network URL shown on Home (this Mac's `.local` name). **Coding Agents ▸ Install Command** adds a `kapitsa` command to `~/.local/bin`, so `kapitsa claude`, `kapitsa opencode`, `kapitsa codex` or `kapitsa pi` start an agent on the running model from any terminal.
 
+**Long agent runs survive engine trouble.** If the engine crashes, or stops responding for a while with nothing happening (90 seconds, or 5 minutes while it is answering a request), Nearloop loads the same model again on the same port with the same API key, after the usual memory check. Requests that arrive meanwhile wait for it, and a request the engine dropped before answering goes to the new engine, so an agent carries on by itself. Home says when this happened. After three restarts in ten minutes Nearloop leaves the model stopped; **Settings ▸ Server ▸ Restart the Model If It Stops Unexpectedly** turns this off.
+
 ### Remote Chat
 
 Chat with your models from your iPhone or any of your devices, wherever you are, with [Tailscale](https://tailscale.com) on the Mac and the device. Turn it on under **Remote Chat**, click **Pair a Device** and scan the code with the phone's camera (or open the address shown and type the six-digit code). It's a web page: **Share ▸ Add to Home Screen** gives it an app icon. Conversations are the same ones as on the Chat page, with pictures, documents (PDF, including scanned ones, Word, RTF and text files) and web search; the model runs on the Mac and loads when you send if none is loaded, and the phone can pick another one. Everything stays on the Mac.
@@ -96,7 +98,7 @@ An iPhone can read part of a long prompt. While a prompt is prefilled, the Mac r
 | Tab | Options |
 |---|---|
 | General | Open at login; load the last model on launch; Terminal or Ghostty for agents |
-| Server | Port; simultaneous requests; SSD prompt-cache size; visibility on the local network (off by default); optional API key |
+| Server | Port; simultaneous requests; SSD prompt-cache size; visibility on the local network (off by default); optional API key; loading the model an app asks for; restarting a model that stops unexpectedly; keeping the Mac awake while serving |
 | Memory | Memory protection (on by default) and how much memory to keep free for other apps |
 | Storage | Where Kapitsa keeps downloads, converted models and caches (default `~/.cache/kapitsa`; an external drive works), and where Splash models keep their files, with a safe move of the installed ones |
 
@@ -108,8 +110,11 @@ Everything runs on your Mac. Remote Chat, when you turn it on, serves your chats
 
 ```sh
 ./build-library-app.sh            # builds Nearloop.app with Kapitsa bundled (from Homebrew, or KAPITSA_BIN=/path/to/kapitsa)
-scripts/package.sh                # makes dist/Nearloop-<version>.dmg
+scripts/test.sh                   # runs the tests (about half a minute)
+scripts/package.sh                # runs the tests, then makes dist/Nearloop-<version>.dmg
 ```
+
+The tests (`AppTests/`) cover what apps and agents rely on: the gateway forwarding requests and streams, the API key, model switching, holding and resending requests while an engine restarts, when an engine counts as crashed or stuck, routing, thinking levels, tool calls, the updater and chat encryption. They build the app's own code with a test program in place of its entry point, and keep to a folder and settings of their own. `NEARLOOP_TEST_MODEL=/path/to/a/small/model scripts/test.sh --engine` also loads a real model, crashes and freezes its engine, and checks that Nearloop restarts it while requests wait.
 
 The sources are in `App/` (SwiftUI, no dependencies) and the icon in `icon/` (`make-icon.swift` draws it). README images are composed from window captures by `docs/images/compose.swift`; the engine chart is drawn from Kapitsa's published numbers by `docs/images/engines.swift`. To share the app without Gatekeeper warnings, sign and notarize it with a Developer ID Application certificate:
 

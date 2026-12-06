@@ -72,7 +72,7 @@ private struct ServerCard: View {
     var title: String {
         switch server.phase {
         case .ready: return server.record?.modelName ?? "Running"
-        case .starting: return "Loading \(server.record?.modelName ?? "model")…"
+        case .starting: return server.restarting.map { "Restarting \($0)…" } ?? "Loading \(server.record?.modelName ?? "model")…"
         case .stopping: return "Stopping…"
         case .external: return Offload.shared.owns(port: server.externalPort) ? "\(Offload.shared.saved.modelName) with iPhone" : "External Server Detected"
         case .failed: return "Failed to Start"

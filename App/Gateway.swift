@@ -6,20 +6,25 @@ import Network
 /// GET /v1/models lists the loaded model and every other one in the Library, and a request naming one of those
 /// loads it first (`ServerController.route`). Everything else passes through unchanged, streams included, so each
 /// engine's own endpoints keep working. Network access is this listener's: on every address when the model was
-/// loaded with Allow Network Access, else on this Mac only.
+/// loaded with Allow Network Access, else on this Mac only. When the engine crashes or gets stuck, Nearloop restarts it
+/// (`ServerController.restart`) while this keeps listening: requests wait for the new engine, and one the old engine
+/// went away from before answering goes to the new one.
 final class Gateway: @unchecked Sendable {
     let port: Int
     let network: Bool
+    private let host: any GatewayHost
     private let listener: NWListener
     private let queue = DispatchQueue(label: "nearloop.gateway")
     private let lock = NSLock()
     /// Requests being answered by the engine now.
     private var active = 0
+    private var sent: UInt64 = 0
 
     /// Starts listening; throws when the port can't be had.
-    init(port: Int, network: Bool) throws {
+    init(port: Int, network: Bool, host: any GatewayHost) throws {
         self.port = port
         self.network = network
+        self.host = host
         guard let number = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
             throw Kapitsa.Failure(errorDescription: "Port \(port) isn’t a valid port.")
         }
@@ -71,10 +76,16 @@ final class Gateway: @unchecked Sendable {
         return count(0) == 0
     }
 
+    /// Requests being answered now.
+    var activeRequests: Int { count(0) }
+
+    /// Bytes passed from the engine to apps so far: a sign the engine is working (`FreezeWatch`).
+    var sentBytes: UInt64 { lock.withLock { sent } }
+
     /// Counts a request as being answered once no switch is under way. A switch that began just before it was
     /// counted may already have found nothing being answered, so it then stops counting, waits for that switch, and
     /// tries again.
-    private func admit(_ controller: ServerController) async {
+    private func admit(_ controller: any GatewayHost) async {
         while true {
             await controller.settled()
             count(1)
@@ -94,11 +105,11 @@ final class Gateway: @unchecked Sendable {
 
     private func serve(_ app: NWConnection) async {
         defer { app.cancel() }
-        let network = network
+        let network = network, controller = host
         guard var request = try? await HTTPRequest.read(from: app, limit: { head in
             // A large body is read only from an app with the key, and kept to this Mac, one naming it.
             if !network, !(head.header("Host").map(HTTPRequest.isLocal(host:)) ?? true) { return 0 }
-            return await ServerController.shared.authorized(head.apiKey) ? HTTPRequest.bodyLimit : HTTPRequest.unprovenLimit
+            return await controller.authorized(head.apiKey) ? HTTPRequest.bodyLimit : HTTPRequest.unprovenLimit
         }) else { return }
         // A page in a browser on this Mac can reach the server by pointing a site of its own at this Mac (DNS
         // rebinding); its requests then name that site, not this Mac. Kept to this Mac, only this Mac's own names
@@ -114,7 +125,6 @@ final class Gateway: @unchecked Sendable {
             try? await app.reply(401, json: Self.error("Incorrect API key: Nearloop needs the key set in Settings › Server.", type: "authentication_error"))
             return
         }
-        let controller = await ServerController.shared
         let path = String(request.target.split(separator: "?", maxSplits: 1).first ?? "")
         let key = request.apiKey
         // A switch under way finishes first, so this request goes to the model the switch leaves loaded; from then
@@ -157,25 +167,41 @@ final class Gateway: @unchecked Sendable {
     }
 
     /// Sends the request to the engine and its answer back as it comes, until the engine finishes or the app leaves.
+    /// When the engine goes away before any of its answer reached the app (it crashed, or was stuck and ended), a
+    /// request whose whole body is at hand goes once more, to the engine Nearloop starts in its place.
     private func forward(_ request: HTTPRequest, from app: NWConnection, to enginePort: Int) async {
-        let engine = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: UInt16(clamping: enginePort))!, using: .tcp)
+        let again = !request.chunked
+        let first: NWConnection
         do {
-            try await engine.open(on: queue)
-            try await engine.write(request.serialized(for: enginePort))
+            first = try await connect(request, to: enginePort)
         } catch {
-            engine.cancel()
-            try? await app.reply(502, json: Self.error("The engine didn’t answer: \(error.localizedDescription)", type: "engine_unavailable"))
-            return
+            guard again, let port = await host.engineAfterRestart(), let engine = try? await connect(request, to: port) else {
+                try? await app.reply(502, json: Self.error("The engine didn’t answer: \(error.localizedDescription)", type: "engine_unavailable"))
+                return
+            }
+            first = engine
         }
+        let current = Current(first)
         enum Side { case engineDone, appDone, appFailed }
         await withTaskGroup(of: Side.self) { group in
             group.addTask {
-                try? await engine.pipe(to: app)
+                if !(await self.relay(from: first, to: app)), again, let port = await self.host.engineAfterRestart(),
+                   !Task.isCancelled, let engine = try? await self.connect(request, to: port) {
+                    current.replace(with: engine)
+                    _ = await self.relay(from: engine, to: app)
+                }
                 try? await app.write(nil, finish: true)
                 return .engineDone
             }
             group.addTask {
-                do { try await app.pipe(to: engine); return .appDone } catch { return .appFailed }
+                // Whatever else the app sends (the rest of a chunked body) goes to the engine answering it.
+                do {
+                    while true {
+                        let (data, finished) = try await app.receiveSome()
+                        if let data, !data.isEmpty { try await current.connection.write(data) }
+                        if finished { return .appDone }
+                    }
+                } catch { return .appFailed }
             }
             // An app that has sent its request and closed its side still waits for the answer; one that went away
             // cancels it, which stops the engine generating for nobody.
@@ -183,9 +209,48 @@ final class Gateway: @unchecked Sendable {
                 if side == .appDone { continue }
                 break
             }
-            engine.cancel()
+            group.cancelAll()
+            current.cancel()
             app.cancel()
         }
+    }
+
+    /// Opens a connection to the engine on `port` and sends it the request.
+    private func connect(_ request: HTTPRequest, to port: Int) async throws -> NWConnection {
+        let engine = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: UInt16(clamping: port))!, using: .tcp)
+        do {
+            try await engine.open(on: queue)
+            try await engine.write(request.serialized(for: port))
+            return engine
+        } catch {
+            engine.cancel()
+            throw error
+        }
+    }
+
+    /// Copies the engine's answer to the app as it comes, until the engine finishes or either side fails; true when
+    /// any of it reached the app.
+    private func relay(from engine: NWConnection, to app: NWConnection) async -> Bool {
+        var answered = false
+        while true {
+            guard let (data, finished) = try? await engine.receiveSome() else { return answered }
+            if let data, !data.isEmpty {
+                answered = true
+                lock.withLock { sent &+= UInt64(data.count) }
+                guard (try? await app.write(data)) != nil else { return true }
+            }
+            if finished { return answered }
+        }
+    }
+
+    /// The engine connection a request is on, which a restart replaces.
+    private final class Current: @unchecked Sendable {
+        private let lock = NSLock()
+        private var engine: NWConnection
+        init(_ engine: NWConnection) { self.engine = engine }
+        var connection: NWConnection { lock.withLock { engine } }
+        func replace(with other: NWConnection) { lock.withLock { engine.cancel(); engine = other } }
+        func cancel() { lock.withLock { engine.cancel() } }
     }
 
     /// An error both OpenAI and Anthropic clients read.
@@ -201,6 +266,28 @@ final class Gateway: @unchecked Sendable {
         func set(_ error: NWError?) { lock.lock(); if !settled { value = error; settled = true }; lock.unlock() }
     }
 }
+
+/// What the gateway asks of the app about the model it serves: ServerController, or a stand-in in the tests.
+@MainActor protocol GatewayHost: AnyObject {
+    /// The engine's own port while a model is loaded.
+    var engineAddress: Int? { get }
+    /// A model is being loaded for an app, or restarted.
+    var switchingModel: Bool { get }
+    /// The thinking level every request gets; nil leaves each app's own.
+    var thinkingLevel: String? { get }
+    /// Returns once no model is being loaded or restarted.
+    func settled() async
+    func authorized(_ key: String?) -> Bool
+    /// The answer to GET /v1/models; nil leaves the request to the engine.
+    func modelList(key: String?) async -> Data?
+    func route(_ name: String, key: String?, local: Bool) -> ModelRoute
+    /// Loads another model in place of the loaded one, and returns its API name.
+    func load(onRequest model: LocalModel) async throws -> String
+    /// The new engine's port once the restart under way finishes; nil when there is none, or it failed.
+    func engineAfterRestart() async -> Int?
+}
+
+extension ServerController: GatewayHost {}
 
 /// An HTTP/1.1 request as an app sent it: its head, and its body when it states a length.
 struct HTTPRequest {
@@ -312,7 +399,8 @@ struct HTTPRequest {
         }
         let length = Int(request.header("Content-Length") ?? "0") ?? 0
         guard length >= 0, length <= bodyLimit else { return nil }
-        if length > body.count, length > (await limit(request)) {
+        // Judged by the length the head states, not by how much of the body came with it.
+        if length > 0, length > (await limit(request)) {
             request.refused = true
             return request
         }
@@ -372,15 +460,6 @@ extension NWConnection {
             send(content: data, isComplete: finish, completion: .contentProcessed { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             })
-        }
-    }
-
-    /// Copies what arrives here to `other` until this side finishes.
-    func pipe(to other: NWConnection) async throws {
-        while true {
-            let (data, finished) = try await receiveSome()
-            if let data, !data.isEmpty { try await other.write(data) }
-            if finished { return }
         }
     }
 

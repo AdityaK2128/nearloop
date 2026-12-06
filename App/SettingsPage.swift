@@ -150,6 +150,7 @@ struct ServerSettings: View {
     @AppStorage("shareOnNetwork") private var share = false
     @AppStorage("apiKey") private var apiKey = ""
     @AppStorage("loadOnRequest") private var loadOnRequest = true
+    @AppStorage("restartEngine") private var restartEngine = true
     /// Bumped when Keep Awake is set, whose default follows Allow Network Access until then.
     @State private var awakeChanges = 0
     @ObservedObject private var server = ServerController.shared
@@ -180,6 +181,9 @@ struct ServerSettings: View {
                 .font(.caption).foregroundStyle(share && apiKey.isEmpty ? .orange : .secondary)
             Toggle("Load the Model an App Asks For", isOn: $loadOnRequest)
             Text("Apps see every model in the Library at /v1/models. A request naming another one loads it in place of the model loaded, once the requests in progress finish, with the memory check and the context it last used. From another computer this needs the API key. The model ID \(ServeSettings.anyModel), or any name not in the Library, means the model loaded.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle("Restart the Model If It Stops Unexpectedly", isOn: $restartEngine)
+            Text("If the engine crashes, or stops responding for a while with nothing happening, Nearloop loads the same model again on the same port, with the memory check. Apps’ requests wait for it, and one the engine dropped before answering goes to the new one, so agents carry on. After \(RecoveryPolicy.limit) restarts in \(Int(RecoveryPolicy.window / 60)) minutes it stops trying.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Toggle("Keep This Mac Awake While Serving", isOn: Binding(get: { _ = awakeChanges; return Prefs.keepAwake }, set: { on in
                 UserDefaults.standard.set(on, forKey: "keepAwake")

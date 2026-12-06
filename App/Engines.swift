@@ -56,8 +56,8 @@ struct ServeSettings {
     /// The SSD prompt cache's size: "auto", "2G"…, "0" for off.
     let diskCache: String
     /// Whether Nearloop answers on the network; the engine itself never does.
-    let shareOnNetwork: Bool
-    let apiKey: String
+    var shareOnNetwork: Bool
+    var apiKey: String
 
     init(model: LocalModel, context: String, port: Int, apiId: String, memoryBudgetGB: Double?) {
         self.port = port

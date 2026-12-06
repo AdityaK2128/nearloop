@@ -438,7 +438,7 @@ struct QuickChatSettings: View {
     private var current: String {
         if server.phase == .ready, let record = server.record { return "Uses \(record.modelName), which is loaded" }
         if server.phase == .external { return "Uses the server on port \(server.port)" }
-        if server.phase == .starting { return "Loading \(server.record?.modelName ?? "a model")" }
+        if server.phase == .starting { return server.restarting.map { "Restarting \($0)" } ?? "Loading \(server.record?.modelName ?? "a model")" }
         return store.quickChatModel.map { "Loads \($0.name) on your first question" } ?? "No model available. Download one from Discover."
     }
 }

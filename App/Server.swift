@@ -305,8 +305,23 @@ final class ServerController: ObservableObject {
     private var gateway: Gateway?
     /// A model being loaded because an app asked for it; requests wait for it.
     private var switching: Task<String, Error>?
-    /// Keeps the gateway listening while one model is stopped for the next.
+    /// Keeps the gateway listening while one model is stopped for the next, or restarted.
     private var keepGateway = false
+    /// A restart under way after the engine stopped unexpectedly (`restart(after:why:)`); requests wait for it.
+    private var recovering: Task<Bool, Never>?
+    private var recovery = RecoveryPolicy()
+    private var freezeWatch = FreezeWatch()
+    /// This run became ready at least once; a health check that fails later doesn't undo that.
+    private var served = false
+    /// Nearloop ended the engine because it stopped working (`FreezeWatch`): no crash of its own, but its end is
+    /// recovered from as one.
+    private var endedStuck = false
+    /// The model this run was started with, for a restart.
+    private var loadedModel: LocalModel?
+    /// The model being started again after it stopped unexpectedly, for the pages to say so.
+    @Published private(set) var restarting: String?
+    /// The key of the run the gateway listens for, which still holds between two runs (a switch or a restart).
+    private var gatewayKey: String?
     /// Holds off idle sleep while a model is loaded (Settings › Server › Keep This Mac Awake).
     private var awake: NSObjectProtocol?
     /// The context the loaded model was asked for, in tokens.
@@ -319,10 +334,10 @@ final class ServerController: ObservableObject {
     var running: Bool { owned || phase == .external }
     /// Whether a model can be loaded now: nothing of Nearloop's own is serving. A server another app runs doesn't
     /// stand in the way: the model is offered another port (choosePort).
-    var canLoad: Bool { !owned && !Offload.shared.serving }
+    var canLoad: Bool { !owned && !Offload.shared.serving && recovering == nil }
     /// The port everything talks to: the loaded model's (which can differ from Settings › Server when another app
     /// held that), else the server found running (iPhone Offload's may be another one too), else the setting.
-    var port: Int { record?.port ?? (phase == .external && externalPort != 0 ? externalPort : Prefs.port) }
+    var port: Int { record?.port ?? gateway?.port ?? (phase == .external && externalPort != 0 ? externalPort : Prefs.port) }
     /// The engine serving: the loaded model's, else the one found running; nil when nothing serves or it isn't an
     /// engine Nearloop knows.
     var engine: Engine? { record.map { $0.engine ?? .kapitsa } ?? (phase == .external ? externalEngine : nil) }
@@ -345,8 +360,13 @@ final class ServerController: ObservableObject {
     /// Starts the model's engine on `port`, or on the port in Settings › Server when none is given (choosePort picks
     /// one that is free when another app holds that). What to run comes from the engine (`EngineDriver.launch`).
     /// `remember` false (a benchmark) leaves the model and context chosen for the next load as they were.
-    func start(_ model: LocalModel, context: String, port chosen: Int? = nil, remember: Bool = true) throws {
+    /// `previous`, for a restart, is the run it replaces: the new one keeps its key and network access.
+    func start(_ model: LocalModel, context: String, port chosen: Int? = nil, remember: Bool = true,
+               restarting previous: ServerRecord? = nil) throws {
         guard !owned else { throw Kapitsa.Failure(errorDescription: "A model is already running. Stop it before loading another.") }
+        if recovering != nil, previous == nil {
+            throw Kapitsa.Failure(errorDescription: "\(restarting ?? "The model") is being restarted. Wait for it, or stop it, before loading another.")
+        }
         if Offload.shared.serving {
             throw Kapitsa.Failure(errorDescription: "iPhone Offload (Experimental) is serving \(Offload.shared.saved.modelName). Stop it there first.")
         }
@@ -355,8 +375,9 @@ final class ServerController: ObservableObject {
             throw Kapitsa.Failure(errorDescription: "A benchmark is running. Wait for it to finish or cancel it before loading a model.")
         }
         let port = chosen ?? Prefs.port
+        let network = previous.map { $0.shared ?? false } ?? Prefs.shareOnNetwork
         // Nearloop listens on the port itself (Gateway) and runs the engine on the next free one, on this Mac only.
-        if gateway?.port != port || gateway?.network != Prefs.shareOnNetwork {
+        if gateway?.port != port || gateway?.network != network {
             stopGateway()
             let holder = Self.listener(port)
             if holder != 0 {
@@ -367,10 +388,15 @@ final class ServerController: ObservableObject {
             throw Kapitsa.Failure(errorDescription: "No free port was found after \(port) for \(model.engine.name). Choose another port in Settings › Server.")
         }
         let apiId = Self.apiId(for: model)
-        let settings = ServeSettings(model: model, context: context, port: enginePort, apiId: apiId, memoryBudgetGB: try memoryBudget(for: model))
+        var settings = ServeSettings(model: model, context: context, port: enginePort, apiId: apiId, memoryBudgetGB: try memoryBudget(for: model))
+        if let previous {
+            // Apps were set up with the key and address of the run that stopped; the restart keeps them.
+            settings.apiKey = previous.apiKey ?? ""
+            settings.shareOnNetwork = network
+        }
         let engine = model.engine
         let launch = try engine.driver.launch(model, settings)
-        if gateway == nil { gateway = try Gateway(port: port, network: settings.shareOnNetwork) }
+        if gateway == nil { gateway = try Gateway(port: port, network: settings.shareOnNetwork, host: self) }
 
         let process = Process()
         process.terminationHandler = { [weak self] finished in
@@ -446,7 +472,12 @@ final class ServerController: ObservableObject {
                               logStart: existing, apiKey: settings.apiKey, fast: launch.fast, engine: engine,
                               enginePort: enginePort, shared: settings.shareOnNetwork)
         save()
+        gatewayKey = settings.apiKey
         phase = .starting
+        served = false
+        endedStuck = false
+        freezeWatch.reset()
+        loadedModel = model
         // Behind the terminal wrapper, signals and statistics go to the engine, its child.
         if launch.dashboard { trackEngine(of: process.processIdentifier) }
         memoryWarning = nil
@@ -469,6 +500,8 @@ final class ServerController: ObservableObject {
     }
 
     func stop() {
+        // Between a crash and the restart there is no engine to stop, only the restart to call off.
+        if record == nil, let recovering { recovering.cancel(); return }
         guard let record, owned else { return }
         phase = .stopping
         kill(record.pid, SIGINT)
@@ -514,22 +547,39 @@ final class ServerController: ObservableObject {
         live = activity
     }
 
-    private func processEnded(_ code: Int32) {
+    /// `known` false: the engine was running before this run of the app, so its exit status can't be had.
+    private func processEnded(_ code: Int32, known: Bool = true) {
+        let ended = record, stuck = endedStuck
+        endedStuck = false
         process = nil
         terminal?.readabilityHandler = nil
         try? terminal?.close()
         terminal = nil
         live = LiveActivity()
         if let log = record?.log { readLog(log) }  // pick up the final lines before reporting
-        let wasStopping = phase == .stopping, neverReady = phase == .starting
+        let wasStopping = phase == .stopping, neverReady = !served
         let modelPath = record?.modelPath, driver = (record?.engine ?? .kapitsa).driver
+        let verdict = ended == nil ? .leave
+            : recovery.verdict(code: known ? code : nil, asked: wasStopping, served: served, froze: stuck,
+                               enabled: Prefs.restartEngine, benchmarking: BenchmarkRunner.shared.running != nil)
+        // A restart keeps Nearloop listening on the port, so apps' requests wait for it instead of failing.
+        if verdict == .restart { keepGateway = true }
         clear()
+        if verdict == .restart, let ended {
+            restart(after: ended, why: stuck ? "stopped responding" : "stopped unexpectedly (code \(code))")
+            return
+        }
         // The terminal wrapper may exit cleanly even when the engine fails, so a server that never became ready failed.
-        if wasStopping || (!neverReady && [0, 2, 15, 130, 143].contains(code)) {
+        if wasStopping || (!neverReady && !stuck && RecoveryPolicy.deliberate.contains(code)) {
             phase = .stopped
         } else {
             let hint = driver.failure(in: logLines) ?? ""
-            phase = .failed(hint.isEmpty ? "\(driver.name) exited with code \(code)." : hint)
+            var reason = stuck ? "\(ended?.modelName ?? driver.name) stopped responding, so Nearloop ended it."
+                : hint.isEmpty ? "\(driver.name) exited with code \(code)." : hint
+            if verdict == .giveUp {
+                reason = "\(ended?.modelName ?? driver.name) stopped unexpectedly \(RecoveryPolicy.limit) times in \(Int(RecoveryPolicy.window / 60)) minutes, so Nearloop left it stopped. " + reason
+            }
+            phase = .failed(reason)
             // The engine refused the model itself while loading: the Library shows it as Unsupported from now on.
             if neverReady, let modelPath, driver.rememberRefusal(of: modelPath, from: logLines) {
                 Task { await AppStore.shared.scan() }
@@ -547,6 +597,83 @@ final class ServerController: ObservableObject {
     private func stopGateway() {
         gateway?.stop()
         gateway = nil
+        gatewayKey = nil
+    }
+
+    // MARK: - Restarting an engine that stopped
+
+    /// Starts the model of a run that ended unexpectedly again, on the same port with the same key, while Nearloop
+    /// keeps listening there: requests wait for it (`settled`) and go to the new engine. The memory check applies as
+    /// for any load, so a Mac that is short of memory now leaves the model stopped instead.
+    private func restart(after ended: ServerRecord, why: String) {
+        recovery.noteRestart()
+        restarting = ended.modelName
+        phase = .starting
+        let model = loadedModel?.path == ended.modelPath ? loadedModel : AppStore.shared.model(at: ended.modelPath)
+        recovering = Task { [weak self] () -> Bool in
+            guard let self else { return false }
+            defer {
+                self.keepGateway = false
+                self.recovering = nil
+                self.restarting = nil
+            }
+            do {
+                guard let model, let port = self.gateway?.port else {
+                    throw Kapitsa.Failure(errorDescription: "\(ended.modelName) is no longer in the Library.")
+                }
+                // A moment for macOS to take back what the engine held.
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                try self.start(model, context: ended.context, port: port, remember: false, restarting: ended)
+                try await self.waitUntilReady(model.name)
+                AppStore.shared.notice = "\(ended.modelName) \(why), so Nearloop restarted it. Apps using it carry on."
+                return true
+            } catch {
+                guard self.record == nil else { return false }
+                self.stopGateway()
+                // Called off with Stop, while waiting or loading: nothing failed.
+                if error is CancellationError || self.phase == .stopped {
+                    self.phase = .stopped
+                } else {
+                    self.phase = .failed("\(ended.modelName) \(why), and Nearloop couldn’t restart it: \(error.localizedDescription)")
+                }
+                return false
+            }
+        }
+    }
+
+    /// Takes one sample for the freeze watch; ends an engine that is stuck, whose end then restarts it
+    /// (`processEnded`). True when it was ended.
+    private func watchForFreeze(healthy: Bool, of run: ServerRecord) -> Bool {
+        guard Prefs.restartEngine, BenchmarkRunner.shared.running == nil else { freezeWatch.reset(); return false }
+        // Behind the terminal wrapper, until the engine under it is found, the pair is watched together.
+        let pids = [run.pid] + Self.children(of: run.pid)
+        let cpu = pids.compactMap(FreezeWatch.cpuSeconds(of:))
+        let size = (try? FileManager.default.attributesOfItem(atPath: run.log)[.size] as? NSNumber)?.uint64Value
+        let sample = FreezeWatch.Sample(healthy: healthy, cpuSeconds: cpu.isEmpty ? nil : cpu.reduce(0, +), logSize: size,
+                                        sentBytes: gateway?.sentBytes ?? 0, busy: (gateway?.activeRequests ?? 0) > 0, now: Date())
+        guard freezeWatch.stuck(after: sample), record?.pid == run.pid else { return false }
+        endedStuck = true
+        for pid in Self.children(of: run.pid) { kill(pid, SIGKILL) }
+        kill(run.pid, SIGKILL)
+        return true
+    }
+
+    /// A process's children.
+    nonisolated static func children(of pid: Int32) -> [Int32] {
+        var buffer = [pid_t](repeating: 0, count: 64)
+        let count = proc_listchildpids(pid, &buffer, Int32(buffer.count * MemoryLayout<pid_t>.size))
+        return count > 0 ? Array(buffer.prefix(Int(count))).filter { $0 > 0 } : []
+    }
+
+    /// For a request whose engine went away before answering: waits for the restart Nearloop makes in its place, and
+    /// returns the new engine's port; nil when the engine isn't being restarted, or the restart failed.
+    func engineAfterRestart() async -> Int? {
+        // The engine's end reaches Nearloop a moment after its connections close.
+        for _ in 0..<30 where recovering == nil {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard let recovering, await recovering.value, phase == .ready else { return nil }
+        return engineAddress
     }
 
     private func save() {
@@ -563,7 +690,10 @@ final class ServerController: ObservableObject {
         guard kill(saved.pid, 0) == 0, Self.executable(of: saved.pid) == expected else { clear(); return }
         record = saved
         // Nearloop's listener went with the app that quit; apps reach the engine through it again.
-        if saved.enginePort != nil { gateway = try? Gateway(port: saved.port, network: saved.shared ?? false) }
+        if saved.enginePort != nil {
+            gateway = try? Gateway(port: saved.port, network: saved.shared ?? false, host: self)
+            gatewayKey = saved.apiKey
+        }
         // Lines before this were already counted; reading them again would record their usage twice.
         logOffset = saved.offset
         // A record from before logStart was saved: this run's settings are near the end of what was read.
@@ -575,8 +705,8 @@ final class ServerController: ObservableObject {
         if let record {
             readLog(record.log)
             if kill(record.pid, 0) != 0 && process == nil {
-                // An adopted server has no termination handler.
-                processEnded(0)
+                // An adopted server has no termination handler, nor an exit status to read.
+                processEnded(0, known: false)
                 return
             }
             let driver = (record.engine ?? .kapitsa).driver
@@ -584,29 +714,36 @@ final class ServerController: ObservableObject {
             updateAwake()
             if phase == .starting, await Self.healthy(enginePort, readiness: driver.readiness) {
                 phase = .ready
+                served = true
                 // An engine that doesn't log its context and memory says them once it's ready. The context asked
                 // for stays as the context; what memory lets a conversation have is the usable one.
-                let served = await driver.servedStatus(port: enginePort, apiKey: apiKey, logStart: record.logStart)
-                if let usable = served.usableContext {
+                let status = await driver.servedStatus(port: enginePort, apiKey: apiKey, logStart: record.logStart)
+                if let usable = status.usableContext {
                     if stats.context == nil { stats.context = requestedContext ?? usable }
                     stats.usableContext = usable
                 }
-                if let allocated = served.allocated { stats.allocated = allocated }
+                if let allocated = status.allocated { stats.allocated = allocated }
                 // What the engine really holds for this model replaces the estimate for it from now on.
-                if let bytes = served.allocatedBytes, bytes > 0 {
+                if let bytes = status.allocatedBytes, bytes > 0 {
                     if let model = AppStore.shared.model(at: record.modelPath) {
-                        SystemMemory.rememberAllocated(bytes, resident: served.residentTokens, for: model)
+                        SystemMemory.rememberAllocated(bytes, resident: status.residentTokens, for: model)
                     } else {
                         var measured = Prefs.allocatedMeasured
                         measured[record.modelPath] = bytes
                         Prefs.allocatedMeasured = measured
                         var residents = Prefs.residentMeasured
-                        residents[record.modelPath] = served.residentTokens
+                        residents[record.modelPath] = status.residentTokens
                         Prefs.residentMeasured = residents
                     }
                 }
             }
-            if phase == .ready, tick % 6 == 0, !(await Self.healthy(enginePort, readiness: driver.readiness)) { phase = .starting }
+            if served, [.ready, .starting].contains(phase), tick % 6 == 0 {
+                // A run that served and has stopped answering shows as loading, and is watched for being stuck.
+                var healthy = false
+                if phase == .ready { healthy = await Self.healthy(enginePort, readiness: driver.readiness) }
+                if phase == .ready, !healthy { phase = .starting }
+                if watchForFreeze(healthy: healthy, of: record) { return }
+            }
             if tick % 4 == 0 {
                 let name = driver.name
                 processLabel = await Task.detached { Self.usage(record.pid, name: name) }.value
@@ -615,7 +752,8 @@ final class ServerController: ObservableObject {
                     : swap - swapAtStart > 1 ? String(format: "Swap increased by %.1f GB since load. Performance may degrade.", swap - swapAtStart)
                     : level >= 2 ? "Elevated memory pressure." : nil
             }
-        } else if tick % 6 == 0 {
+        } else if tick % 6 == 0, gateway == nil {
+            // (While a model is switched or restarted, the listener on the port is Nearloop's own.)
             // iPhone Offload serves on the port it was started on, which is another one when an app held this one.
             let offload = Offload.shared
             let port = offload.serving ? offload.saved.port : Prefs.port
@@ -851,7 +989,7 @@ final class ServerController: ObservableObject {
 extension ServerController {
     /// The name the API gives a Library model: its name with what isn't a letter, digit, "_", "." or "-" as "-", and
     /// the start of its identity, so two models of one name differ.
-    static func apiId(for model: LocalModel) -> String {
+    nonisolated static func apiId(for model: LocalModel) -> String {
         model.name.replacingOccurrences(of: #"[^A-Za-z0-9_.-]+"#, with: "-", options: .regularExpression) + "-" + model.id.prefix(6)
     }
 
@@ -876,17 +1014,22 @@ extension ServerController {
         return Thinking.level(for: model)
     }
 
-    /// A model is being loaded for an app (`load(onRequest:)`).
-    var switchingModel: Bool { switching != nil }
+    /// A model is being loaded for an app (`load(onRequest:)`), or restarted after it stopped unexpectedly.
+    var switchingModel: Bool { switching != nil || recovering != nil }
 
-    /// Returns once no model is being loaded for an app.
+    /// Returns once no model is being loaded for an app or restarted.
     func settled() async {
-        while let switching { _ = try? await switching.value }
+        while true {
+            if let switching { _ = try? await switching.value; continue }
+            if let recovering { _ = await recovering.value; continue }
+            return
+        }
     }
 
-    /// The key an app sent is the server's, or the server needs none.
+    /// The key an app sent is the server's, or the server needs none. Between two runs (a switch or a restart) the
+    /// gateway's own key holds.
     func authorized(_ key: String?) -> Bool {
-        let expected = record?.apiKey ?? ""
+        let expected = record?.apiKey ?? gatewayKey ?? ""
         return expected.isEmpty || key == expected
     }
 
@@ -922,11 +1065,19 @@ extension ServerController {
     /// loaded model, so an app set up for one keeps working with the next.
     func route(_ name: String, key: String?, local: Bool) -> ModelRoute {
         guard let record else { return .forward }
+        return Self.route(name, for: record, authorized: authorized(key), local: local,
+                          library: Prefs.loadOnRequest ? AppStore.shared.runnable : [])
+    }
+
+    /// `route`'s decision from what it rests on: the loaded run, whether the app sent the key (or none is needed),
+    /// whether it is on this Mac, and the Library models a request may load (none with loading on request off).
+    nonisolated static func route(_ name: String, for record: ServerRecord, authorized: Bool, local: Bool,
+                                  library: [LocalModel]) -> ModelRoute {
         let engine = record.engine ?? .kapitsa
         if name.isEmpty || name == record.apiId || name == ServeSettings.anyModel { return .forward }
-        if Prefs.loadOnRequest, authorized(key), local || !(record.apiKey ?? "").isEmpty,
-           let model = AppStore.shared.runnable.first(where: { Self.apiId(for: $0) == name })
-            ?? AppStore.shared.runnable.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }),
+        if authorized, local || !(record.apiKey ?? "").isEmpty,
+           let model = library.first(where: { apiId(for: $0) == name })
+            ?? library.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }),
            model.path != record.modelPath {
             return .load(model)
         }

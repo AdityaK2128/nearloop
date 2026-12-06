@@ -12,6 +12,7 @@
 # The app's bundle ID is com.adityak2128.nearloop; a fork sets BUNDLE_ID to one it owns.
 #
 # Without SIGN_IDENTITY it still makes a DMG, ad-hoc signed: other Macs then need right-click → Open.
+# It runs the tests first and stops if one fails.
 set -euo pipefail
 project_dir=${0:A:h:h}
 app="$project_dir/Nearloop.app"
@@ -24,6 +25,9 @@ if [[ -n "$profile" && -z "$identity" ]]; then
   print -u2 "Notarization needs SIGN_IDENTITY as well."
   exit 1
 fi
+
+# The tests first (scripts/test.sh): nothing is packaged while one fails.
+"$project_dir/scripts/test.sh"
 
 "$project_dir/build-library-app.sh"
 mkdir -p "$dist"

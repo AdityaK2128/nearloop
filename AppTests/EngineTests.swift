@@ -1,0 +1,100 @@
+import Darwin
+import Foundation
+
+/// With a real engine and model (scripts/test.sh --engine, with NEARLOOP_TEST_MODEL set to a small model's folder):
+/// loads the model as the app does, crashes the engine and then freezes it, and checks that Nearloop starts it again
+/// on the same port while requests wait. The memory check applies as for any load, so pick a model that fits.
+enum EngineTests {
+    static let all: [Test] = [
+        Test(name: "engine: a crashed or stuck engine is restarted on the same port, and requests carry on", timeout: 900) {
+            try await crashAndFreeze()
+        },
+    ]
+
+    @MainActor
+    static func crashAndFreeze() async throws {
+        guard let path = ProcessInfo.processInfo.environment["NEARLOOP_TEST_MODEL"], !path.isEmpty else {
+            throw TestFailure(description: "set NEARLOOP_TEST_MODEL to the folder of a small model the engine runs")
+        }
+        let folder = URL(fileURLWithPath: path).standardizedFileURL.path
+        // This run's own settings (the test program's, not the app's): a free port, no SSD prompt cache, and the
+        // engine's logs and caches in the run's folder.
+        let defaults = UserDefaults.standard
+        let port = try unusedPort()
+        defaults.set(port, forKey: "port")
+        defaults.set("0", forKey: "diskCache")
+        defaults.set(1, forKey: "slots")
+        defaults.set(AppPaths.folder("engine").path, forKey: "runtimeFolder")
+
+        guard let model = ModelScanner.scan(libraries: [folder], verified: [:])
+            .first(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == folder }) else {
+            throw TestFailure(description: "no model at \(folder)")
+        }
+        let context = ModelScanner.contexts.first { model.contexts.contains($0.0) }?.0 ?? model.contexts.first ?? "8k"
+        let server = ServerController.shared
+        defer { if server.owned { server.stopAndWait() } }
+
+        print("      loading \(model.name) (\(context)) on port \(port)…")
+        try server.start(model, context: context, port: port, remember: false)
+        try await waitUntilServing(server, seconds: 300)
+        try await ask(port)
+
+        // A crash, as when macOS ends the engine for memory: a request sent at once waits for the restart.
+        let crashed = try unwrap(server.record?.pid, "the engine's process")
+        let crashedAt = Date()
+        kill(crashed, SIGKILL)
+        try await ask(port)
+        print(String(format: "      crash: answered %.1f s later, by the restarted engine", Date().timeIntervalSince(crashedAt)))
+        try expect(server.record != nil && server.record?.pid != crashed, "a new engine runs")
+        try expectEqual(server.record?.port, port, "on the same port")
+        try expect(AppStore.shared.notice.contains("restarted"), "Nearloop says so: \(AppStore.shared.notice)")
+
+        // Stuck: the engine stops answering and does nothing, as a deadlocked one does.
+        let stuck = try unwrap(server.record?.pid, "the restarted engine's process")
+        let stuckAt = Date()
+        kill(stuck, SIGSTOP)
+        try await waitFor("the stuck engine to be ended", seconds: FreezeWatch.idleLimit + 60) { server.record?.pid != stuck }
+        try await waitUntilServing(server, seconds: 300)
+        try await ask(port)
+        print(String(format: "      stuck: restarted and answering %.0f s later", Date().timeIntervalSince(stuckAt)))
+        try expect(kill(stuck, 0) != 0, "the stuck engine is gone")
+
+        // Stopped on purpose: it stays stopped, and the port is free again.
+        server.stop()
+        try await waitFor("the model to stop", seconds: 30) { server.phase == .stopped }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        try expect(server.record == nil && server.phase == .stopped, "not restarted after a stop: \(server.phase)")
+        try expect(ServerController.portFree(port), "port \(port) is free")
+    }
+
+    @MainActor
+    static func waitUntilServing(_ server: ServerController, seconds: TimeInterval) async throws {
+        try await waitFor("the model to be ready", seconds: seconds) {
+            if case .failed = server.phase { return true }
+            return server.phase == .ready && server.restarting == nil
+        }
+        if case .failed(let reason) = server.phase { throw TestFailure(description: "the model failed: \(reason)") }
+    }
+
+    /// A short chat request through Nearloop's port, as an agent sends one; throws unless it is answered.
+    static func ask(_ port: Int) async throws {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!, timeoutInterval: 300)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": ServeSettings.anyModel, "max_tokens": 8, "temperature": 0,
+            "messages": [["role": "user", "content": "Reply with the word OK."]],
+            "chat_template_kwargs": ["enable_thinking": false],
+        ])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200, (try? json(data))?["choices"] != nil else {
+            throw TestFailure(description: "the request got \(status): \(String(decoding: data.prefix(300), as: UTF8.self))")
+        }
+    }
+
+    static func unwrap<T>(_ value: T?, _ what: String) throws -> T {
+        guard let value else { throw TestFailure(description: "no \(what)") }
+        return value
+    }
+}

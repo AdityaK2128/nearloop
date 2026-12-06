@@ -72,7 +72,7 @@ private struct ChatHeader: View {
         switch server.phase {
         case .ready: return server.record?.modelName ?? "Model"
         case .external: return "Server on port \(server.port)"
-        case .starting: return "Loading \(server.record?.modelName ?? "model")…"
+        case .starting: return server.restarting.map { "Restarting \($0)…" } ?? "Loading \(server.record?.modelName ?? "model")…"
         default: return "No model loaded"
         }
     }
@@ -348,7 +348,9 @@ private struct ChatThread: View {
     private var modelLine: String {
         if server.phase == .ready, let record = server.record { return "Chatting with \(record.modelName) on this Mac. Nothing you send leaves it, except web searches." }
         if server.phase == .external { return "Chatting with the server already running on port \(server.port)." }
-        if server.phase == .starting { return "Loading \(server.record?.modelName ?? "the model")…" }
+        if server.phase == .starting {
+            return server.restarting.map { "\($0) stopped unexpectedly and is being restarted…" } ?? "Loading \(server.record?.modelName ?? "the model")…"
+        }
         if let model = store.agentModel { return "Send a message to load \(model.name), or load it now." }
         return "Download a model from Discover to start chatting."
     }

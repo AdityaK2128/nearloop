@@ -67,6 +67,21 @@ struct ChatToolCall: Codable, Hashable {
     func argument(_ key: String) -> String? {
         (try? JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any])?[key] as? String
     }
+
+    /// Adds one streamed piece of an answer's tool calls (an OpenAI delta's tool_calls) to the calls so far, by
+    /// index: the first piece of a call brings its ID and name, the rest its arguments a few characters at a time.
+    static func add(_ pieces: [[String: Any]], to calls: inout [Int: ChatToolCall]) {
+        for piece in pieces {
+            let index = piece["index"] as? Int ?? calls.count
+            var call = calls[index] ?? ChatToolCall(id: "", name: "", arguments: "")
+            if let id = piece["id"] as? String, !id.isEmpty { call.id = id }
+            if let function = piece["function"] as? [String: Any] {
+                if let name = function["name"] as? String { call.name += name }
+                if let arguments = function["arguments"] as? String { call.arguments += arguments }
+            }
+            calls[index] = call
+        }
+    }
 }
 
 /// What one tool call did, shown under the reply that made it.
@@ -876,16 +891,7 @@ final class ChatStore: ObservableObject {
                 if firstToken == nil { firstToken = Date() }
                 text += piece
             }
-            for item in (delta["tool_calls"] as? [[String: Any]]) ?? [] {
-                let index = item["index"] as? Int ?? calls.count
-                var call = calls[index] ?? ChatToolCall(id: "", name: "", arguments: "")
-                if let callID = item["id"] as? String, !callID.isEmpty { call.id = callID }
-                if let function = item["function"] as? [String: Any] {
-                    if let name = function["name"] as? String { call.name += name }
-                    if let arguments = function["arguments"] as? String { call.arguments += arguments }
-                }
-                calls[index] = call
-            }
+            ChatToolCall.add((delta["tool_calls"] as? [[String: Any]]) ?? [], to: &calls)
             push(final: false)
         }
         push(final: true)

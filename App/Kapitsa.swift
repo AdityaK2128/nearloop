@@ -4,6 +4,12 @@ import SwiftUI
 
 enum AppPaths {
     static let support: URL = {
+        #if NEARLOOP_TESTS
+        // The tests (scripts/test.sh) never touch the app's own data: theirs is a folder made for the run.
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-tests-\(getpid())")
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        return scratch
+        #else
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let url = base.appendingPathComponent("Nearloop")
         // Data from before the app was renamed (verification records, benchmarks, launchers) moves over once.
@@ -13,6 +19,7 @@ enum AppPaths {
         }
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+        #endif
     }()
     static func folder(_ name: String) -> URL {
         let url = support.appendingPathComponent(name)
@@ -25,7 +32,9 @@ enum AppPaths {
 enum Prefs {
     static let defaults: UserDefaults = {
         let defaults = UserDefaults.standard
-        // Settings from before the app was renamed, kept under the old bundle ID, carry over once.
+        // Settings from before the app was renamed, kept under the old bundle ID, carry over once. (The tests run
+        // with settings of their own: the test program's, which start empty.)
+        #if !NEARLOOP_TESTS
         if !defaults.bool(forKey: "migratedFromKapitsaLibrary") {
             defaults.set(true, forKey: "migratedFromKapitsaLibrary")
             for (key, value) in defaults.persistentDomain(forName: "com.adityak2128.kapitsa-library") ?? [:]
@@ -33,6 +42,7 @@ enum Prefs {
                 defaults.set(value, forKey: key)
             }
         }
+        #endif
         return defaults
     }()
     static var port: Int { let v = defaults.integer(forKey: "port"); return (1024...65535).contains(v) ? v : 8000 }
@@ -124,6 +134,9 @@ enum Prefs {
     }
     /// Settings › Server: a request naming another model in the Library loads it. On unless turned off.
     static var loadOnRequest: Bool { defaults.object(forKey: "loadOnRequest") as? Bool ?? true }
+    /// Settings › Server: an engine that crashes or stops working is started again with the same model and port
+    /// (`RecoveryPolicy`). On unless turned off.
+    static var restartEngine: Bool { defaults.object(forKey: "restartEngine") as? Bool ?? true }
     /// Settings › Server: no idle sleep while a model is loaded. Until it is set, on when the server is shared.
     static var keepAwake: Bool { defaults.object(forKey: "keepAwake") as? Bool ?? shareOnNetwork }
     static var autoStart: Bool { defaults.bool(forKey: "autoStartLastModel") }
