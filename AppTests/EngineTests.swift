@@ -82,6 +82,11 @@ enum EngineTests {
         try await Task.sleep(nanoseconds: 300_000_000)
         let counted = UsageStore.shared.all.toolCalls[model.name]?.calls ?? 0
         try expectEqual(counted, calls, "tool calls counted for \(model.name)")
+        // The same requests as one session of this test program, with its tool calls credited to it by User-Agent.
+        let session = try unwrap(SessionStore.shared.log.sessions.last { $0.model == model.name }, "a session on \(model.name)")
+        print("      session: \(session.client.isEmpty ? "unidentified" : session.client), \(session.requests) requests, \(session.toolCalls.calls) tool calls, slowest \(SessionsCard.duration(session.slowest?.seconds ?? 0))")
+        try expect(session.requests >= 3, "the requests: \(session.requests)")
+        try expectEqual(session.toolCalls.calls, calls, "the session's tool calls")
 
         // A crash, as when macOS ends the engine for memory: a request sent at once waits for the restart.
         let crashed = try unwrap(server.record?.pid, "the engine's process")

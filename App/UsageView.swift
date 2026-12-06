@@ -2,6 +2,7 @@ import SwiftUI
 
 struct UsageView: View {
     @ObservedObject var usage = UsageStore.shared
+    @ObservedObject var sessions = SessionStore.shared
     @AppStorage("costModel") private var costModel = "sonnet"
 
     var body: some View {
@@ -24,6 +25,9 @@ struct UsageView: View {
                 }
                 if !all.toolCalls.isEmpty {
                     ToolCallCard(tallies: all.toolCalls).frame(maxWidth: .infinity, alignment: .topLeading).card()
+                }
+                if !sessions.log.sessions.isEmpty {
+                    SessionsCard(sessions: sessions.log.sessions).frame(maxWidth: .infinity, alignment: .topLeading).card()
                 }
             }
         }
@@ -243,7 +247,7 @@ private struct Breakdown: View {
 
 /// Each model's tool calls in agents' requests: how many, and how many Nearloop had to mend on the way
 /// (Settings › Server › Repair Tool Calls), with what was wrong most often.
-private struct ToolCallCard: View {
+struct ToolCallCard: View {
     let tallies: [String: ToolCallTally]
 
     var body: some View {
@@ -280,5 +284,106 @@ private struct ToolCallCard: View {
         let fixes = tally.fixes.filter { $0.value > 0 }.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(3)
         guard !fixes.isEmpty else { return nil }
         return "Most often: " + fixes.map { key, count in "\(ToolRepair.Fix(rawValue: key)?.label ?? key) (\(count.formatted()))" }.joined(separator: ", ")
+    }
+}
+
+/// Each app's or agent's sessions, newest first: what one run sent and read, how much the prompt cache saved, how
+/// its tool calls went and its slowest step.
+struct SessionsCard: View {
+    let sessions: [AgentSession]
+    @State private var showAll = false
+    static let shown = 8
+
+    var body: some View {
+        let ordered = Array(sessions.reversed())
+        let visible = showAll ? ordered : Array(ordered.prefix(Self.shown))
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Label("Sessions", systemImage: "list.bullet.rectangle").font(.headline)
+                Spacer()
+                if ordered.count > Self.shown {
+                    Button(showAll ? "Show Fewer" : "Show All \(ordered.count)") { showAll.toggle() }.buttonStyle(.link)
+                }
+            }
+            Text("One app or agent on one model, until it is quiet for half an hour. Cached: the share of the prompt the engine already had. Slowest: the request the engine spent longest on.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 18, verticalSpacing: 10) {
+                GridRow {
+                    Text("Session"); Text("Requests").gridColumnAlignment(.trailing); Text("Read · Written").gridColumnAlignment(.trailing)
+                    Text("Cached").gridColumnAlignment(.trailing); Text("Tool Calls").gridColumnAlignment(.trailing); Text("Slowest")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                Divider().gridCellUnsizedAxes(.horizontal)
+                ForEach(visible) { session in
+                    GridRow {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Self.name(session.client)).font(.callout.weight(.medium)).lineLimit(1)
+                            Text(session.model).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            Text(Self.when(session)).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(session.requests.formatted()).monospacedDigit()
+                        Text("\(compactTokens(session.prompt)) · \(compactTokens(session.output))").monospacedDigit()
+                        Text(session.prompt > 0 ? ToolCallCard.share(session.cached, of: session.prompt) : "—").monospacedDigit()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(session.toolCalls.calls > 0 ? session.toolCalls.calls.formatted() : "—").monospacedDigit()
+                            if session.toolCalls.failed > 0 {
+                                Text("\(session.toolCalls.failed.formatted()) failed").font(.caption).foregroundStyle(.orange)
+                            } else if session.toolCalls.mended > 0 {
+                                Text("\(session.toolCalls.mended.formatted()) mended").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let step = session.slowest {
+                                Text(Self.duration(step.seconds)).monospacedDigit()
+                                Text(Self.slowest(step)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            } else {
+                                Text("—")
+                            }
+                            if let notes = Self.notes(session) {
+                                Text(notes).font(.caption).foregroundStyle(session.refusals > 0 ? .orange : .secondary).lineLimit(1)
+                            }
+                        }
+                    }
+                    .font(.callout)
+                }
+            }
+        }
+    }
+
+    static func name(_ client: String) -> String {
+        client.isEmpty || client == "—" ? DayUsage.unidentified : Agents.displayName(client)
+    }
+
+    /// "Today, 14:05 · 42 min", or the date for an older one.
+    static func when(_ session: AgentSession, now: Date = Date()) -> String {
+        let day = Calendar.current.isDate(session.started, inSameDayAs: now) ? "Today"
+            : Calendar.current.isDate(session.started, inSameDayAs: now.addingTimeInterval(-86_400)) ? "Yesterday"
+            : session.started.formatted(.dateTime.month(.abbreviated).day())
+        let length = session.ended.timeIntervalSince(session.started)
+        return "\(day), \(session.started.formatted(date: .omitted, time: .shortened))" + (length >= 60 ? " · " + duration(length) : "")
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        if seconds < 10 { return String(format: "%.1f s", seconds) }
+        if seconds < 60 { return "\(Int(seconds.rounded())) s" }
+        let minutes = Int((seconds / 60).rounded(.down))
+        if minutes < 60 { let rest = Int(seconds) % 60; return rest == 0 ? "\(minutes) min" : "\(minutes) min \(rest) s" }
+        return "\(minutes / 60) h \(minutes % 60) min"
+    }
+
+    /// What the slowest step spent its time on: reading a long prompt, or writing.
+    static func slowest(_ step: AgentSession.Step) -> String {
+        let fresh = max(0, step.prompt - step.cached)
+        return step.reading >= step.seconds / 2
+            ? "reading \(compactTokens(fresh)) new tokens"
+            : "writing \(compactTokens(step.output)) tokens"
+    }
+
+    static func notes(_ session: AgentSession) -> String? {
+        var parts: [String] = []
+        if session.compactions > 0 { parts.append(session.compactions == 1 ? "compacted once" : "compacted \(session.compactions) times") }
+        if session.refusals > 0 { parts.append(session.refusals == 1 ? "1 prompt too long" : "\(session.refusals) prompts too long") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }

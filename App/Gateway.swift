@@ -176,7 +176,12 @@ final class Gateway: @unchecked Sendable {
         let path = String(request.target.split(separator: "?", maxSplits: 1).first ?? "")
         let repairs = await host.repairsToolCalls
         let mends = repairs && request.method == "POST" && !request.chunked && ToolCallMender.api(for: path) != nil
-        let mender = { mends ? ToolCallMender(path: path, body: request.body) : nil }
+        let agent = SessionLog.product(ofUserAgent: request.header("User-Agent"))
+        let mender = { () -> ToolCallMender? in
+            guard mends, let mender = ToolCallMender(path: path, body: request.body) else { return nil }
+            mender.agent = agent
+            return mender
+        }
         let first: NWConnection
         do {
             first = try await connect(request, to: enginePort)

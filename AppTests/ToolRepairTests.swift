@@ -396,14 +396,15 @@ enum ToolRepairTests {
             host.engineAddress = engine.port
             let gateway = try makeGateway(host)
             defer { gateway.stop() }
-            let request = httpRequest(json: ["model": "local", "stream": true, "tools": tools, "messages": [["role": "user", "content": "read a.txt"]]])
+            let request = httpRequest(json: ["model": "local", "stream": true, "tools": tools, "messages": [["role": "user", "content": "read a.txt"]]],
+                                      headers: ["User-Agent": "claude-cli/2.1.3 (external, cli)"])
 
             var reply = try await send(request, to: gateway.port)
             var calls = try chatStream(read(Data((reply.head + "\r\n\r\n").utf8) + reply.body).body).calls
             try expect(same(try parsed(calls.first?.arguments ?? ""), ["path": "a.txt"]), "mended: \(calls)")
             try expect(ToolRepair.parseObject(calls.first?.arguments ?? "")?.mended == false, "valid JSON")
             try await waitFor("the report", seconds: 2) { !host.toolReports.isEmpty }
-            try expectEqual(host.toolReports, [ToolCallMender.Report(calls: 1, mended: 1, failed: 0, fixes: [.json: 1])], "counted")
+            try expectEqual(host.toolReports, [ToolCallMender.Report(calls: 1, mended: 1, failed: 0, fixes: [.json: 1], agent: "claude-cli")], "counted, with who asked")
 
             host.repairsToolCalls = false
             reply = try await send(request, to: gateway.port)

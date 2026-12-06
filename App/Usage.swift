@@ -109,12 +109,7 @@ final class UsageStore: ObservableObject {
         guard report.calls > 0 else { return }
         let key = Self.dayFormat.string(from: date)
         var day = days[key] ?? DayUsage()
-        var tally = ToolCallTally()
-        tally.calls = report.calls
-        tally.mended = report.mended
-        tally.failed = report.failed
-        for (fix, count) in report.fixes { tally.fixes[fix.rawValue, default: 0] += count }
-        day.toolCalls[model, default: ToolCallTally()].add(tally)
+        day.toolCalls[model, default: ToolCallTally()].add(ToolCallTally(report))
         days[key] = day
         if let data = try? JSONEncoder().encode(days) { try? data.write(to: Self.url, options: .atomic) }
     }

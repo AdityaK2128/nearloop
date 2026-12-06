@@ -17,11 +17,18 @@ final class ToolCallMender {
         /// Calls that couldn't be: a tool that wasn't offered, or arguments that can't be made into an object.
         var failed = 0
         var fixes: [ToolRepair.Fix: Int] = [:]
+        /// The app or agent that asked, as its User-Agent names it (`SessionLog.product(ofUserAgent:)`).
+        var agent = ""
     }
 
     let api: API
     let toolbox: ToolRepair.Toolbox
     private(set) var report = Report()
+    /// Who asked, for the report.
+    var agent: String {
+        get { report.agent }
+        set { report.agent = newValue }
+    }
 
     static func api(for path: String) -> API? {
         switch path {

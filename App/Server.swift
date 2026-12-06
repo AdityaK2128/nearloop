@@ -685,6 +685,7 @@ final class ServerController: ObservableObject {
     func noteToolCalls(_ report: ToolCallMender.Report) {
         guard let model = record?.modelName, !model.isEmpty else { return }
         UsageStore.shared.record(toolCalls: report, model: model)
+        SessionStore.shared.update { $0.note(toolCalls: ToolCallTally(report), agent: report.agent) }
     }
 
     private func save() {
@@ -805,13 +806,22 @@ final class ServerController: ObservableObject {
                 let client = clients.client(forPrompt: last.prompt)
                 last.client = client.isEmpty ? "—" : client
                 stats.requests.append(last)
+                let model = record?.modelName ?? stats.model
                 UsageStore.shared.record(prompt: last.prompt, cached: last.cached, output: last.output,
-                                         model: record?.modelName ?? stats.model, client: last.client)
+                                         model: model, client: last.client)
+                let compacted = contexts.sessions[client]?.compaction
                 contexts.note(client: client, prompt: last.prompt, output: last.output)
+                let request = last
+                SessionStore.shared.update { log in
+                    log.note(request, client: client, model: model)
+                    if let now = contexts.sessions[client]?.compaction, now != compacted { log.noteCompaction(client: client, model: model) }
+                }
                 measure(last)
             } else if let prompt = ContextTracker.refusal(in: line) {
                 let client = clients.client(forPrompt: prompt)
                 contexts.refused(prompt: prompt, client: client.isEmpty ? nil : client)
+                let model = record?.modelName ?? stats.model
+                SessionStore.shared.update { $0.noteRefusal(client: client, model: model) }
             }
         }
         // Kapitsa's own per-token figure replaces the config-based estimate for this model from now on.
