@@ -282,6 +282,8 @@ final class ServerController: ObservableObject {
     @Published private(set) var phase = Phase.stopped
     @Published private(set) var record: ServerRecord?
     @Published private(set) var stats = LogStats()
+    /// How full each agent's conversation is on this run's model (Home's meters).
+    @Published private(set) var contexts = ContextTracker()
     @Published private(set) var logLines: [String] = []
     @Published private(set) var processLabel = ""
     @Published private(set) var externalPort = 0
@@ -457,6 +459,7 @@ final class ServerController: ObservableObject {
         logLines = []
         logOffset = existing
         clients.reset()
+        contexts.reset()
         live = LiveActivity()
         requestedContext = settings.contextTokens ?? model.contextTokens(context)
         do { try process.run() } catch {
@@ -804,7 +807,11 @@ final class ServerController: ObservableObject {
                 stats.requests.append(last)
                 UsageStore.shared.record(prompt: last.prompt, cached: last.cached, output: last.output,
                                          model: record?.modelName ?? stats.model, client: last.client)
+                contexts.note(client: client, prompt: last.prompt, output: last.output)
                 measure(last)
+            } else if let prompt = ContextTracker.refusal(in: line) {
+                let client = clients.client(forPrompt: prompt)
+                contexts.refused(prompt: prompt, client: client.isEmpty ? nil : client)
             }
         }
         // Kapitsa's own per-token figure replaces the config-based estimate for this model from now on.

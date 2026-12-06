@@ -187,6 +187,9 @@ struct LiveStats: View {
             } else {
                 LiveStrip(live: server.live)
             }
+            if let capacity = stats.effectiveContext, case let sessions = server.contexts.active(), !sessions.isEmpty {
+                ContextMeters(sessions: sessions, capacity: capacity, live: server.live)
+            }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 14) {
                 Tile("Last Response", last.map { String(format: "%.1f", $0.tokensPerSecond) }, "tok/s writing")
                 Tile("Prompt Reading", last?.promptSpeed.map { String(format: "%.0f", $0) }, "tok/s · uncached tokens")
