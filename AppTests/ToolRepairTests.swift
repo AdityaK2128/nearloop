@@ -221,6 +221,75 @@ enum ToolRepairTests {
             try expect(closed.text.isEmpty && closed.calls.count == 1, "a call cut off at the end is still read")
         },
 
+        Test(name: "tool repair: the forms models fall back to are read, as Qwen 4 writes follow-up calls") {
+            // The forms seen in one agent's broken follow-up calls (oMLX issue 5972), each streamed in small pieces.
+            let disable: [String: Any] = ["action": "disable", "job_id": "JOB_ID_HERE"]
+            let forms: [(String, String, [[String: Any]])] = [
+                ("invoke", "<tool_call>function_calls><invoke name=\"cron\"><parameter name=\"action\">disable</parameter>\n<parameter name=\"job_id\">JOB_ID_HERE</parameter>\n</invoke></function_calls>", [disable]),
+                ("function name", "<tool_call>function_calls><function name=\"cron\"><parameter name=\"action\">disable</parameter><parameter name=\"job_id\">JOB_ID_HERE</parameter></function></function_calls>", [disable]),
+                ("tag and parameter=", "<tool_call>function_calls><cron><parameter=action>disable</parameter><parameter=job_id>JOB_ID_HERE</parameter></cron></function_calls>", [disable]),
+                ("tag and child tags", "<tool_call>function_calls><cron><action>disable</action><job_id>JOB_ID_HERE</job_id></cron></function_calls>", [disable]),
+                ("name>json", "<tool_call>function_calls>cron>{\"action\": \"disable\", \"job_id\": \"JOB_ID_HERE\"}</function_calls>", [disable]),
+                ("json", "<tool_call>function_calls>{\"name\": \"cron\", \"arguments\": {\"action\": \"disable\", \"job_id\": \"JOB_ID_HERE\"}}</function_calls>", [disable]),
+                ("function_name", "<tool_call>function_calls><function_name>cron</function_name><parameters>{\"action\": \"disable\", \"job_id\": \"JOB_ID_HERE\"}</parameters></function_calls>", [disable]),
+                ("function_results", "<tool_call>function_results><invoke name=\"cron\"><parameter name=\"action\">disable</parameter><parameter name=\"job_id\">JOB_ID_HERE</parameter></invoke></function_results>", [disable]),
+                ("lost <", "<tool_call>function=cron>\n<parameter=action>\ndisable\n</parameter>\n<parameter=job_id>\nJOB_ID_HERE\n</parameter>\n</function>\n</tool_call>", [disable]),
+                ("two at once", "<function_calls><invoke name=\"exec\"><parameter name=\"command\">ls -la</parameter></invoke><invoke name=\"cron\"><parameter name=\"action\">disable</parameter><parameter name=\"job_id\">JOB_ID_HERE</parameter></invoke></function_calls>", [["command": "ls -la"], disable]),
+            ]
+            for (what, written, expected) in forms {
+                for size in [1, 4, 1000] {
+                    var watch = WrittenCalls()
+                    watch.known = { ["cron", "exec"].contains($0) }
+                    var text = "", calls: [WrittenCalls.Call] = []
+                    // Inside "<tool_call>", the model may still close it after the call ended another way.
+                    let after = written.hasPrefix("<tool_call>") ? "</tool_call>Done." : "Done."
+                    let all = "Disabling it. " + written + after
+                    var rest = Substring(all)
+                    while !rest.isEmpty {
+                        let taken = watch.take(String(rest.prefix(size)))
+                        text += taken.text; calls += taken.calls
+                        rest = rest.dropFirst(size)
+                    }
+                    let closed = watch.close()
+                    text += closed.text; calls += closed.calls
+                    try expectEqual(calls.count, expected.count, "\(what), pieces of \(size): \(text)")
+                    for (call, arguments) in zip(calls, expected) {
+                        try expect(same(call.arguments, arguments), "\(what) (\(call.name)): \(call.arguments)")
+                    }
+                    // A "</tool_call>" left after a call that ended another way isn't shown.
+                    let tail = written.hasPrefix("<tool_call>") && written.hasSuffix("</tool_call>") ? "</tool_call>Done." : "Done."
+                    try expectEqual(text, "Disabling it. " + tail, "\(what), pieces of \(size): the text around it")
+                }
+            }
+
+            var unknown = WrittenCalls()
+            unknown.known = { $0 == "exec" }
+            let other = "<function_calls><invoke name=\"exec\"><parameter name=\"command\">ls</parameter></invoke><invoke name=\"rm_rf\"></invoke></function_calls>"
+            let taken = unknown.take(other)
+            try expectEqual(taken.text, other, "one tool not offered: all of it stays text")
+            try expect(taken.calls.isEmpty, "and none of it is a call")
+            var prose = WrittenCalls()
+            prose.known = { _ in true }
+            var out = prose.take("Use <b>bold</b> and x > 1. ").text
+            out += prose.close().text
+            try expectEqual(out, "Use <b>bold</b> and x > 1. ", "markup that isn't a call passes")
+
+            // In a chat answer: the call becomes one, and the answer finishes as a tool call.
+            let toolboxWithCron = ToolRepair.Toolbox(schemas: ["cron": ["type": "object", "properties": ["action": ["type": "string"], "job_id": ["type": "string"]]]])
+            let stream = streamAnswer([
+                chatChunk(["role": "assistant", "content": ""]),
+                chatChunk(["content": "<tool_call>function_calls><invoke name=\"cron\"><parameter name=\"action\">disable</parameter>"]),
+                chatChunk(["content": "<parameter name=\"job_id\">JOB_ID_HERE</parameter></invoke></function_calls>"]),
+                chatChunk([:], finish: "stop"), "data: [DONE]\n\n",
+            ])
+            let mender = ToolCallMender(api: .chat, toolbox: toolboxWithCron)
+            let (text, calls, finish, _) = try chatStream(read(run(mender, stream, size: 7)).body)
+            try expectEqual(text, "", "no text left")
+            try expectEqual(calls.map(\.name), ["cron"], "the call")
+            try expect(same(try parsed(calls.first?.arguments ?? ""), disable), "arguments: \(calls)")
+            try expectEqual(finish, ["tool_calls"], "finish")
+        },
+
         Test(name: "tool repair: a whole chat answer gets its calls mended, with a new length") {
             let answer = jsonAnswer(["id": "1", "object": "chat.completion", "choices": [["index": 0, "finish_reason": "tool_calls", "message": [
                 "role": "assistant", "content": NSNull(),

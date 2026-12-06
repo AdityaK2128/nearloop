@@ -716,9 +716,12 @@ final class ToolCallMender {
 }
 
 /// Watches a model's text for tool calls it wrote into it rather than as calls: "<tool_call>{…}</tool_call>" (JSON,
-/// or the XML form inside), or "<function=name><parameter=key>value</parameter></function>". Text that can't be the
-/// start of one passes at once; text that might be is held until it is known. A call becomes one only when it names
-/// a tool the request offered (`known`); anything else goes on as text, as it was written.
+/// or the XML form inside), "<function=name><parameter=key>value</parameter></function>", and the other ways models
+/// fall back to when they lose their own format, as Qwen 4 does on follow-up calls: "<function_calls><invoke
+/// name=…><parameter name=…>", "<function name=…>", a tag named after the tool, "name>{json}", or
+/// "<function_name>…<parameters>{json}". Text that can't be the start of one passes at once; text that might be is
+/// held until it is known. Calls become calls only when every one names a tool the request offered (`known`);
+/// anything else goes on as text, as it was written.
 struct WrittenCalls {
     struct Call {
         var name: String
@@ -726,40 +729,60 @@ struct WrittenCalls {
         var arguments: Any
     }
 
-    private static let markers = [("<tool_call>", "</tool_call>"), ("<function=", "</function>")]
+    /// Where a written call starts, and the ways it can end. A model that lost its format often ends a
+    /// "<tool_call>" with "</function_calls>" and never closes the tool call itself.
+    private static let markers: [(open: String, closes: [String])] = [
+        ("<tool_call>", ["</tool_call>", "</function_calls>", "</function_results>"]),
+        ("<function=", ["</function>"]),
+        ("<function_calls>", ["</function_calls>"]),
+    ]
     private var held = ""
-    private var closing: String?
+    private var closing: [String]?
+    /// A "</tool_call>" that may still follow a call that ended another way, dropped rather than shown.
+    private var stray: String?
     var known: (String) -> Bool = { _ in true }
 
     /// Nothing held: text with no "<" in it can go on untouched.
-    var idle: Bool { held.isEmpty && closing == nil }
+    var idle: Bool { held.isEmpty && closing == nil && stray == nil }
 
     /// Whether this text needs watching: it, or what is held, could hold a call.
-    func mayHold(_ text: String) -> Bool { !held.isEmpty || text.contains("<") }
+    func mayHold(_ text: String) -> Bool { !held.isEmpty || stray != nil || text.contains("<") }
 
     /// Takes the next text: what can go on now, and the calls it finished.
     mutating func take(_ text: String) -> (text: String, calls: [Call]) {
         held += text
         var out = "", calls: [Call] = []
         while true {
+            if let stray {
+                let rest = held.drop { $0.isWhitespace }
+                if rest.hasPrefix(stray) {
+                    held = String(rest.dropFirst(stray.count))
+                    self.stray = nil
+                    continue
+                }
+                if stray.hasPrefix(rest) { break }  // still arriving, or nothing yet
+                self.stray = nil
+            }
             if let closing {
-                guard let end = held.range(of: closing) else { break }
+                guard let end = closing.compactMap({ held.range(of: $0) }).min(by: { $0.lowerBound < $1.lowerBound }) else { break }
                 let block = String(held[..<end.upperBound])
                 held = String(held[end.upperBound...])
                 self.closing = nil
-                if let call = Self.read(block), known(call.name) { calls.append(call) } else { out += block }
+                if block.hasPrefix("<tool_call>"), !block.hasSuffix("</tool_call>") { stray = "</tool_call>" }
+                let found = Self.calls(in: block)
+                if !found.isEmpty, found.allSatisfy({ known($0.name) }) { calls += found } else { out += block; stray = nil }
                 continue
             }
-            let starts = Self.markers.compactMap { marker in held.range(of: marker.0).map { ($0, marker.1) } }
-            if let (start, closing) = starts.min(by: { $0.0.lowerBound < $1.0.lowerBound }) {
+            let starts = Self.markers.compactMap { marker in held.range(of: marker.open).map { ($0, marker.closes) } }
+            if let (start, closes) = starts.min(by: { $0.0.lowerBound < $1.0.lowerBound }) {
                 out += held[..<start.lowerBound]
                 held = String(held[start.lowerBound...])
-                self.closing = closing
+                self.closing = closes
                 continue
             }
             // Keep only an ending that could still become a marker.
             let keep = Self.markers.map { marker in
-                (1..<marker.0.count).reversed().first { held.hasSuffix(marker.0.prefix($0)) } ?? 0
+                (1..<marker.open.count).reversed().first { held.hasSuffix(marker.open.prefix($0)) } ?? 0
             }.max() ?? 0
             out += held.dropLast(keep)
             held = String(held.suffix(keep))
@@ -770,24 +793,44 @@ struct WrittenCalls {
 
     /// The text has ended: a call left open is read as it is; what can't be one goes on as text.
     mutating func close() -> (text: String, calls: [Call]) {
-        defer { held = ""; closing = nil }
-        if closing != nil, let call = Self.read(held), known(call.name) { return ("", [call]) }
-        return (held, [])
+        defer { held = ""; closing = nil; stray = nil }
+        if closing != nil {
+            let found = Self.calls(in: held)
+            if !found.isEmpty, found.allSatisfy({ known($0.name) }) { return ("", found) }
+        }
+        return (stray != nil && held.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : held, [])
     }
 
-    /// The call a block of text holds.
-    static func read(_ block: String) -> Call? {
-        var inner = block
-        for (open, close) in [("<tool_call>", "</tool_call>")] where inner.hasPrefix(open) {
-            inner.removeFirst(open.count)
-            if inner.hasSuffix(close) { inner.removeLast(close.count) }
-        }
+    /// The first call a block of text holds.
+    static func read(_ block: String) -> Call? { calls(in: block).first }
+
+    /// The calls a block of text holds, in whichever of the written forms it uses; none when it isn't one.
+    static func calls(in block: String) -> [Call] {
+        var inner = block.trimmingCharacters(in: .whitespacesAndNewlines)
+        if inner.hasPrefix("<tool_call>") { inner.removeFirst("<tool_call>".count) }
+        if inner.hasSuffix("</tool_call>") { inner.removeLast("</tool_call>".count) }
         inner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
-        if inner.hasPrefix("<function=") { return xml(inner) }
-        guard let (object, _) = ToolRepair.parseObject(inner),
-              let name = (object["name"] ?? object["function"] ?? object["tool"]) as? String, !name.isEmpty else { return nil }
-        let arguments = object["arguments"] ?? object["parameters"] ?? object["input"] ?? [String: Any]()
-        return Call(name: name, arguments: arguments is NSNull ? [String: Any]() : arguments)
+        // The wrapper of the fallback forms, with or without its "<".
+        for wrapper in ["function_calls", "function_results"] {
+            for open in ["<\(wrapper)>", "\(wrapper)>"] where inner.hasPrefix(open) {
+                inner.removeFirst(open.count)
+                if let close = inner.range(of: "</\(wrapper)>", options: .backwards) { inner = String(inner[..<close.lowerBound]) }
+                inner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        if inner.hasPrefix("function=") { inner = "<" + inner }  // the "<" lost
+        if inner.hasPrefix("<function=") { return xml(inner).map { [$0] } ?? [] }
+        if inner.contains("<invoke") { return invokes(inner) }
+        if let call = named(inner) { return [call] }
+        if let call = nameAndParameters(inner) { return [call] }
+        if let (object, _) = ToolRepair.parseObject(inner),
+           let name = (object["name"] ?? object["function"] ?? object["tool"]) as? String, !name.isEmpty {
+            let arguments = object["arguments"] ?? object["parameters"] ?? object["input"] ?? [String: Any]()
+            return [Call(name: name, arguments: arguments is NSNull ? [String: Any]() : arguments)]
+        }
+        if let call = nameThenJSON(inner) { return [call] }
+        if let call = toolTag(inner) { return [call] }
+        return []
     }
 
     /// "<function=name>" then "<parameter=key>value</parameter>" for each argument; a value that reads as JSON (a
@@ -803,16 +846,74 @@ struct WrittenCalls {
             let key = rest[start.upperBound..<close].trimmingCharacters(in: .whitespaces)
             let after = rest[rest.index(after: close)...]
             let stop = after.range(of: "</parameter>")
-            var value = String(after[..<(stop?.lowerBound ?? after.endIndex)])
-            if value.hasPrefix("\n") { value.removeFirst() }
-            if value.hasSuffix("\n") { value.removeLast() }
-            if let json = try? JSONSerialization.jsonObject(with: Data(value.utf8), options: .fragmentsAllowed), !(json is String) {
-                arguments[key] = json
-            } else {
-                arguments[key] = value
-            }
+            arguments[key] = value(String(after[..<(stop?.lowerBound ?? after.endIndex)]))
             rest = stop.map { after[$0.upperBound...] } ?? after[after.endIndex...]
         }
         return Call(name: name, arguments: arguments)
     }
+
+    /// A value as written: JSON when it reads as JSON other than a string (a number, a list), else the text.
+    static func value(_ text: String) -> Any {
+        var text = text
+        if text.hasPrefix("\n") { text.removeFirst() }
+        if text.hasSuffix("\n") { text.removeLast() }
+        if let json = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed), !(json is String) { return json }
+        return text
+    }
+
+    private static func matches(_ pattern: String, in text: String) -> [[String]] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else { return [] }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.matches(in: text, range: range).map { match in
+            (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
+        }
+    }
+
+    /// The arguments inside a call: "<parameter=key>v</parameter>", "<parameter name="key">v</parameter>", or, when
+    /// there are none of those, "<key>v</key>" for each.
+    static func parameters(_ text: String) -> [String: Any] {
+        var arguments: [String: Any] = [:]
+        for m in matches(#"<parameter\s*=\s*["']?([^"'>\s]+)["']?\s*>(.*?)</parameter>"#, in: text) { arguments[m[1]] = value(m[2]) }
+        for m in matches(#"<parameter\s+name\s*=\s*["']([^"']+)["']\s*>(.*?)</parameter>"#, in: text) { arguments[m[1]] = value(m[2]) }
+        if arguments.isEmpty {
+            for m in matches(#"<([A-Za-z_][\w.-]*)>(.*?)</\1>"#, in: text) { arguments[m[1]] = value(m[2]) }
+        }
+        return arguments
+    }
+
+    /// "<invoke name="tool">…</invoke>", one or more.
+    static func invokes(_ text: String) -> [Call] {
+        matches(#"<invoke\s+name\s*=\s*["']([^"']+)["']\s*>(.*?)(?:</invoke>|$)"#, in: text).map {
+            Call(name: $0[1].trimmingCharacters(in: .whitespaces), arguments: parameters($0[2]))
+        }
+    }
+
+    /// "<function name="tool">…</function>".
+    static func named(_ text: String) -> Call? {
+        guard let m = matches(#"^<function\s+name\s*=\s*["']([^"']+)["']\s*>(.*?)(?:</function>|$)"#, in: text).first else { return nil }
+        return Call(name: m[1].trimmingCharacters(in: .whitespaces), arguments: parameters(m[2]))
+    }
+
+    /// "<function_name>tool</function_name><parameters>{json}</parameters>" (or "<arguments>").
+    static func nameAndParameters(_ text: String) -> Call? {
+        guard let m = matches(#"^<(?:function_name|name|tool_name)>\s*([^<]+?)\s*</(?:function_name|name|tool_name)>(.*)$"#, in: text).first else { return nil }
+        let body = matches(#"<(parameters|arguments|input)>(.*?)</\1>"#, in: m[2]).first?[2] ?? ""
+        let arguments: Any = ToolRepair.parseObject(body)?.0 ?? (body.isEmpty ? [String: Any]() : body)
+        return Call(name: m[1], arguments: arguments)
+    }
+
+    /// "tool>{json}": the name, then its arguments as JSON.
+    static func nameThenJSON(_ text: String) -> Call? {
+        guard let m = matches(#"^([A-Za-z_][\w.-]*)\s*>\s*(\{.*)$"#, in: text).first, let (object, _) = ToolRepair.parseObject(m[2]) else { return nil }
+        return Call(name: m[1], arguments: object)
+    }
+
+    /// "<tool>…</tool>": a tag named after the tool, its arguments inside.
+    static func toolTag(_ text: String) -> Call? {
+        guard let m = matches(#"^<([A-Za-z_][\w.-]*)>(.*?)(?:</\1>|$)"#, in: text).first else { return nil }
+        let inside = m[2].trimmingCharacters(in: .whitespacesAndNewlines)
+        if let (object, _) = ToolRepair.parseObject(inside) { return Call(name: m[1], arguments: object) }
+        return Call(name: m[1], arguments: parameters(inside))
+    }
 }
+
