@@ -144,6 +144,8 @@ enum Prefs {
     static var autoStart: Bool { defaults.bool(forKey: "autoStartLastModel") }
     /// On unless turned off in Settings › General.
     static var checkForUpdates: Bool { defaults.object(forKey: "checkForUpdates") as? Bool ?? true }
+    /// Settings › Engine › Splash: a newer Splash installs by itself when Splash is idle. On unless turned off.
+    static var keepSplashUpdated: Bool { defaults.object(forKey: "keepSplashUpdated") as? Bool ?? true }
     static var lastModel: String? {
         get { defaults.string(forKey: "lastModelPath") }
         set { defaults.set(newValue, forKey: "lastModelPath") }

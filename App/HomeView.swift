@@ -11,6 +11,7 @@ struct HomeView: View {
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).card()
             }
             ServerCard(store: store, server: server)
+            SplashUpdateCard()
             if store.runnable.isEmpty && !store.scanning { GetStarted(store: store) }
             VStack(alignment: .leading, spacing: 14) {
                 SectionHeader(title: "Coding Agents", detail: agentDetail) {
@@ -55,6 +56,65 @@ extension HomeView {
     /// The bundled Kapitsa, and every other engine with a model ready to load.
     private var poweredBy: String {
         Engines.list(Engine.allCases.filter { $0 == .kapitsa || store.engines.contains($0) }.map(\.name))
+    }
+}
+
+/// Splash's updates on Home: one installing, one just installed, or a newer Splash waiting (with Update), from
+/// `SplashUpdater`'s launch and daily checks. Nothing when Splash isn't installed or is up to date.
+private struct SplashUpdateCard: View {
+    @ObservedObject var updater = SplashUpdater.shared
+    @AppStorage("keepSplashUpdated") private var keepUpdated = true
+
+    var body: some View {
+        if updater.updating {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Updating Splash to \(updater.available?.version ?? "the latest version")").font(.headline)
+                    Text(updater.step).font(.callout).foregroundStyle(.secondary)
+                }
+            }.card()
+        } else if let result = updater.result, !updater.failed {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Splash \(result.prefix(1).lowercased() + result.dropFirst())").font(.headline)
+                    Text(updater.automatic ? "Installed by itself while Splash was idle. Splash models use it from their next load."
+                                           : "Splash models use it from their next load.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") { updater.clearResult() }
+            }.card()
+        } else if let release = updater.offered {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: updater.failed ? "exclamationmark.triangle.fill" : "arrow.down.circle.fill")
+                    .foregroundStyle(updater.failed ? Color.orange : Color.accentColor).font(.title3)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Splash \(release.version) is available").font(.headline)
+                    Text(detail(release)).font(.callout).foregroundStyle(updater.failed ? Color.orange : Color.secondary)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    if !release.notes.isEmpty {
+                        Text(release.notes.prefix(2).map { "•  " + $0 }.joined(separator: "\n"))
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Link("Release Notes", destination: release.page).font(.callout)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 6) {
+                    Button(updater.failed ? "Try Again" : "Update") { updater.update() }
+                        .buttonStyle(.borderedProminent).fixedSize()
+                    Button("Not Now") { updater.dismiss() }.buttonStyle(.link)
+                }
+            }.card()
+        }
+    }
+
+    private func detail(_ release: SplashUpdate.Release) -> String {
+        if updater.failed, let result = updater.result { return result }
+        let current = updater.runtime.map { "You have \($0.version)." } ?? ""
+        return keepUpdated ? "\(current) It installs by itself once no Splash model is loaded and the Splash app is closed, or update now."
+                           : "\(current) Update installs it; unload a Splash model first."
     }
 }
 
