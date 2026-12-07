@@ -491,7 +491,8 @@ async function refreshState() {
   const warnings = ((state.health || {}).notices || []).filter(n => n.attention);
   if (state.launching) {
     banner.hidden = false; banner.className = 'banner'; banner.textContent = state.launching;
-  } else if (!link.encrypted) {
+  } else if (!link.encrypted && !link.chosen) {
+    // Skipping Tailscale when it's on is worth a banner; with Wi-Fi Only chosen on the Mac, the open padlock says it.
     banner.hidden = false; banner.className = 'banner warn'; banner.textContent = 'Not encrypted: this connection skips Tailscale. Tap for details.';
   } else if (warnings.length) {
     banner.hidden = false; banner.className = 'banner warn';

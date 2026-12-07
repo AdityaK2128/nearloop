@@ -37,7 +37,7 @@ enum TestRunner {
     @MainActor
     static func main() async {
         let arguments = Set(CommandLine.arguments.dropFirst())
-        var tests = RecoveryTests.all + GatewayTests.all + ToolRepairTests.all + ContextTests.all + AgentTests.all + SplashUpdateTests.all + SplashUpdaterTests.all + SessionTests.all + LogicTests.all
+        var tests = RecoveryTests.all + GatewayTests.all + ToolRepairTests.all + ContextTests.all + AgentTests.all + SplashUpdateTests.all + SplashUpdaterTests.all + RemoteNetworkTests.all + SessionTests.all + LogicTests.all
         if arguments.contains("--engine") { tests += EngineTests.all }
         let only = ProcessInfo.processInfo.environment["NEARLOOP_TEST_FILTER"]
         if let only, !only.isEmpty { tests = tests.filter { $0.name.localizedCaseInsensitiveContains(only) } }

@@ -15,6 +15,90 @@ struct RemoteDevice: Codable, Identifiable, Hashable {
     var lastLink: String?
 }
 
+/// Which networks Remote Chat answers on, chosen in Remote Chat › Connect Over. Paired devices only, whichever.
+enum RemoteNetwork: String, CaseIterable, Identifiable {
+    /// Devices on the user's Tailscale network: encrypted, from anywhere.
+    case tailscale
+    /// Tailscale, and devices on this Mac's local network (its Wi‑Fi or Ethernet) without it.
+    case both
+    /// Devices on this Mac's local network only, for someone who doesn't use Tailscale: nothing to install, but
+    /// plain HTTP, so anyone on that network could read what's sent.
+    case local
+
+    var id: String { rawValue }
+    var usesTailscale: Bool { self != .local }
+    var usesLocal: Bool { self != .tailscale }
+
+    var title: String {
+        switch self {
+        case .tailscale: return "Tailscale"
+        case .both: return "Tailscale or Wi‑Fi"
+        case .local: return "Wi‑Fi Only"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .tailscale: return "Encrypted, from anywhere. On the same Wi‑Fi, Tailscale connects straight over it, still encrypted. Needs Tailscale on this Mac and your devices."
+        case .both: return "Devices with Tailscale use it: encrypted, and straight over your Wi‑Fi when they’re on it, so just as fast at home. Devices without Tailscale can connect over this Mac’s Wi‑Fi, not encrypted."
+        case .local: return "No Tailscale needed: devices on this Mac’s Wi‑Fi or Ethernet connect directly. Not encrypted: anyone on that network could read your chats and the pairing code. Use it on a network you trust, such as your home, not public Wi‑Fi."
+        }
+    }
+
+    static let key = "remoteNetwork"
+
+    /// The choice saved; before there was one, Allow Other Networks on meant both.
+    nonisolated static var saved: RemoteNetwork {
+        if let raw = Prefs.defaults.string(forKey: key), let value = RemoteNetwork(rawValue: raw) { return value }
+        return Prefs.defaults.bool(forKey: "remoteOtherNetworks") ? .both : .tailscale
+    }
+
+    /// Whether a connection from `host` is answered: Tailscale's addresses when Tailscale is chosen, addresses on
+    /// a local network (private, link-local and unique-local ranges) when the local network is. This Mac itself is
+    /// always answered, before this is asked.
+    nonisolated func admits(_ host: NWEndpoint.Host) -> Bool {
+        if RemoteAccess.isTailscale(host) { return usesTailscale }
+        return usesLocal && Self.isLocal(host)
+    }
+
+    /// 10/8, 172.16/12, 192.168/16, 169.254/16; fe80::/10, fc00::/7 (Tailscale's own fd7a:115c:a1e0::/48 is told apart first).
+    nonisolated static func isLocal(_ host: NWEndpoint.Host) -> Bool {
+        switch host {
+        case .ipv4(let address): return isLocal([UInt8](address.rawValue))
+        case .ipv6(let address):
+            if let v4 = address.asIPv4 { return isLocal([UInt8](v4.rawValue)) }
+            let bytes = [UInt8](address.rawValue)
+            guard bytes.count == 16 else { return false }
+            return (bytes[0] == 0xfe && bytes[1] & 0xC0 == 0x80) || bytes[0] & 0xFE == 0xfc
+        default: return false
+        }
+    }
+
+    nonisolated static func isLocal(_ v4: [UInt8]) -> Bool {
+        guard v4.count == 4 else { return false }
+        return v4[0] == 10 || (v4[0] == 172 && v4[1] & 0xF0 == 16) || (v4[0] == 192 && v4[1] == 168) || (v4[0] == 169 && v4[1] == 254)
+    }
+
+    /// This Mac's IPv4 address on its local network (Wi‑Fi or Ethernet), for a device that can't find it by name.
+    nonisolated static func localIPv4() -> String? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return nil }
+        defer { freeifaddrs(list) }
+        var found: [(name: String, ip: String)] = []
+        for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let flags = Int32(pointer.pointee.ifa_flags)
+            guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0,
+                  let address = pointer.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let value = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+            let bytes = withUnsafeBytes(of: value) { Array($0) }
+            guard isLocal(bytes), !(bytes[0] == 169 && bytes[1] == 254) else { continue }
+            found.append((String(cString: pointer.pointee.ifa_name), bytes.map(String.init).joined(separator: ".")))
+        }
+        // The built-in and USB adapters (en…) before bridges and VPNs.
+        return (found.first { $0.name.hasPrefix("en") } ?? found.first)?.ip
+    }
+}
+
 /// How a request reached Remote Chat, and so whether anyone between the device and this Mac could read it.
 enum RemoteLink: String {
     /// From a Tailscale address: inside Tailscale's WireGuard tunnel, encrypted from the device to this Mac.
@@ -23,7 +107,7 @@ enum RemoteLink: String {
     case tailscaleHTTPS
     /// From this Mac itself: it never left it.
     case thisMac
-    /// From another network (Allow Other Networks): plain HTTP, readable by anyone on that network.
+    /// From the local network (Connect Over: Tailscale or Wi‑Fi, or Wi‑Fi Only): plain HTTP, readable by anyone on that network.
     case network
 
     var encrypted: Bool { self != .network }
@@ -39,10 +123,13 @@ enum RemoteLink: String {
 
     var detail: String {
         switch self {
-        case .tailscale: return "Everything between this device and the Mac travels inside Tailscale’s WireGuard tunnel, so nobody on the way can read it. The browser says “Not Secure” only because it can’t see the tunnel."
+        case .tailscale: return "Everything between this device and the Mac travels inside Tailscale’s WireGuard tunnel, so nobody on the way can read it, on the same Wi‑Fi too, where Tailscale connects straight over it. The browser says “Not Secure” only because it can’t see the tunnel."
         case .tailscaleHTTPS: return "HTTPS from this device, inside Tailscale’s WireGuard tunnel: encrypted twice."
         case .thisMac: return "This page is open on the Mac itself, so nothing leaves it."
-        case .network: return "This device reached the Mac over the local network in plain HTTP, so anyone on that network could read your chats. Open the Tailscale address instead, or turn off Allow Other Networks on the Mac."
+        case .network:
+            return RemoteNetwork.saved == .local
+                ? "This device reaches the Mac over your local network in plain HTTP (Wi‑Fi Only on the Mac), so anyone on this network could read your chats. Use it on a network you trust, such as your home, not public Wi‑Fi. For encryption, use Tailscale."
+                : "This device reached the Mac over the local network in plain HTTP, so anyone on that network could read your chats. Open the Tailscale address instead, or choose Tailscale under Connect Over on the Mac."
         }
     }
 
@@ -119,10 +206,18 @@ final class RemoteAccess: ObservableObject {
     @Published private(set) var power = MacPower.read()
     /// Whether keep-awake holds this Mac awake now.
     @Published private(set) var awakeHeld = false
-    /// Answers devices on any network, not only Tailscale's (a home Wi-Fi, say). Paired devices only, either way.
-    @Published var otherNetworks = Prefs.defaults.bool(forKey: "remoteOtherNetworks") {
-        didSet { Prefs.defaults.set(otherNetworks, forKey: "remoteOtherNetworks"); server?.otherNetworks = otherNetworks }
+    /// The networks devices connect over: Tailscale, the local network, or both. Paired devices only, whichever.
+    @Published var network = RemoteNetwork.saved {
+        didSet {
+            Prefs.defaults.set(network.rawValue, forKey: RemoteNetwork.key)
+            server?.network = network
+            pairOver = network == .local ? .local : .tailscale
+        }
     }
+    /// Which address the pairing code carries when both networks are on.
+    @Published var pairOver: RemoteNetwork = RemoteNetwork.saved == .local ? .local : .tailscale
+    /// This Mac's local address by number, for a device that can't find it by name.
+    @Published private(set) var localIP: String?
 
     static let defaultPort = 8780
     static var port: Int { let v = Prefs.defaults.integer(forKey: "remotePort"); return (1024...65535).contains(v) ? v : defaultPort }
@@ -167,7 +262,7 @@ final class RemoteAccess: ObservableObject {
             Prefs.defaults.set(port, forKey: "remotePort")
         }
         do {
-            let server = try RemoteServer(port: port, otherNetworks: otherNetworks)
+            let server = try RemoteServer(port: port, network: network)
             self.server = server
             listening = port
         } catch {
@@ -181,9 +276,10 @@ final class RemoteAccess: ObservableObject {
             var tick = 0
             while !Task.isCancelled {
                 if tick % 3 == 0 {
-                    let found = await Task.detached { Self.findTailscale() }.value
+                    let (found, ip) = await Task.detached { (Self.findTailscale(), RemoteNetwork.localIPv4()) }.value
                     guard let self else { return }
                     if self.tailscale != found { self.tailscale = found }
+                    if self.localIP != ip { self.localIP = ip }
                 }
                 guard let self else { return }
                 self.refreshPower()
@@ -225,16 +321,47 @@ final class RemoteAccess: ObservableObject {
 
     // MARK: Addresses
 
-    /// The address devices open: the Tailscale name, else its address, else this Mac's name on the local network.
+    /// The address devices open: on Tailscale its name, else its address; on the local network this Mac's name
+    /// there (name.local). With both chosen, Tailscale's while it is connected.
     var address: String? {
+        if network.usesTailscale, let tailscale = tailscaleAddress { return tailscale }
+        return network.usesLocal ? localAddress : nil
+    }
+
+    var tailscaleAddress: String? {
+        guard let listening, let tailscale else { return nil }
+        return "http://\(tailscale.name ?? tailscale.ip):\(listening)"
+    }
+
+    var localAddress: String? {
         guard let listening else { return nil }
-        if let tailscale { return "http://\(tailscale.name ?? tailscale.ip):\(listening)" }
-        return ServerController.networkHost.map { "http://\($0):\(listening)" }
+        return (ServerController.networkHost ?? localIP).map { "http://\($0):\(listening)" }
+    }
+
+    /// The local address by number, shown beside the name for a device that can't look the name up.
+    var localIPAddress: String? {
+        guard let listening, let localIP else { return nil }
+        return "http://\(localIP):\(listening)"
+    }
+
+    /// The address the pairing code is for: with both networks on, the one chosen beside the code (Tailscale's
+    /// until it's connected, the local one then).
+    var pairingAddress: String? {
+        switch network {
+        case .tailscale: return tailscaleAddress
+        case .local: return localAddress
+        case .both: return pairOver == .local ? localAddress : (tailscaleAddress ?? localAddress)
+        }
+    }
+
+    /// Whether the pairing code travels over the local network unencrypted.
+    var pairingUnencrypted: Bool {
+        network == .local || (network == .both && (pairOver == .local || tailscaleAddress == nil))
     }
 
     /// The address with the pairing code after "#", which the page reads and the browser never sends.
     var pairingURL: String? {
-        guard let address, let pairingCode else { return nil }
+        guard let address = pairingAddress, let pairingCode else { return nil }
         return "\(address)/#pair=\(pairingCode)"
     }
 
@@ -618,7 +745,8 @@ final class RemoteAccess: ObservableObject {
             "health": statusJSON(),
             "link": { () -> [String: Any] in
                 let link = device.lastLink.flatMap(RemoteLink.init(rawValue:)) ?? .network
-                return ["kind": link.rawValue, "encrypted": link.encrypted, "title": link.title, "detail": link.detail]
+                return ["kind": link.rawValue, "encrypted": link.encrypted, "title": link.title, "detail": link.detail,
+                        "chosen": link == .network && RemoteNetwork.saved == .local]
             }(),
         ]
     }
@@ -741,22 +869,22 @@ struct RemoteResponse {
     }
 }
 
-/// Remote Chat's listener: on every address, answering only this Mac, devices on Tailscale's network (and any
-/// network, when the user allows that), one request per connection.
+/// Remote Chat's listener: on every address, answering only this Mac and devices on the networks chosen (Tailscale's,
+/// the local network's, or both), one request per connection.
 final class RemoteServer: @unchecked Sendable {
     let port: Int
     private let listener: NWListener
     private let queue = DispatchQueue(label: "nearloop.remote")
     private let lock = NSLock()
-    private var _otherNetworks: Bool
-    var otherNetworks: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return _otherNetworks }
-        set { lock.lock(); _otherNetworks = newValue; lock.unlock() }
+    private var _network: RemoteNetwork
+    var network: RemoteNetwork {
+        get { lock.lock(); defer { lock.unlock() }; return _network }
+        set { lock.lock(); _network = newValue; lock.unlock() }
     }
 
-    init(port: Int, otherNetworks: Bool) throws {
+    init(port: Int, network: RemoteNetwork) throws {
         self.port = port
-        _otherNetworks = otherNetworks
+        _network = network
         guard let number = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
             throw Kapitsa.Failure(errorDescription: "Port \(port) isn’t a valid port.")
         }
@@ -788,11 +916,11 @@ final class RemoteServer: @unchecked Sendable {
 
     func stop() { listener.cancel() }
 
-    /// This Mac (Tailscale's own HTTPS proxy comes from here too), Tailscale's addresses, or anyone when allowed.
+    /// This Mac (Tailscale's own HTTPS proxy comes from here too), and the networks chosen.
     private func allowed(_ connection: NWConnection) -> Bool {
-        if connection.isLoopback || otherNetworks { return true }
+        if connection.isLoopback { return true }
         guard case .hostPort(let host, _) = connection.endpoint else { return false }
-        return RemoteAccess.isTailscale(host)
+        return network.admits(host)
     }
 
     private func serve(_ connection: NWConnection) async {

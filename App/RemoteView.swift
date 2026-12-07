@@ -8,12 +8,17 @@ struct RemoteView: View {
 
     var body: some View {
         PageScaffold(title: "Remote Chat",
-                     subtitle: "Chat with your models from your iPhone or any of your devices, wherever you are, through Tailscale. Chats, pictures and files stay on this Mac, in the same history as Chat.") {
+                     subtitle: "Chat with your models from your iPhone or any of your devices: from anywhere through Tailscale, or on your own Wi‑Fi without it. Chats, pictures and files stay on this Mac, in the same history as Chat.") {
             HowItWorks("How It Works", key: "remote", steps: [
-                .init(symbol: "point.3.connected.trianglepath.dotted", title: "Tailscale",
-                      text: "Install Tailscale on this Mac and your iPhone and sign in to the same account on both. It connects them privately, from anywhere."),
+                remote.network == .local
+                    ? .init(symbol: "wifi", title: "Same Wi‑Fi",
+                            text: "Connect your iPhone to the same Wi‑Fi as this Mac. Nothing to install. Chats aren’t encrypted on the way, so use a network you trust.")
+                    : .init(symbol: "point.3.connected.trianglepath.dotted", title: "Tailscale",
+                            text: "Install Tailscale on this Mac and your iPhone and sign in to the same account on both. It connects them privately, from anywhere. Or choose Wi‑Fi Only below."),
                 .init(symbol: "power", title: "Turn It On",
-                      text: "Turn on Remote Chat below. This Mac answers only devices on your Tailscale network, and only ones you pair."),
+                      text: remote.network == .local
+                        ? "Turn on Remote Chat below. This Mac answers only devices on its own network, and only ones you pair."
+                        : "Turn on Remote Chat below. This Mac answers only devices on your Tailscale network\(remote.network == .both ? " or its own Wi‑Fi" : ""), and only ones you pair."),
                 .init(symbol: "qrcode", title: "Pair",
                       text: "Click Pair a Device and scan the code with your iPhone’s camera. Then Share › Add to Home Screen for an app icon."),
                 .init(symbol: "bubble.left.and.text.bubble.right", title: "Chat",
@@ -41,22 +46,51 @@ struct RemoteView: View {
             if let error = remote.error {
                 Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
             }
+            Divider()
+            networkPicker
             if remote.listening != nil {
                 Divider()
-                if let tailscale = remote.tailscale {
-                    addressRow("Address", remote.address ?? "")
-                    if tailscale.name != nil, let port = remote.listening { addressRow("Tailscale IP", "http://\(tailscale.ip):\(port)") }
-                } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("Tailscale isn’t connected on this Mac", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                        Text("Install Tailscale, sign in, and connect. Remote Chat finds it within a few seconds. Until then, devices on this Mac’s own network can reach it only if Allow Other Networks is on.")
-                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Link("Get Tailscale", destination: URL(string: "https://tailscale.com/download")!).font(.callout)
+                if remote.network.usesTailscale {
+                    if let tailscale = remote.tailscale {
+                        addressRow(remote.network == .both ? "Tailscale" : "Address", remote.tailscaleAddress ?? "")
+                        if tailscale.name != nil, let port = remote.listening { addressRow("Tailscale IP", "http://\(tailscale.ip):\(port)") }
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Tailscale isn’t connected on this Mac", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                            Text(remote.network == .both
+                                 ? "Install Tailscale, sign in, and connect. Remote Chat finds it within a few seconds. Until then, devices on this Mac’s Wi‑Fi use the address below."
+                                 : "Install Tailscale, sign in, and connect. Remote Chat finds it within a few seconds. Without Tailscale, choose Wi‑Fi Only to chat from devices on this Mac’s network.")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Link("Get Tailscale", destination: URL(string: "https://tailscale.com/download")!).font(.callout)
+                        }
+                    }
+                }
+                if remote.network.usesLocal {
+                    if let local = remote.localAddress {
+                        addressRow(remote.network == .both ? "Wi‑Fi" : "Address", local)
+                        if let ip = remote.localIPAddress, ip != local { addressRow("Wi‑Fi IP", ip) }
+                    } else {
+                        Label("This Mac isn’t on a local network.", systemImage: "wifi.slash").foregroundStyle(.orange)
                     }
                 }
             }
         }
         .card()
+    }
+
+    /// Tailscale, both, or the local network only, with what each means; the last says plainly it isn't encrypted.
+    private var networkPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Connect Over", selection: $remote.network) {
+                ForEach(RemoteNetwork.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            Label(remote.network.detail, systemImage: remote.network == .tailscale ? "lock.fill" : "lock.open.fill")
+                .font(.callout)
+                .foregroundStyle(remote.network == .local ? Color.orange : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var statusLine: String {
@@ -89,6 +123,19 @@ struct RemoteView: View {
                     Button("Done") { remote.endPairing() }
                 }
             }
+            if remote.pairingCode != nil, remote.network == .both, remote.tailscaleAddress != nil, remote.localAddress != nil {
+                Toggle("The Device Has Tailscale Connected", isOn: Binding(get: { remote.pairOver != .local },
+                                                                            set: { remote.pairOver = $0 ? .tailscale : .local }))
+                Text(remote.pairOver == .local
+                     ? "The code is for this Mac’s Wi‑Fi address: the device must be on the same Wi‑Fi, and nothing is encrypted."
+                     : "The code is for the Tailscale address: encrypted from anywhere, and straight over your Wi‑Fi when the device is on it. Turn this off if Tailscale isn’t installed and connected on the device.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if remote.pairingCode != nil, remote.pairingURL == nil {
+                Label(remote.network.usesTailscale && !remote.network.usesLocal
+                      ? "Connect Tailscale on this Mac first, or choose Wi‑Fi Only." : "This Mac isn’t on a local network.",
+                      systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+            }
             if let code = remote.pairingCode, let url = remote.pairingURL {
                 HStack(alignment: .top, spacing: 24) {
                     if let image = RemoteAccess.qrCode(url, size: 180) {
@@ -98,7 +145,15 @@ struct RemoteView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Scan with your iPhone’s camera.").font(.headline)
                         Text("Or open this address on the device and enter the code:").foregroundStyle(.secondary)
-                        Text(remote.address ?? "").font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        Text(remote.pairingAddress ?? "").font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        if remote.pairingUnencrypted {
+                            Label("Your iPhone must be on the same Wi‑Fi as this Mac. The code and your chats travel unencrypted: pair on a network you trust.",
+                                  systemImage: "lock.open.fill")
+                                .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            if let ip = remote.localIPAddress, ip != remote.pairingAddress {
+                                Text("If the name doesn’t open, use \(ip)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                        }
                         Text(code.prefix(3) + " " + code.suffix(3)).font(.system(size: 34, weight: .semibold, design: .monospaced))
                         if let until = remote.pairingUntil {
                             Text("Works until \(until.formatted(date: .omitted, time: .shortened)).").font(.callout).foregroundStyle(.secondary)
@@ -126,7 +181,7 @@ struct RemoteView: View {
                         if let link = device.lastLink.flatMap(RemoteLink.init(rawValue:)) {
                             Label(link == .network ? "Last connected over the local network, not encrypted" : link.title,
                                   systemImage: link.encrypted ? "lock.fill" : "lock.open.fill")
-                                .font(.caption).foregroundStyle(link.encrypted ? Color.secondary : Color.orange)
+                                .font(.caption).foregroundStyle(link.encrypted || remote.network == .local ? Color.secondary : Color.orange)
                                 .help(link.detail)
                         }
                     }
@@ -219,11 +274,7 @@ struct RemoteView: View {
             Toggle("Let Devices Unload the Model", isOn: $remote.devicesUnload)
             Text("Warnings cover keep-awake not holding, a low battery, memory pressure, heat and a nearly full startup disk.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Divider()
-            Toggle("Allow Other Networks", isOn: $remote.otherNetworks)
-            Text("Off, only devices on your Tailscale network and this Mac can reach Remote Chat. On, devices on any network this Mac is on can reach it too, such as your home Wi‑Fi. Either way, only paired devices can use it.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let name = remote.tailscale?.name, let port = remote.listening {
+            if remote.network.usesTailscale, let name = remote.tailscale?.name, let port = remote.listening {
                 Divider()
                 Text("HTTPS (optional)").font(.headline)
                 Text("For an address that starts with https, run this once in Terminal, then open https://\(name) on your devices:")

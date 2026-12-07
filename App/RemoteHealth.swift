@@ -87,9 +87,11 @@ extension RemoteAccess {
         case .serious: notices.append(.init(text: "This Mac is hot and has slowed down.", attention: true))
         default: break
         }
+        // With Wi‑Fi Only chosen, unencrypted is the choice made (Remote Chat says so where it is chosen); with both,
+        // a device that skipped Tailscale is worth a word.
         let unencrypted = devices.filter { $0.lastLink == RemoteLink.network.rawValue }.map(\.name)
-        if !unencrypted.isEmpty {
-            notices.append(.init(text: "\(unencrypted.joined(separator: ", ")) last connected over the local network without encryption. Use the Tailscale address, or turn off Allow Other Networks.", attention: true))
+        if !unencrypted.isEmpty, network == .both {
+            notices.append(.init(text: "\(unencrypted.joined(separator: ", ")) last connected over the local network without encryption. Use the Tailscale address, or choose Tailscale under Connect Over.", attention: true))
         }
         if let free = Self.startupFreeGB(), free < 10 {
             notices.append(.init(text: String(format: "Only %.0f GB free on this Mac’s startup disk: downloads and the engine’s SSD cache need room.", free), attention: true))
