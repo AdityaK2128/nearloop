@@ -146,7 +146,6 @@ struct GeneralSettings: View {
 struct ServerSettings: View {
     @AppStorage("port") private var port = 8000
     @AppStorage("slots") private var slots = 1
-    @AppStorage("diskCache") private var diskCache = "auto"
     @AppStorage("shareOnNetwork") private var share = false
     @AppStorage("apiKey") private var apiKey = ""
     @AppStorage("loadOnRequest") private var loadOnRequest = true
@@ -172,9 +171,6 @@ struct ServerSettings: View {
             }
             Text("Requests beyond this wait their turn. Each one in flight keeps its own conversation in memory, so more of them means less context each. Choose 2 or more to let two agents or apps work at the same time.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Picker("Prompt Cache (SSD)", selection: $diskCache) {
-                Text("Automatic").tag("auto"); Text("2 GB").tag("2G"); Text("8 GB").tag("8G"); Text("16 GB").tag("16G"); Text("Off").tag("0")
-            }
             Toggle("Allow Network Access", isOn: $share)
             SecureField("API Key", text: $apiKey, prompt: Text("Optional"))
             Text(share && apiKey.isEmpty ? "The server is reachable on your local network without authentication. Set an API key to require one."
@@ -240,12 +236,86 @@ struct StorageSettings: View {
                     NSWorkspace.shared.activateFileViewerSelecting([AppPaths.support.appendingPathComponent("Chats")])
                 }
             }
+            CachesSection()
             if splashInstalled { SplashStorageSection() }
         }.formStyle(.grouped)
         .task { splashInstalled = await Task.detached { Splash.findRuntime() != nil }.value }
     }
 
     @State private var splashInstalled = false
+}
+
+/// What builds up on disk and can go: sizes, the prompt cache's limit, and Clear Caches (`Caches`).
+private struct CachesSection: View {
+    @AppStorage("diskCache") private var diskCache = "auto"
+    @ObservedObject private var server = ServerController.shared
+    @State private var sizes: [Caches.Kind: Int64] = [:]
+    @State private var measuring = true
+    @State private var confirming = false
+    @State private var note: String?
+
+    var body: some View {
+        Section {
+            Picker("Prompt Cache Limit", selection: $diskCache) {
+                Text("Automatic (up to 32 GB)").tag("auto")
+                ForEach(["2G", "5G", "8G", "16G", "32G"], id: \.self) { Text("\($0.dropLast()) GB").tag($0) }
+                Text("Off").tag("0")
+            }
+            ForEach(Caches.Kind.allCases.filter { $0 != .offloadCache || (sizes[$0] ?? 0) > 0 }) { kind in
+                LabeledContent {
+                    Text(measuring ? "…" : ByteCountFormatter.string(fromByteCount: sizes[kind] ?? 0, countStyle: .file))
+                        .monospacedDigit().foregroundStyle(.secondary)
+                } label: {
+                    Text(kind.title)
+                    Text(kind.detail)
+                }
+            }
+            HStack {
+                if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
+                Spacer()
+                Button("Clear Caches…") { confirming = true }.disabled(measuring || total == 0)
+            }
+        } header: {
+            Text("Caches")
+        } footer: {
+            Text("Nothing here is needed later: chats, models and settings are kept elsewhere and never cleared. Nearloop keeps caches in check by itself, at launch and every model load: the prompt cache stays within its limit by dropping the least recently used models’ caches first, and a model’s cache goes when the model is deleted; logs over 20 MB keep their last 2 MB; temporary files go after a day. A smaller limit means agents re-read long prompts more often after a reload. While a model is loaded, its prompt cache and the logs stay until it is unloaded.")
+                .foregroundStyle(.secondary)
+        }
+        .task { await measure() }
+        .onChange(of: diskCache) { Task { await tidy() } }
+        .confirmationDialog("Clear \(ByteCountFormatter.string(fromByteCount: clearable, countStyle: .file)) of caches?", isPresented: $confirming) {
+            Button("Clear Caches", role: .destructive) { Task { await clear() } }
+        } message: {
+            Text(server.running
+                 ? "The loaded model’s prompt cache and the logs stay until it is unloaded. Agents then re-read their next long prompt once."
+                 : "Agents re-read their next long prompt once. Chats and models aren’t touched.")
+        }
+    }
+
+    private var total: Int64 { sizes.values.reduce(0, +) }
+    private var clearable: Int64 {
+        sizes.filter { !(server.running && $0.key.inUseWhileServing) }.values.reduce(0, +)
+    }
+
+    private func measure() async {
+        measuring = true
+        sizes = await Task.detached(priority: .utility) { Caches.sizes() }.value
+        measuring = false
+    }
+
+    /// A new limit applies at once to the caches no model is using; the loaded model's engine keeps its own within it.
+    private func tidy() async {
+        let freed = await Task.detached(priority: .utility) { Caches.maintain() }.value
+        note = freed > 0 ? "Freed \(ByteCountFormatter.string(fromByteCount: freed, countStyle: .file))." : nil
+        await measure()
+    }
+
+    private func clear() async {
+        let serving = server.running
+        let freed = await Task.detached(priority: .utility) { Caches.clear(Set(Caches.Kind.allCases), serving: serving) }.value
+        note = "Freed \(ByteCountFormatter.string(fromByteCount: freed, countStyle: .file))."
+        await measure()
+    }
 }
 
 /// Where Splash's downloads go, and moving the installed models' files there (SplashMover).

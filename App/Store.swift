@@ -148,6 +148,7 @@ final class AppStore: ObservableObject {
         booted = true
         Updater.shared.startAutomaticChecks()
         SplashUpdater.shared.start()
+        Task.detached(priority: .utility) { Caches.maintain() }
         // A Splash move cut short (the app quit or crashed) leaves files set aside; the models get them back first.
         let restored = await Task.detached { SplashStorage.restoreSetAside() }.value
         if restored > 0 { notice = "Put back \(restored) Splash model file\(restored == 1 ? "" : "s") a move had set aside when Nearloop stopped." }

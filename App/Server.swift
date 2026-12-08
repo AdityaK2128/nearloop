@@ -396,6 +396,8 @@ final class ServerController: ObservableObject {
             settings.apiKey = previous.apiKey ?? ""
             settings.shareOnNetwork = network
         }
+        // Caches within their limits first: old models' prompt caches, long logs, old temporary files.
+        Caches.maintain(keeping: model.path)
         let engine = model.engine
         let launch = try engine.driver.launch(model, settings)
         if gateway == nil { gateway = try Gateway(port: port, network: settings.shareOnNetwork, host: self) }

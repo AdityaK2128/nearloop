@@ -106,9 +106,9 @@ An iPhone can read part of a long prompt. While a prompt is prefilled, the Mac r
 | Tab | Options |
 |---|---|
 | General | Open at login; load the last model on launch; Terminal or Ghostty for agents |
-| Server | Port; simultaneous requests; SSD prompt-cache size; visibility on the local network (off by default); optional API key; loading the model an app asks for; restarting a model that stops unexpectedly; keeping the Mac awake while serving |
+| Server | Port; simultaneous requests; visibility on the local network (off by default); optional API key; loading the model an app asks for; restarting a model that stops unexpectedly; keeping the Mac awake while serving |
 | Memory | Memory protection (on by default) and how much memory to keep free for other apps |
-| Storage | Where Kapitsa keeps downloads, converted models and caches (default `~/.cache/kapitsa`; an external drive works), and where Splash models keep their files, with a safe move of the installed ones |
+| Storage | Where Kapitsa keeps downloads, converted models and caches (default `~/.cache/kapitsa`; an external drive works), and where Splash models keep their files, with a safe move of the installed ones; **Caches**: how much the prompt cache (agents' conversations kept on the SSD), engine logs and temporary files take, the prompt cache's limit (Automatic up to 32 GB, 2, 5, 8, 16 or 32 GB, or Off) and **Clear Caches**. Nearloop also keeps them in check by itself at launch and every model load: least recently used models' prompt caches go first while over the limit, a deleted model's cache goes (one on an unplugged drive waits), logs over 20 MB keep their last 2 MB, its temporary files go after a day. Chats and models are never touched |
 
 ## Privacy
 

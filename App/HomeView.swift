@@ -244,7 +244,7 @@ private struct ServerCard: View {
                   systemImage: "externaldrive.badge.exclamationmark")
                 .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         } else if Prefs.diskCache == "0" {
-            Label("The prompt cache on the SSD is off (Settings › Server), so agents re-read their prompt after each model load.", systemImage: "externaldrive")
+            Label("The prompt cache on the SSD is off (Settings › Storage), so agents re-read their prompt after each model load.", systemImage: "externaldrive")
                 .font(.caption).foregroundStyle(.secondary)
         } else if let limit = stats.promptCacheLimit {
             Label("Prompt cache on the SSD: up to \(limit.replacingOccurrences(of: "iB", with: "B"))" +

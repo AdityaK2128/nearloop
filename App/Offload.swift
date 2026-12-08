@@ -802,14 +802,14 @@ final class Offload: ObservableObject {
         status = Status()
         engineStats = EngineStats()
 
-        // The prompt cache on disk: what Settings › Server allows, at most a quarter of free space.
+        // The prompt cache on disk: what Settings › Storage allows, at most a quarter of free space.
         let free = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
         let cacheGB = max(2, min(50, Int(Double(free) / 4e9)))
         var arguments = ["-B", scripts.appendingPathComponent("serve.py").path, "serve",
                          "--model-dir", models.path, "--port", String(port),
                          "--host", Prefs.shareOnNetwork ? "0.0.0.0" : "127.0.0.1",
                          "--base-path", home.path, "--headless", "--no-hf-cache"]
-        // Same choice as Settings › Server: "0" turns it off, a size like "8G" caps it, "auto" sizes it here.
+        // Same choice as Settings › Storage: "0" turns it off, a size like "8G" caps it, "auto" sizes it here.
         let setting = Prefs.diskCache
         if setting == "0" {
             arguments.append("--no-cache")
