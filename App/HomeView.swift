@@ -508,7 +508,7 @@ private struct ConnectCard: View {
             if let network = server.networkURL {
                 CopyRow(label: "Network URL", value: network + "/v1")
             }
-            CopyRow(label: "API Key", value: server.apiKey.isEmpty ? "local" : server.apiKey)
+            CopyRow(label: "API Key", value: server.apiKey.isEmpty ? "local" : server.apiKey, secret: !server.apiKey.isEmpty)
             CopyRow(label: "Model ID", value: server.record?.apiId)
             Text("OpenAI and Anthropic compatible: Chat Completions, Responses and Messages. The model ID \(ServeSettings.anyModel) always means the model loaded, so an app set up with it needs no change when you load another\(server.networkURL == nil ? "" : "; other computers on your network use the Network URL").")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -153,15 +153,28 @@ struct CopyRow: View {
     let label: String
     let value: String?
     var placeholder = "Not loaded"
+    /// A secret (the API key): shown as dots until the eye button reveals it; Copy copies it either way.
+    var secret = false
+    @State private var revealed = false
+
     var body: some View {
         HStack {
             Text(label).foregroundStyle(.secondary).frame(width: 140, alignment: .leading)
             if let value {
-                Text(value).font(.system(.callout, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                if secret && !revealed {
+                    Text(String(repeating: "•", count: 10)).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
+                        .accessibilityLabel("\(label) hidden")
+                } else {
+                    Text(value).font(.system(.callout, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                }
             } else {
                 Text(placeholder).foregroundStyle(.tertiary)
             }
             Spacer()
+            if secret, value != nil {
+                Button { revealed.toggle() } label: { Image(systemName: revealed ? "eye.slash" : "eye") }
+                    .buttonStyle(.borderless).help(revealed ? "Hide \(label)" : "Show \(label)")
+            }
             Button { if let value { AppStore.shared.copy(value, "\(label) copied.") } } label: { Image(systemName: "doc.on.doc") }
                 .buttonStyle(.borderless).help("Copy \(label)").disabled(value == nil)
         }
