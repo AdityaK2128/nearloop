@@ -17,7 +17,7 @@ set -euo pipefail
 project_dir=${0:A:h:h}
 app="$project_dir/Nearloop.app"
 dist="$project_dir/dist"
-export APP_VERSION=${APP_VERSION:-3.10}
+export APP_VERSION=${APP_VERSION:-3.10.1}
 identity=${SIGN_IDENTITY:-}
 profile=${NOTARY_PROFILE:-}
 
