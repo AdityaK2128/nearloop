@@ -64,7 +64,9 @@ enum SystemMemory {
     static func managedNeed(_ model: LocalModel) -> (gb: Double, source: NeedSource)? {
         guard model.engine == .splash else { return nil }
         let full = Double(model.size) / 1_073_741_824 + (model.drafter.isEmpty ? 0 : folderWeightsGB(model.drafter)) + 1.0
-        if let bytes = Prefs.allocatedMeasured[model.path], bytes > 0 { return (Double(bytes) / 1_073_741_824 + 0.5, .measured) }
+        if let bytes = Prefs.allocatedMeasured[measureKey(model)] ?? Prefs.allocatedMeasured[model.path], bytes > 0 {
+            return (Double(bytes) / 1_073_741_824 + 0.5, .measured)
+        }
         // Another build of the same model (family and format) measured on this Mac: what it held, give or take the
         // difference in the files' sizes. Builds of one model stream the same parts.
         if let sibling = Prefs.familyMeasured[familyKey(model)], sibling.path != model.path, sibling.allocated > 0 {
@@ -93,7 +95,7 @@ enum SystemMemory {
     /// this one hasn't loaded yet. It counts the memory it frees as a conversation grows (streamed experts give
     /// theirs back), so it is the better guide to when the SSD takes over than the KV cache alone.
     static func residentTokens(_ model: LocalModel) -> Int? {
-        if let own = Prefs.residentMeasured[model.path], own > 0 { return own }
+        if let own = Prefs.residentMeasured[measureKey(model)] ?? Prefs.residentMeasured[model.path], own > 0 { return own }
         guard let sibling = Prefs.familyMeasured[familyKey(model)], sibling.path != model.path else { return nil }
         return sibling.resident.flatMap { $0 > 0 ? $0 : nil }
     }
@@ -101,14 +103,27 @@ enum SystemMemory {
     /// The model a measurement stands for: its family and format, under its engine.
     static func familyKey(_ model: LocalModel) -> String { "\(model.engine.rawValue)|\(model.architecture)|\(model.format)" }
 
-    /// Remembers what the engine allocated for a model, for it and for other builds of the same model.
-    static func rememberAllocated(_ bytes: Int64, resident: Int?, for model: LocalModel) {
+    /// Where a model's measurements are kept: by its path, and apart for each loop it loads with (Home › Loop),
+    /// whose passes each keep their own KV, so far fewer tokens fit than without it.
+    static func measureKey(_ path: String, loop: String?) -> String {
+        loop.map { path + " | loop: " + $0 } ?? path
+    }
+    /// The key for the loop the model loads with next.
+    static func measureKey(_ model: LocalModel) -> String {
+        measureKey(model.path, loop: Prefs.loopAdapter(for: model)?.label)
+    }
+
+    /// Remembers what the engine allocated for a model, for it and for other builds of the same model; a load with a
+    /// loop (`loop`, its label) only for that model with that loop, so it never stands for a plain load.
+    static func rememberAllocated(_ bytes: Int64, resident: Int?, for model: LocalModel, loop: String? = nil) {
+        let key = measureKey(model.path, loop: loop)
         var measured = Prefs.allocatedMeasured
-        measured[model.path] = bytes
+        measured[key] = bytes
         Prefs.allocatedMeasured = measured
         var residents = Prefs.residentMeasured
-        residents[model.path] = resident
+        residents[key] = resident
         Prefs.residentMeasured = residents
+        guard loop == nil else { return }
         var families = Prefs.familyMeasured
         families[familyKey(model)] = .init(path: model.path, name: model.name, size: model.size, allocated: bytes, resident: resident)
         Prefs.familyMeasured = families

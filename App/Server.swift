@@ -743,10 +743,10 @@ final class ServerController: ObservableObject {
                 // What the engine really holds for this model replaces the estimate for it from now on.
                 if let bytes = status.allocatedBytes, bytes > 0 {
                     if let model = AppStore.shared.model(at: record.modelPath) {
-                        SystemMemory.rememberAllocated(bytes, resident: status.residentTokens, for: model)
+                        SystemMemory.rememberAllocated(bytes, resident: status.residentTokens, for: model, loop: record.loop)
                     } else {
                         var measured = Prefs.allocatedMeasured
-                        measured[record.modelPath] = bytes
+                        measured[SystemMemory.measureKey(record.modelPath, loop: record.loop)] = bytes
                         Prefs.allocatedMeasured = measured
                         var residents = Prefs.residentMeasured
                         residents[record.modelPath] = status.residentTokens

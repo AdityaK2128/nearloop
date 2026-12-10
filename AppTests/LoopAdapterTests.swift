@@ -40,3 +40,13 @@ enum ZoomTests {
         },
     ]
 }
+
+enum LoopMeasureTests {
+    static let all: [Test] = [
+        Test(name: "loop adapter: a looped load's memory is kept apart from the plain one's") {
+            try expectEqual(SystemMemory.measureKey("/m", loop: nil), "/m")
+            try expect(SystemMemory.measureKey("/m", loop: "3 passes") != "/m", "looped key differs")
+            try expect(SystemMemory.measureKey("/m", loop: "2 passes") != SystemMemory.measureKey("/m", loop: "3 passes"), "per loop")
+        },
+    ]
+}
