@@ -5,12 +5,14 @@ import SwiftUI
 struct NearloopApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @ObservedObject private var server = ServerController.shared
+    /// View › Zoom: the window is rebuilt at a new zoom so every view makes its fonts at the new size (Zoom.swift).
+    @AppStorage(Zoom.key) private var zoom = 1.0
 
     init() { Prefs.migrate() }
 
     var body: some Scene {
         Window("Nearloop", id: "main") {
-            MainWindow().tint(Color(red: 0.29, green: 0.55, blue: 0.76))
+            MainWindow().font(.body).id(zoom).tint(Color(red: 0.29, green: 0.55, blue: 0.76))
         }
         .defaultSize(width: 1180, height: 800)
         .windowResizability(.contentMinSize)

@@ -44,7 +44,6 @@ struct MainWindow: View {
                     case .experimental: ExperimentalView()
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                .modifier(Zoomed())
                 if !store.notice.isEmpty {
                     Divider()
                     HStack {
