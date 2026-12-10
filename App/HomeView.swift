@@ -350,8 +350,9 @@ private struct ServerCard: View {
         return String(format: "  ·  %.0f tok/s", speed)
     }
 
+    /// Wraps onto another row in a narrow window rather than running past the card's edge.
     @ViewBuilder private var actions: some View {
-        HStack(spacing: 10) {
+        FlowLayout(spacing: 10) {
             if server.owned {
                 if let record = server.record, let model = store.model(at: record.modelPath) { thinkingPicker(model) }
                 Button("Logs") { store.showLog = true }

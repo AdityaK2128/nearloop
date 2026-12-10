@@ -26,3 +26,17 @@ enum LoopAdapterTests {
         },
     ]
 }
+
+/// ⌘+ and ⌘−: the zoom steps.
+enum ZoomTests {
+    static let all: [Test] = [
+        Test(name: "zoom: steps up and down and stops at the ends") {
+            try expectEqual(Zoom.step(from: 1, by: 1), 1.1)
+            try expectEqual(Zoom.step(from: 1, by: -1), 0.85)
+            try expectEqual(Zoom.step(from: Zoom.steps.last!, by: 1), Zoom.steps.last!)
+            try expectEqual(Zoom.step(from: Zoom.steps.first!, by: -1), Zoom.steps.first!)
+            try expectEqual(Zoom.step(from: 1.05, by: 1), 1.1)
+            try expectEqual(Zoom.step(from: 1.05, by: -1), 1.0)
+        },
+    ]
+}

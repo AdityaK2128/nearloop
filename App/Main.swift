@@ -21,6 +21,7 @@ struct NearloopApp: App {
             CommandGroup(after: .newItem) {
                 Button("Add Model Folder…") { AppStore.shared.addLibrary() }.keyboardShortcut("o")
             }
+            CommandGroup(after: .toolbar) { ZoomButtons() }
             CommandMenu("Go") { GoMenu() }
         }
         MenuBarExtra {
