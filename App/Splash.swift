@@ -20,6 +20,18 @@ enum Splash {
     struct Family: Equatable {
         /// The native window, the context it serves when none is set.
         let contextTokens: Int
+        /// Whether its models run a loop adapter (`--loop-adapter`): the runtime's serve takes the option and the
+        /// family's report doesn't list it among the ones it can't use.
+        var loops = false
+
+        /// A family from its report's facts; nil without a context window. `takesLoops`: whether the runtime's serve
+        /// has `--loop-adapter` at all.
+        static func reported(_ facts: [String: Any], takesLoops: Bool) -> Family? {
+            guard let tokens = facts["context_tokens"] as? Int, tokens > 0 else { return nil }
+            let unusable = facts["unusable"] as? [String]
+            let loops = (facts["loops"] as? Bool) ?? unusable.map { !$0.contains("--loop-adapter") } ?? false
+            return Family(contextTokens: tokens, loops: takesLoops && loops)
+        }
     }
 
     /// The Splash app's identity, by which Launch Services finds it wherever it is installed.
@@ -77,8 +89,9 @@ enum Splash {
            result.code == 0,
            let start = result.output.firstIndex(of: "{"),
            let object = try? JSONSerialization.jsonObject(with: Data(result.output[start...].utf8)) as? [String: [String: Any]] {
+            let takesLoops = serveOptions(of: runtime).contains("--loop-adapter")
             for (name, facts) in object {
-                if let tokens = facts["context_tokens"] as? Int, tokens > 0 { families[name] = Family(contextTokens: tokens) }
+                if let family = Family.reported(facts, takesLoops: takesLoops) { families[name] = family }
             }
         }
         lock.lock(); reports[key] = families; lock.unlock()
@@ -192,6 +205,7 @@ enum Splash {
             row.reason = "Verified on this Mac" + (entry.date.map { " · \($0)" } ?? "") + ". Runs with the Splash \(runtime.version) engine."
         }
         row.nativeContext = family.contextTokens
+        row.loops = family.loops
         let presets = ModelScanner.contexts.filter { $0.1 <= family.contextTokens }
         row.contexts = presets.map(\.0) + (presets.last?.1 == family.contextTokens ? [] : ["max"])
         // Splash keeps its KV cache in 8 bits by default, half of the 16 the config-based estimate assumes.
@@ -213,10 +227,28 @@ enum Splash {
         if let budget = settings.memoryBudgetGB { arguments += ["--max-memory", "\(Int(budget * 1024))M"] }
         if let concurrent = settings.concurrent { arguments += ["--max-concurrent-requests", String(concurrent)] }
         if !settings.apiKey.isEmpty { arguments += ["--api-key", settings.apiKey] }
+        if let adapter = settings.loopAdapter { arguments += ["--loop-adapter", adapter] }
         return arguments
     }
 
     private static var agentLists: [String: [(id: String, name: String)]] = [:]
+    private static var serveOptionLists: [String: Set<String>] = [:]
+
+    /// The options this runtime's `splash serve` takes, from its own help, so an option is passed only to a Splash
+    /// that has it. Asked once per runtime version; empty when the help can't be read.
+    static func serveOptions(of runtime: Runtime) -> Set<String> {
+        let key = runtime.root.path + "@" + runtime.version
+        lock.lock()
+        if let cached = serveOptionLists[key] { lock.unlock(); return cached }
+        lock.unlock()
+        guard let help = try? Kapitsa.runSync(runtime.python.path, ["-u", runtime.launcher.path, "serve", "--help"], env: environment(), timeout: 30).output
+        else { return [] }
+        let options = Set(help.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "-") })
+            .filter { $0.hasPrefix("--") && $0.count > 2 }.map(String.init))
+        guard !options.isEmpty else { return [] }
+        lock.lock(); serveOptionLists[key] = options; lock.unlock()
+        return options
+    }
 
     /// The agents this runtime's launcher connects, from its own help: the usage line lists its commands,
     /// `{serve,claude,opencode,…}`, and every one but serve starts an agent. Asked once per runtime version.

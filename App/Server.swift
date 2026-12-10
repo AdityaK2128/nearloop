@@ -261,6 +261,8 @@ struct ServerRecord: Codable {
     /// Whether Nearloop answers on the network as well as on this Mac (Settings › Server › Allow Network Access when
     /// the model loaded).
     var shared: Bool?
+    /// The loop adapter's passes ("3 passes") when the model loaded with one (Home › Loop).
+    var loop: String?
 }
 
 /// What Nearloop does with a request naming a model (`ServerController.route`).
@@ -475,7 +477,8 @@ final class ServerController: ObservableObject {
         record = ServerRecord(pid: process.processIdentifier, executable: launch.executable.path, modelPath: model.path,
                               modelName: model.name, apiId: apiId, context: context, port: port, log: launch.log.path,
                               logStart: existing, apiKey: settings.apiKey, fast: launch.fast, engine: engine,
-                              enginePort: enginePort, shared: settings.shareOnNetwork)
+                              enginePort: enginePort, shared: settings.shareOnNetwork,
+                              loop: settings.loopAdapter.flatMap { LoopAdapter.read($0)?.label })
         save()
         gatewayKey = settings.apiKey
         phase = .starting

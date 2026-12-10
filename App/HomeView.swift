@@ -128,6 +128,8 @@ private struct ServerCard: View {
     @State private var contextPicks = 0
     /// Bumped when a thinking level is picked here, likewise.
     @State private var thinkingPicks = 0
+    /// Bumped when a loop adapter is picked here, likewise.
+    @State private var loopPicks = 0
 
     var title: String {
         switch server.phase {
@@ -187,6 +189,55 @@ private struct ServerCard: View {
             .labelsHidden().fixedSize()
             .help("How much the model thinks before answering, for every app at once, including apps with no setting of their own. App Decides leaves it to each app. Takes effect on the next request; no reload.")
         }
+    }
+
+    /// The loop adapter the next load uses, for a model whose engine says it can run one (`LocalModel.loops`): Off,
+    /// an adapter chosen before, or another folder. Remembered for that model; takes effect at the next load.
+    @ViewBuilder private func loopPicker(_ model: LocalModel) -> some View {
+        if model.loops {
+            let _ = loopPicks
+            let current = Prefs.loopAdapter(for: model)
+            Menu(current.map { "Loop: " + $0.label } ?? "Loop: Off") {
+                Button { Prefs.setLoopAdapter(nil, for: model); loopPicks += 1 } label: {
+                    if current == nil { Label("Off", systemImage: "checkmark") } else { Text("Off") }
+                }
+                let recent = Prefs.recentLoopAdapters.compactMap(LoopAdapter.read)
+                if !recent.isEmpty {
+                    Section("Adapters") {
+                        ForEach(recent, id: \.folder) { adapter in
+                            Button { Prefs.setLoopAdapter(adapter.folder, for: model); loopPicks += 1 } label: {
+                                let title = adapter.name + "  ·  " + adapter.label
+                                if adapter.folder == current?.folder { Label(title, systemImage: "checkmark") } else { Text(title) }
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button("Choose Adapter Folder…") { chooseLoopAdapter(for: model) }
+                if let search = LoopAdapter.searchURL(family: model.architecture) {
+                    Button("Find Adapters on Hugging Face") { NSWorkspace.shared.open(search) }
+                }
+            }
+            .fixedSize()
+            .help("A loop adapter runs the model's middle layers two or three times a token: it can answer hard problems better, writes more slowly and holds more memory per token of context. Choose the folder holding its \(LoopAdapter.manifest) and .safetensors. Takes effect at the next load.")
+        }
+    }
+
+    private func chooseLoopAdapter(for model: LocalModel) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "Choose the folder holding the loop adapter (\(LoopAdapter.manifest) and its .safetensors)."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard LoopAdapter.read(url.path) != nil else {
+            let alert = NSAlert()
+            alert.messageText = "That folder holds no loop adapter"
+            alert.informativeText = "A loop adapter's folder holds \(LoopAdapter.manifest) and loop_adapter_mlx.safetensors, as its Hugging Face repository has them."
+            alert.runModal()
+            return
+        }
+        Prefs.setLoopAdapter(url.path, for: model)
+        loopPicks += 1
     }
 
     /// Every model ready to load, by engine, to pick the next one without leaving Home.
@@ -256,7 +307,7 @@ private struct ServerCard: View {
 
     @ViewBuilder private var subtitle: some View {
         if let record = server.record {
-            Text(([(record.engine ?? .kapitsa).name, contextSummary(record), profileLabel(record),
+            Text(([(record.engine ?? .kapitsa).name, contextSummary(record), record.loop.map { "Looped, " + $0 }, profileLabel(record),
                    record.shared == true ? (ServerController.networkHost ?? "Network") + ":\(String(record.port))" : "127.0.0.1:\(String(record.port))",
                    record.apiId]
                   .compactMap { $0 }).joined(separator: "  ·  "))
@@ -268,8 +319,10 @@ private struct ServerCard: View {
         } else if let model = suggestion {
             // Before anything loads: what Load Model will start, and with which engine and context.
             let context = Prefs.context(for: model)
-            Text(([model.name, "Loads with " + model.engine.name, model.contextLabel(context).replacingOccurrences(of: " (Max)", with: "") + " context"]
-                  .joined(separator: "  ·  ")) + speedNote(model))
+            let _ = loopPicks
+            Text(([model.name, "Loads with " + model.engine.name, model.contextLabel(context).replacingOccurrences(of: " (Max)", with: "") + " context",
+                   Prefs.loopAdapter(for: model).map { "Looped, " + $0.label }]
+                  .compactMap { $0 }.joined(separator: "  ·  ")) + speedNote(model))
                 // Wraps rather than cutting off the engine and context in a narrow window.
                 .lineLimit(3).fixedSize(horizontal: false, vertical: true)
         } else {
@@ -320,6 +373,7 @@ private struct ServerCard: View {
                 if let model = suggestion {
                     if !model.contexts.isEmpty { contextPicker(model) }
                     thinkingPicker(model)
+                    loopPicker(model)
                     Button("Load with \(model.engine.name)") { store.load(model, context: Prefs.context(for: model)) }
                         .buttonStyle(.borderedProminent).fixedSize()
                 }

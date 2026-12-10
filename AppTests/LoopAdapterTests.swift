@@ -1,0 +1,28 @@
+import Foundation
+
+/// Loop adapters: which Splash families run one, and reading an adapter's folder.
+enum LoopAdapterTests {
+    static let all: [Test] = [
+        Test(name: "loop adapter: a family loops only when Splash takes the option and doesn't list it as unusable") {
+            let looping: [String: Any] = ["context_tokens": 262144, "unusable": ["--ple-memory"]]
+            let plain: [String: Any] = ["context_tokens": 262144, "unusable": ["--loop-adapter"]]
+            let old: [String: Any] = ["context_tokens": 262144]
+            try expect(Splash.Family.reported(looping, takesLoops: true)?.loops == true, "looping family")
+            try expect(Splash.Family.reported(looping, takesLoops: false)?.loops == false, "a Splash without the option")
+            try expect(Splash.Family.reported(plain, takesLoops: true)?.loops == false, "listed as unusable")
+            try expect(Splash.Family.reported(old, takesLoops: true)?.loops == false, "a report that doesn't say")
+            try expect(Splash.Family.reported(["context_tokens": 0], takesLoops: true) == nil, "no context window")
+        },
+        Test(name: "loop adapter: a folder is an adapter only with its manifest, which gives the passes") {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-loop-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try expect(LoopAdapter.read(folder.path) == nil, "empty folder")
+            try #"{"format": "x", "num_passes": 3}"#.write(to: folder.appendingPathComponent(LoopAdapter.manifest), atomically: true, encoding: .utf8)
+            let adapter = LoopAdapter.read(folder.path)
+            try expectEqual(adapter?.passes, 3)
+            try expectEqual(adapter?.label, "3 passes")
+            try expect(LoopAdapter.searchURL(family: "Family-1B")?.absoluteString.contains("search=Looped-Family-1B") == true, "search URL")
+        },
+    ]
+}

@@ -39,6 +39,8 @@ struct LocalModel: Identifiable, Hashable {
     var engineDraft = ""
     /// Where an engine that keeps a model's files apart from its record reads them (Splash: a Hugging Face cache).
     var filesRoot = ""
+    /// Runs a loop adapter (LoopAdapter.swift): its engine says its family can.
+    var loops = false
 
     var loadable: Bool { status == .verified || status == .candidate }
     /// The name with the engine it loads with, for pickers and menus: "Inkling-2-Mini · Splash".

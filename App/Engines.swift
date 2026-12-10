@@ -58,6 +58,8 @@ struct ServeSettings {
     /// Whether Nearloop answers on the network; the engine itself never does.
     var shareOnNetwork: Bool
     var apiKey: String
+    /// The loop adapter's folder the model loads with (Home › Loop); nil for none.
+    let loopAdapter: String?
 
     init(model: LocalModel, context: String, port: Int, apiId: String, memoryBudgetGB: Double?) {
         self.port = port
@@ -69,6 +71,7 @@ struct ServeSettings {
         diskCache = Prefs.diskCache
         shareOnNetwork = Prefs.shareOnNetwork
         apiKey = Prefs.apiKey
+        loopAdapter = Prefs.loopAdapter(for: model)?.folder
     }
 }
 

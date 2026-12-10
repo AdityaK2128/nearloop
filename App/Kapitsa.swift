@@ -132,6 +132,24 @@ enum Prefs {
         byModel[model.path] = level == Thinking.auto ? nil : level
         defaults.set(byModel, forKey: "thinkingByModel")
     }
+    /// The loop adapter a model loads with (Home › Loop), by model path; nil for none, for a model that can't run
+    /// one, and for a folder that no longer holds the adapter.
+    static func loopAdapter(for model: LocalModel) -> LoopAdapter? {
+        guard model.loops, let folder = (defaults.dictionary(forKey: "loopAdapterByModel") as? [String: String])?[model.path]
+        else { return nil }
+        return LoopAdapter.read(folder)
+    }
+    static func setLoopAdapter(_ folder: String?, for model: LocalModel) {
+        var byModel = defaults.dictionary(forKey: "loopAdapterByModel") as? [String: String] ?? [:]
+        byModel[model.path] = folder
+        defaults.set(byModel, forKey: "loopAdapterByModel")
+        if let folder { recentLoopAdapters = [folder] + recentLoopAdapters.filter { $0 != folder } }
+    }
+    /// Adapter folders chosen before, newest first, to pick again without browsing.
+    static var recentLoopAdapters: [String] {
+        get { Array((defaults.stringArray(forKey: "recentLoopAdapters") ?? []).prefix(5)) }
+        set { defaults.set(Array(newValue.prefix(5)), forKey: "recentLoopAdapters") }
+    }
     /// Settings › Server: a request naming another model in the Library loads it. On unless turned off.
     static var loadOnRequest: Bool { defaults.object(forKey: "loadOnRequest") as? Bool ?? true }
     /// Settings › Server: an engine that crashes or stops working is started again with the same model and port
