@@ -130,6 +130,8 @@ private struct ServerCard: View {
     @State private var thinkingPicks = 0
     /// Bumped when a loop adapter is picked here, likewise.
     @State private var loopPicks = 0
+    /// Loop is an experimental feature: its menu shows only with Settings › Show Experimental Features on.
+    @AppStorage(Page.experimentalKey) private var experimental = false
 
     var title: String {
         switch server.phase {
@@ -194,7 +196,7 @@ private struct ServerCard: View {
     /// The loop adapter the next load uses, for a model whose engine says it can run one (`LocalModel.loops`): Off,
     /// an adapter chosen before, or another folder. Remembered for that model; takes effect at the next load.
     @ViewBuilder private func loopPicker(_ model: LocalModel) -> some View {
-        if model.loops {
+        if model.loops && experimental {
             let _ = loopPicks
             let current = Prefs.loopAdapter(for: model)
             Menu(current.map { "Loop: " + $0.label } ?? "Loop: Off") {

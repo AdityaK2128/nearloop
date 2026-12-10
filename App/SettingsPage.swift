@@ -136,7 +136,7 @@ struct GeneralSettings: View {
                     if !on, AppStore.shared.page.section == "Experimental" { AppStore.shared.page = .settings }
                 }))
             } footer: {
-                Text("Adds an Experimental section to the sidebar with features that are still being tested, such as iPhone Offload. They need extra setup and may change or be removed.")
+                Text("Adds an Experimental section to the sidebar with features that are still being tested, such as iPhone Offload and the Loop menu on Home for models that can run a loop adapter. They need extra setup and may change or be removed.")
             }
             UpdateSettings()
         }.formStyle(.grouped)

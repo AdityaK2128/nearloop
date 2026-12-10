@@ -133,9 +133,9 @@ enum Prefs {
         defaults.set(byModel, forKey: "thinkingByModel")
     }
     /// The loop adapter a model loads with (Home › Loop), by model path; nil for none, for a model that can't run
-    /// one, and for a folder that no longer holds the adapter.
+    /// one, for a folder that no longer holds the adapter, and while Experimental features are hidden (Loop is one).
     static func loopAdapter(for model: LocalModel) -> LoopAdapter? {
-        guard model.loops, let folder = (defaults.dictionary(forKey: "loopAdapterByModel") as? [String: String])?[model.path]
+        guard model.loops, defaults.bool(forKey: Page.experimentalKey), let folder = (defaults.dictionary(forKey: "loopAdapterByModel") as? [String: String])?[model.path]
         else { return nil }
         return LoopAdapter.read(folder)
     }
