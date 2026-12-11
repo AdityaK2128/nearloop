@@ -69,6 +69,17 @@ extension AsrModelVersion {
         }
     }
 
+    /// Pieces from other repositories that FluidAudio looks for in this version's folder when it loads, and that it
+    /// otherwise downloads at that moment, with the whole of their repository. The 110M model's CTC head (1 MB) is
+    /// one: missing, the first dictation would fetch 100 MB more, outside the model's folder. Fetched with the
+    /// model, each is counted in its size, there offline, and removed with it.
+    var extras: [(repo: Repo, path: String)] {
+        switch self {
+        case .tdtCtc110m: [(.parakeetCtc110m, ModelNames.ASR.ctcHeadFile)]
+        default: []
+        }
+    }
+
     /// Versions whose compressed encoders use Core ML operations from macOS 15 on.
     var needsMacOS15: Bool {
         switch self {
@@ -111,7 +122,15 @@ func directory(_ version: AsrModelVersion, in folder: URL) -> URL {
 }
 
 func installed(_ version: AsrModelVersion, in folder: URL) -> Bool {
-    AsrModels.modelsExist(at: directory(version, in: folder), version: version)
+    let dir = directory(version, in: folder)
+    return AsrModels.modelsExist(at: dir, version: version)
+        && version.extras.allSatisfy { complete(dir.appendingPathComponent($0.path)) }
+}
+
+/// Whether a compiled model bundle is whole: compiled, and with no file still partly downloaded.
+func complete(_ bundle: URL) -> Bool {
+    let files = FileManager.default.enumerator(atPath: bundle.path)?.compactMap { $0 as? String } ?? []
+    return files.contains("coremldata.bin") && !files.contains { $0.hasSuffix(".partial") }
 }
 
 // MARK: - Hugging Face
@@ -147,7 +166,15 @@ func remoteFacts(_ version: AsrModelVersion) async -> [String: Any] {
             let top = String(path.split(separator: "/").first ?? "")
             return wanted.contains(top) ? total + (entry["size"] as? Int ?? 0) : total
         }
-        if bytes > 0 { facts["bytes"] = bytes }
+        if bytes > 0 {
+            var extraBytes = 0
+            for extra in version.extras {
+                let url = "https://huggingface.co/api/models/\(extra.repo.remotePath)/tree/\(extra.repo.revision)/\(extra.path)?recursive=true"
+                let entries = await json(url) as? [[String: Any]] ?? []
+                extraBytes += entries.reduce(0) { $0 + ($1["type"] as? String == "file" ? $1["size"] as? Int ?? 0 : 0) }
+            }
+            facts["bytes"] = bytes + extraBytes
+        }
     }
     return facts
 }
@@ -203,6 +230,10 @@ func download(_ id: String, _ folder: URL) async {
             case .compiling: emit(["progress": 0.99])
             default: break
             }
+        }
+        // The extras go into the model's own folder, where FluidAudio looks first.
+        for extra in version.extras where !complete(directory(version, in: folder).appendingPathComponent(extra.path)) {
+            try await ModelHub.download(extra.repo, subdirectory: extra.path, to: directory(version, in: folder))
         }
         emit(["done": true, "installedBytes": folderBytes(directory(version, in: folder))])
     } catch {
