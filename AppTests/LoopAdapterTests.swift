@@ -50,3 +50,15 @@ enum LoopMeasureTests {
         },
     ]
 }
+
+enum DictationTests {
+    static let all: [Test] = [
+        Test(name: "dictation: what was said follows the field's text with one space") {
+            try expectEqual(Dictation.join("", "Hello there."), "Hello there.")
+            try expectEqual(Dictation.join("Fix the bug", "in Server.swift"), "Fix the bug in Server.swift")
+            try expectEqual(Dictation.join("Fix the bug ", "now"), "Fix the bug now")
+            try expectEqual(Dictation.join("Line one\n", "line two"), "Line one\nline two")
+            try expectEqual(Dictation.join("Keep this", "  "), "Keep this")
+        },
+    ]
+}

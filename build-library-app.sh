@@ -61,8 +61,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>NSDocumentsFolderUsageDescription</key><string>Read models you keep in Documents.</string>
 <key>NSDesktopFolderUsageDescription</key><string>Read models you keep on the Desktop.</string>
 <key>NSAppleEventsUsageDescription</key><string>Open coding agents in Terminal.</string>
+<key>NSMicrophoneUsageDescription</key><string>Hear what you dictate with the mic button in Chat and Quick Chat.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Turn what you dictate into text, on this Mac.</string>
 </dict></plist>
 PLIST
 /usr/bin/codesign --force --sign - "$app/Contents/MacOS/kapitsa"
-/usr/bin/codesign --force --sign - "$app"
+/usr/bin/codesign --force --sign - --entitlements "$project_dir/Nearloop.entitlements" "$app"
 print "Built $app (Kapitsa: $("$kapitsa_bin" --version 2>/dev/null | head -1))"

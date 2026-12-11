@@ -293,6 +293,7 @@ struct QuickChatView: View {
                     Button { chat.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 20)) }
                         .buttonStyle(.plain).foregroundStyle(.secondary).help("Stop")
                 }
+                MicButton(owner: "quickChat", text: $draft, size: 17)
                 Button { chat.webSearch.toggle() } label: { Chip(title: "Search", symbol: "globe", on: chat.webSearch) }
                     .buttonStyle(.plain).help("Search the web")
             }
@@ -332,6 +333,7 @@ struct QuickChatView: View {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !chat.busy else { return }
+        Dictation.shared.cancel("quickChat")
         chat.sendQuick(text)
         draft = ""
         fit()

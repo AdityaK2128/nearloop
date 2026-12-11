@@ -713,6 +713,7 @@ private struct Composer: View {
             .frame(minHeight: 34, maxHeight: 200).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button { attach() } label: { Image(systemName: "paperclip") }.buttonStyle(.borderless).help("Attach Images or Documents")
+                MicButton(owner: "chat", text: $draft)
                 Button { chat.webSearch.toggle() } label: { Chip(title: "Search", symbol: "globe", on: chat.webSearch) }
                     .buttonStyle(.plain).help("Let the model search the web, read pages and find images (\(WebSearch.provider.title))")
                 ThinkingMenu(chat: chat)
@@ -762,6 +763,7 @@ private struct Composer: View {
 
     private func send() {
         guard canSend else { return }
+        Dictation.shared.cancel("chat")
         chat.send(draft, images: images, files: files)
         draft = ""
         images = []

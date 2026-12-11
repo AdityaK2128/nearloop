@@ -34,9 +34,10 @@ mkdir -p "$dist"
 
 if [[ -n "$identity" ]]; then
   # Inner executables first, then the bundle; hardened runtime is required for notarization.
-  # Kapitsa was checked to load and serve under the hardened runtime without extra entitlements.
+  # Kapitsa was checked to load and serve under the hardened runtime without extra entitlements. The app takes
+  # one: the microphone, which the hardened runtime blocks without it (dictation, the mic button in Chat).
   /usr/bin/codesign --force --timestamp --options runtime --sign "$identity" "$app/Contents/MacOS/kapitsa"
-  /usr/bin/codesign --force --timestamp --options runtime --sign "$identity" "$app"
+  /usr/bin/codesign --force --timestamp --options runtime --entitlements "$project_dir/Nearloop.entitlements" --sign "$identity" "$app"
   /usr/bin/codesign --verify --strict --verbose=2 "$app"
 else
   print "No SIGN_IDENTITY: the app stays ad-hoc signed."
