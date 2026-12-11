@@ -45,6 +45,8 @@ enum DictationError: LocalizedError {
 
     /// The field listening now, by the name its button gave; nil when none is.
     @Published private(set) var listening: String?
+    /// Whether the speech model is still loading for the dictation under way.
+    @Published private(set) var starting = false
     /// The field whose button shows the choice of speech models now; nil when none does.
     @Published var choosing: String?
     /// The field to start dictating into once a model is chosen.
@@ -56,6 +58,17 @@ enum DictationError: LocalizedError {
     static var choice: String? {
         get { UserDefaults.standard.string(forKey: choiceKey) }
         set { UserDefaults.standard.set(newValue, forKey: choiceKey) }
+    }
+    /// Where the chosen downloaded model lives, so a model removed since is noticed before dictating.
+    static var choicePath: String? {
+        get { UserDefaults.standard.string(forKey: choiceKey + "Path") }
+        set { UserDefaults.standard.set(newValue, forKey: choiceKey + "Path") }
+    }
+    /// The model to dictate with now: nil until one is chosen, or once the chosen one's folder is gone.
+    static var usable: String? {
+        guard let choice else { return nil }
+        if choice != apple, let path = choicePath, !FileManager.default.fileExists(atPath: path) { return nil }
+        return choice
     }
     private var engine: DictationEngine?
     /// Bumped at each start, so a late word from an earlier session never lands in a field.
@@ -73,7 +86,7 @@ enum DictationError: LocalizedError {
     /// it shows the speech models to choose from instead.
     func toggle(_ owner: String, text: Binding<String>) {
         if listening == owner { finish(owner); return }
-        guard let choice = Self.choice else { chooseModel(owner, text: text); return }
+        guard let choice = Self.usable else { chooseModel(owner, text: text); return }
         start(owner, text: text, model: choice)
     }
 
@@ -84,9 +97,11 @@ enum DictationError: LocalizedError {
         choosing = owner
     }
 
-    /// Makes `model` the one dictation uses and starts dictating into the field that asked.
-    func choose(_ model: String) {
+    /// Makes `model` (kept at `path`, for a downloaded one) the one dictation uses and starts dictating into the
+    /// field that asked.
+    func choose(_ model: String, at path: String? = nil) {
         Self.choice = model
+        Self.choicePath = path
         choosing = nil
         if let pending { start(pending.owner, text: pending.text, model: model) }
         pending = nil
@@ -103,7 +118,8 @@ enum DictationError: LocalizedError {
             do {
                 try await Self.authorize(speech: model == Self.apple)
                 guard self.session == current, self.listening == owner else { return }
-                let engine: DictationEngine = model == Self.apple ? AppleDictation() : ModelDictation(model)
+                let engine: DictationEngine = model == Self.apple ? AppleDictation()
+                    : ModelDictation(model) { starting in if self.session == current { self.starting = starting } }
                 self.engine = engine
                 // The one Dictation lives as long as the app, so these hold it strongly.
                 try engine.start(heard: { spoken in
@@ -112,6 +128,7 @@ enum DictationError: LocalizedError {
                 }, ended: { error in
                     guard self.session == current else { return }
                     self.listening = nil
+                    self.starting = false
                     self.engine = nil
                     if let error { Self.show(error) }
                 })
@@ -137,6 +154,7 @@ enum DictationError: LocalizedError {
         engine?.cancel()
         engine = nil
         listening = nil
+        starting = false
     }
 
     /// Asks for the microphone, and for Apple's speech recognition when it is the one used, the first time; throws if

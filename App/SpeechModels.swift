@@ -102,20 +102,9 @@ struct SpeechModel: Codable, Identifiable, Equatable {
         process.standardError = FileHandle.nullDevice
         downloading[id] = 0
         problem = nil
-        var buffer = Data()
-        var failure: String?
-        out.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            guard !chunk.isEmpty else { handle.readabilityHandler = nil; return }
-            buffer += chunk
-            while let end = buffer.firstIndex(of: 10) {
-                let line = buffer[buffer.startIndex..<end]
-                buffer.removeSubrange(buffer.startIndex...end)
-                guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-                if let progress = object["progress"] as? Double {
-                    Task { @MainActor in if self.downloading[id] != nil { self.downloading[id] = min(1, max(0, progress)) } }
-                }
-                if let error = object["error"] as? String { failure = error }
+        let lines = HelperLines(out) { object in
+            if let progress = object["progress"] as? Double {
+                Task { @MainActor in if self.downloading[id] != nil { self.downloading[id] = min(1, max(0, progress)) } }
             }
         }
         process.terminationHandler = { process in
@@ -128,7 +117,7 @@ struct SpeechModel: Codable, Identifiable, Equatable {
                     self.load()
                     done()
                 } else if !cancelled {
-                    self.problem = failure ?? "The download didn’t finish. Check the connection and try again."
+                    self.problem = lines.error ?? "The download didn’t finish. Check the connection and try again."
                 }
             }
         }
@@ -150,6 +139,7 @@ struct SpeechModel: Codable, Identifiable, Equatable {
 
     /// Moves a downloaded model to the Trash; dictation asks for a model again if it was the one in use.
     func remove(_ model: SpeechModel) {
+        if SpeechHelper.current?.model == model.id { SpeechHelper.current?.stop() }
         try? FileManager.default.trashItem(at: URL(fileURLWithPath: model.path), resultingItemURL: nil)
         if Dictation.choice == model.id { Dictation.choice = nil }
         load()
@@ -169,98 +159,235 @@ struct SpeechModel: Codable, Identifiable, Equatable {
     }
 }
 
+/// The helper's output, one JSON object a line, handed to `each` as it arrives; the last error it reported is kept.
+final class HelperLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer = Data()
+    private var lastError: String?
+    var error: String? { lock.lock(); defer { lock.unlock() }; return lastError }
+
+    init(_ pipe: Pipe, each: @escaping ([String: Any]) -> Void) {
+        pipe.fileHandleForReading.readabilityHandler = { [self] handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { handle.readabilityHandler = nil; return }
+            for object in take(chunk) {
+                if let message = object["error"] as? String { lock.lock(); lastError = message; lock.unlock() }
+                each(object)
+            }
+        }
+    }
+
+    /// The whole lines in what has arrived so far, as objects; a partial line waits for the rest.
+    func take(_ chunk: Data) -> [[String: Any]] {
+        lock.lock(); defer { lock.unlock() }
+        buffer += chunk
+        var objects: [[String: Any]] = []
+        while let end = buffer.firstIndex(of: 10) {
+            let line = buffer[buffer.startIndex..<end]
+            buffer.removeSubrange(buffer.startIndex...end)
+            if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { objects.append(object) }
+        }
+        return objects
+    }
+}
+
+/// The helper running a speech model, kept between dictations for `keepAlive` so a model that is slow to load
+/// (some compressed ones are prepared for the Neural Engine at every load) does so once. It stops when idle that
+/// long, when another model is chosen, and when Nearloop quits (its input closes). Used on the main thread.
+final class SpeechHelper {
+    static var current: SpeechHelper?
+    static let keepAlive: TimeInterval = 5 * 60
+
+    let model: String
+    private let process = Process()
+    private let input = Pipe()
+    private let output = Pipe()
+    private var lines: HelperLines?
+    /// Writes to the helper in order, off the audio thread.
+    private let writes = DispatchQueue(label: "nearloop.speech.writes")
+    /// The number the helper gives the next dictation: one per dictation ended or dropped.
+    private(set) var next = 0
+    /// What the dictation under way gets: its lines (by number), and the helper's end.
+    var onLine: (([String: Any]) -> Void)?
+    var onExit: ((String?) -> Void)?
+    /// Whether the model has loaded; `onReady` is called when it does.
+    private(set) var ready = false
+    var onReady: (() -> Void)?
+    private var idle: DispatchWorkItem?
+
+    /// The helper for `model`: the running one, or a new one in its place.
+    static func obtain(_ model: String) throws -> SpeechHelper {
+        if let current, current.model == model, current.process.isRunning {
+            current.idle?.cancel()
+            return current
+        }
+        current?.stop()
+        let helper = try SpeechHelper(model)
+        current = helper
+        return helper
+    }
+
+    private init(_ model: String) throws {
+        guard let url = SpeechCatalog.helper else { throw DictationError.modelMissing }
+        self.model = model
+        process.executableURL = url
+        process.arguments = ["listen", model, SpeechCatalog.folder.path]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        lines = HelperLines(output) { [weak self] object in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if object["ready"] as? Bool == true {
+                    self.ready = true
+                    self.onReady?()
+                    self.onReady = nil
+                }
+                self.onLine?(object)
+            }
+        }
+        process.terminationHandler = { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if SpeechHelper.current === self { SpeechHelper.current = nil }
+                self.onExit?(self.lines?.error)
+                self.onExit = nil
+            }
+        }
+        try process.run()
+    }
+
+    /// Starts a dictation; its lines carry the number returned.
+    func begin() -> Int {
+        idle?.cancel()
+        return next
+    }
+
+    /// Audio for the dictation under way: 16 kHz mono Float32 bytes.
+    func send(_ audio: Data) {
+        guard !audio.isEmpty else { return }
+        frame(UInt32(audio.count), audio)
+    }
+
+    /// Ends the dictation under way: its final text follows. `dropping` asks for none.
+    func end(dropping: Bool = false) {
+        frame(dropping ? UInt32.max : 0, Data())
+        next += 1
+        idle?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.stop() }
+        idle = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.keepAlive, execute: item)
+    }
+
+    func stop() {
+        idle?.cancel()
+        writes.async { try? self.input.fileHandleForWriting.close() }
+        if Self.current === self { Self.current = nil }
+        // The closed input ends it; one that doesn't is stopped.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [process] in if process.isRunning { process.terminate() } }
+    }
+
+    private func frame(_ count: UInt32, _ body: Data) {
+        var header = count.littleEndian
+        let data = Data(bytes: &header, count: 4) + body
+        let handle = input.fileHandleForWriting
+        writes.async { try? handle.write(contentsOf: data) }
+    }
+}
+
 /// A downloaded speech model, run by the helper: this side records, the helper hears.
 final class ModelDictation: DictationEngine {
     private let model: String
     private let audio = AVAudioEngine()
-    private var process: Process?
-    private var input: FileHandle?
+    private var helper: SpeechHelper?
+    private var number = 0
     private var tapped = false
     private var done = false
-    private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+    private var finished = false
+    private let target = ModelDictation.helperFormat
+    /// Told true while the model loads (what is said meanwhile is kept and heard once it has), false once it has.
+    private let starting: (Bool) -> Void
 
-    init(_ model: String) { self.model = model }
+    init(_ model: String, starting: @escaping (Bool) -> Void = { _ in }) {
+        self.model = model
+        self.starting = starting
+    }
 
     func start(heard: @escaping (String) -> Void, ended: @escaping (Error?) -> Void) throws {
-        guard let helper = SpeechCatalog.helper else { throw DictationError.modelMissing }
         let inputNode = audio.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw DictationError.noMicrophone }
         guard let converter = AVAudioConverter(from: format, to: target) else { throw DictationError.noMicrophone }
-
-        let process = Process()
-        process.executableURL = helper
-        process.arguments = ["listen", model, SpeechCatalog.folder.path]
-        let stdin = Pipe(), stdout = Pipe()
-        process.standardInput = stdin
-        process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
-        var buffer = Data()
-        var failure: String?
-        stdout.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            guard !chunk.isEmpty else { handle.readabilityHandler = nil; return }
-            buffer += chunk
-            while let end = buffer.firstIndex(of: 10) {
-                let line = buffer[buffer.startIndex..<end]
-                buffer.removeSubrange(buffer.startIndex...end)
-                guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-                if let text = object["text"] as? String {
-                    DispatchQueue.main.async { if !self.done { heard(text) } }
-                }
-                if let error = object["error"] as? String { failure = error }
-            }
-        }
-        process.terminationHandler = { process in
-            let status = process.terminationStatus
-            DispatchQueue.main.async {
-                guard !self.done else { return }
+        let helper = try SpeechHelper.obtain(model)
+        self.helper = helper
+        number = helper.begin()
+        let number = self.number
+        helper.onLine = { [weak self] object in
+            guard let self, !self.done, object["n"] as? Int == number, let text = object["text"] as? String else { return }
+            heard(text)
+            if object["final"] as? Bool == true {
                 self.done = true
-                self.stopAudio()
-                ended(status == 0 ? nil : NSError(domain: "Dictation", code: Int(status),
-                    userInfo: [NSLocalizedDescriptionKey: failure ?? "The speech model stopped unexpectedly."]))
+                ended(nil)
             }
         }
-        try process.run()
-        self.process = process
-        input = stdin.fileHandleForWriting
+        if !helper.ready {
+            starting(true)
+            helper.onReady = { [starting] in starting(false) }
+        }
+        helper.onExit = { [weak self] error in
+            self?.starting(false)
+            guard let self, !self.done else { return }
+            self.done = true
+            self.stopAudio()
+            ended(NSError(domain: "Dictation", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: error ?? "The speech model stopped unexpectedly."]))
+        }
 
         // The microphone's audio, as 16 kHz mono samples, goes to the helper as it comes.
-        let writer = stdin.fileHandleForWriting
         let target = self.target
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
-            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * target.sampleRate / format.sampleRate) + 32
-            guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-            var given = false
-            var error: NSError?
-            converter.convert(to: converted, error: &error) { _, status in
-                if given { status.pointee = .noDataNow; return nil }
-                given = true
-                status.pointee = .haveData
-                return buffer
-            }
-            guard error == nil, converted.frameLength > 0, let samples = converted.floatChannelData else { return }
-            let data = Data(bytes: samples[0], count: Int(converted.frameLength) * MemoryLayout<Float>.size)
-            try? writer.write(contentsOf: data)
+            if let data = Self.samples(buffer, converter: converter, to: target) { helper.send(data) }
         }
         tapped = true
         audio.prepare()
         do { try audio.start() } catch { cancel(); throw error }
     }
 
+    /// One buffer of the microphone's audio as the helper takes it: 16 kHz mono Float32 bytes. The converter keeps
+    /// its place between buffers, so a stream converts as one piece.
+    static func samples(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter, to target: AVAudioFormat) -> Data? {
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * target.sampleRate / buffer.format.sampleRate) + 32
+        guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
+        var given = false
+        var error: NSError?
+        converter.convert(to: converted, error: &error) { _, status in
+            if given { status.pointee = .noDataNow; return nil }
+            given = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard error == nil, converted.frameLength > 0, let samples = converted.floatChannelData else { return nil }
+        return Data(bytes: samples[0], count: Int(converted.frameLength) * MemoryLayout<Float>.size)
+    }
+
+    static let helperFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+
     func finish() {
+        // A second click while the final text is on its way ends nothing more.
+        guard !finished else { return }
+        finished = true
         stopAudio()
-        // The end of the audio tells the helper to write the final text and exit.
-        try? input?.close()
-        input = nil
+        // The end of the dictation tells the helper to write the final text.
+        helper?.end()
     }
 
     func cancel() {
+        guard !done else { return }
         done = true
         stopAudio()
-        try? input?.close()
-        input = nil
-        process?.terminate()
+        // Already ended, its final text is simply ignored; otherwise the helper is told to drop it.
+        if !finished { helper?.end(dropping: true) }
+        finished = true
     }
 
     private func stopAudio() {
@@ -280,13 +407,15 @@ struct MicButton: View {
 
     var body: some View {
         let on = dictation.listening == owner
+        let starting = on && dictation.starting
         Button { dictation.toggle(owner, text: $text) } label: {
             Image(systemName: on ? "mic.fill" : "mic").font(.system(size: size))
-                .foregroundStyle(on ? Color.red : Color.secondary)
+                .foregroundStyle(starting ? Color.orange : on ? Color.red : Color.secondary)
                 .symbolEffect(.pulse, isActive: on)
         }
         .buttonStyle(.borderless)
-        .help(on ? "Stop Dictation" : "Dictate (recognized on this Mac). Right-click to choose the speech model.")
+        .help(starting ? "Starting the speech model… Keep talking: what you say now is kept."
+              : on ? "Stop Dictation" : "Dictate (recognized on this Mac). Right-click to choose the speech model.")
         .contextMenu {
             Button("Choose Speech Model…") { dictation.chooseModel(owner, text: $text) }
         }
@@ -351,18 +480,25 @@ struct SpeechModelChooser: View {
             detail: detail, note: note, help: model.languageList) {
             if let progress = catalog.downloading[model.id] {
                 HStack(spacing: 6) {
-                    ProgressView(value: progress).frame(width: 70)
+                    // The helper reports the files' download up to 99%; after that, Core ML prepares the model for
+                    // this Mac's Neural Engine, which takes from seconds to minutes the first time.
+                    if progress >= 0.99 {
+                        ProgressView().controlSize(.small)
+                        Text("Preparing…").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ProgressView(value: progress).frame(width: 70)
+                    }
                     Button { catalog.cancelDownload(model.id) } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.borderless).foregroundStyle(.secondary).help("Stop Downloading")
                 }
             } else if model.installed {
                 HStack(spacing: 6) {
-                    Button("Use") { Dictation.shared.choose(model.id) }
+                    Button("Use") { Dictation.shared.choose(model.id, at: model.path) }
                     Button { catalog.remove(model) } label: { Image(systemName: "trash") }
                         .buttonStyle(.borderless).foregroundStyle(.secondary).help("Move to Trash")
                 }
             } else {
-                Button("Download") { catalog.download(model.id) { Dictation.shared.choose(model.id) } }
+                Button("Download") { catalog.download(model.id) { Dictation.shared.choose(model.id, at: model.path) } }
                     .disabled(!model.runsHere)
             }
         }

@@ -77,3 +77,74 @@ enum SpeechModelTests {
         },
     ]
 }
+
+import AVFoundation
+
+enum SpeechAudioTests {
+    static let all: [Test] = [
+        Test(name: "speech models: microphone audio becomes 16 kHz mono, buffer by buffer, without losing time") {
+            let mic = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+            let converter = AVAudioConverter(from: mic, to: ModelDictation.helperFormat)!
+            var total = 0
+            for chunk in 0..<36 {  // 36 buffers of 4,000 frames: 3 seconds
+                let buffer = AVAudioPCMBuffer(pcmFormat: mic, frameCapacity: 4_000)!
+                buffer.frameLength = 4_000
+                for channel in 0..<2 {
+                    for i in 0..<4_000 { buffer.floatChannelData![channel][i] = sin(Float(chunk * 4_000 + i) * 0.05) * 0.3 }
+                }
+                total += (ModelDictation.samples(buffer, converter: converter, to: ModelDictation.helperFormat)?.count ?? 0) / 4
+            }
+            try expect(abs(total - 48_000) < 480, "3 s at 16 kHz is 48,000 samples, got \(total)")
+        },
+        // Opt-in, with a downloaded model: NEARLOOP_SPEECH_HELPER (the helper), NEARLOOP_SPEECH_MODEL (its id),
+        // NEARLOOP_SPEECH_CLIP (an audio file in any format) and NEARLOOP_SPEECH_EXPECT (its words).
+        Test(name: "speech models: a recording goes through the app's conversion and the helper to its words", timeout: 120) {
+            let env = ProcessInfo.processInfo.environment
+            guard let helper = env["NEARLOOP_SPEECH_HELPER"], let model = env["NEARLOOP_SPEECH_MODEL"],
+                  let clip = env["NEARLOOP_SPEECH_CLIP"], let expected = env["NEARLOOP_SPEECH_EXPECT"] else { return }
+            let file = try AVAudioFile(forReading: URL(fileURLWithPath: clip))
+            let converter = AVAudioConverter(from: file.processingFormat, to: ModelDictation.helperFormat)!
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: helper)
+            process.arguments = ["listen", model, SpeechCatalog.folder.path]
+            let stdin = Pipe(), stdout = Pipe()
+            process.standardInput = stdin
+            process.standardOutput = stdout
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            while file.framePosition < file.length {
+                let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4_096)!
+                try file.read(into: buffer, frameCount: 4_096)
+                if let data = ModelDictation.samples(buffer, converter: converter, to: ModelDictation.helperFormat) {
+                    var count = UInt32(data.count).littleEndian
+                    try stdin.fileHandleForWriting.write(contentsOf: Data(bytes: &count, count: 4) + data)
+                }
+            }
+            // A count of 0 ends the dictation; closing the input then ends the helper.
+            var end = UInt32(0)
+            try stdin.fileHandleForWriting.write(contentsOf: Data(bytes: &end, count: 4))
+            try stdin.fileHandleForWriting.close()
+            let out = String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            let final = out.split(separator: "\n").compactMap { line -> String? in
+                guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                      object["final"] as? Bool == true else { return nil }
+                return object["text"] as? String
+            }.last
+            try expectEqual(final, expected)
+        },
+    ]
+}
+
+enum HelperLinesTests {
+    static let all: [Test] = [
+        Test(name: "speech models: the helper's lines are read whole, even when they arrive in pieces") {
+            let lines = HelperLines(Pipe()) { _ in }
+            try expectEqual(lines.take(Data(#"{"progress":0.5}"#.utf8)).count, 0)
+            let objects = lines.take(Data("\n{\"error\":\"x\"}\n{\"te".utf8))
+            try expectEqual(objects.count, 2)
+            try expectEqual(objects[0]["progress"] as? Double, 0.5)
+            try expectEqual(lines.take(Data("xt\":\"hi\"}\n".utf8)).first?["text"] as? String, "hi")
+        },
+    ]
+}

@@ -3,9 +3,10 @@
 //   nearloop-speech catalog <folder>         the models this helper can run, as JSON: names, languages, download
 //                                            size and popularity from Hugging Face; whether each is in <folder>
 //   nearloop-speech download <id> <folder>   downloads one, printing progress as JSON lines
-//   nearloop-speech listen <id> <folder>     loads one, reads 16 kHz mono Float32 audio on stdin (raw bytes) and
-//                                            prints what was said so far as JSON lines; at the end of input, the
-//                                            final text, then exits
+//   nearloop-speech listen <id> <folder>     loads one and hears dictations, one after another, in frames of
+//                                            16 kHz mono Float32 audio on stdin (see Heard); prints what was said
+//                                            so far as JSON lines, and each dictation's final text; it stays up
+//                                            for the next until the input closes
 //
 // Every line printed is one JSON object: {"progress": 0.4}, {"ready": true}, {"text": "…", "final": false},
 // {"error": "…"}.
@@ -209,35 +210,68 @@ func download(_ id: String, _ folder: URL) async {
     }
 }
 
-/// Audio read from stdin, shared between the reader and the recognizer.
+/// The dictations read from stdin, shared between the reader and the recognizer. The input is a series of frames:
+/// a little-endian UInt32 byte count, then that many bytes of 16 kHz mono Float32 audio. A count of 0 ends the
+/// dictation under way (its final text is written), 0xFFFFFFFF drops it (nothing more is written for it); the end of
+/// the input ends the one under way and then the helper.
 final class Heard: @unchecked Sendable {
+    struct Dictation { var samples: [Float] = []; var ended = false; var dropped = false }
     private let lock = NSLock()
-    private var samples: [Float] = []
-    private var ended = false
+    private var dictations: [Dictation] = [Dictation()]
+    private(set) var closed = false
 
-    func append(_ more: [Float]) { lock.lock(); samples += more; lock.unlock() }
-    func end() { lock.lock(); ended = true; lock.unlock() }
-    var snapshot: (samples: [Float], ended: Bool) { lock.lock(); defer { lock.unlock() }; return (samples, ended) }
+    func append(_ more: [Float]) { lock.lock(); dictations[dictations.count - 1].samples += more; lock.unlock() }
+    func end(dropping: Bool) {
+        lock.lock()
+        dictations[dictations.count - 1].ended = true
+        dictations[dictations.count - 1].dropped = dropping
+        dictations.append(Dictation())
+        lock.unlock()
+    }
+    func close() { lock.lock(); closed = true; lock.unlock() }
+
+    /// Dictation `index` as it stands, and whether the input has closed.
+    func snapshot(_ index: Int) -> (Dictation, closed: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        return (index < dictations.count ? dictations[index] : Dictation(), closed)
+    }
+    /// Lets go of a finished dictation's audio.
+    func release(_ index: Int) { lock.lock(); if index < dictations.count { dictations[index].samples = [] }; lock.unlock() }
+}
+
+/// Reads the frames on stdin into `heard`, until the input closes.
+func readFrames(into heard: Heard) {
+    let input = FileHandle.standardInput
+    var pending = Data()
+    var need: Int?  // bytes of audio the current frame still has to bring
+    while true {
+        let chunk = input.availableData
+        if chunk.isEmpty { heard.close(); return }
+        pending += chunk
+        while true {
+            if need == nil {
+                guard pending.count >= 4 else { break }
+                let count = pending.prefix(4).withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) }
+                pending.removeFirst(4)
+                if count == 0 { heard.end(dropping: false); continue }
+                if count == UInt32.max { heard.end(dropping: true); continue }
+                need = Int(count)
+            }
+            guard let wanted = need, pending.count >= wanted else { break }
+            let whole = wanted / 4 * 4
+            let floats = pending.prefix(whole).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+            pending.removeFirst(wanted)
+            need = nil
+            heard.append(floats)
+        }
+    }
 }
 
 func listen(_ id: String, _ folder: URL) async {
     let version = version(named: id)
     let heard = Heard()
     // Audio arrives from the first moment, while the model loads; it is kept until there is something to hear it.
-    Thread.detachNewThread {
-        let input = FileHandle.standardInput
-        var carry = Data()
-        while true {
-            let chunk = input.availableData
-            if chunk.isEmpty { heard.end(); return }
-            carry += chunk
-            let whole = carry.count / 4 * 4
-            guard whole > 0 else { continue }
-            let floats = carry.prefix(whole).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-            carry.removeFirst(whole)
-            heard.append(floats)
-        }
-    }
+    Thread.detachNewThread { readFrames(into: heard) }
     let manager = AsrManager(config: .default)
     do {
         let models = try await AsrModels.load(from: directory(version, in: folder), version: version)
@@ -247,35 +281,89 @@ func listen(_ id: String, _ folder: URL) async {
     }
     emit(["ready": true])
 
-    // What was said is heard again, whole, as it grows: these models finish a minute of speech in well under a
-    // second, so the latest words show while speaking, and the last pass, at the end, is the text kept.
-    let sampleRate = 16_000
-    var heardUpTo = 0
-    var last = ""
-    while true {
-        let (samples, ended) = heard.snapshot
-        let fresh = samples.count - heardUpTo
-        if !ended && fresh < sampleRate * 6 / 10 {
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            continue
-        }
-        // Under a second of audio is too little to hear; at the end it is sent as nothing said.
-        if samples.count < sampleRate {
-            if ended { emit(["text": "", "final": true]); exit(0) }
-            heardUpTo = samples.count
-            continue
-        }
-        do {
-            var state = TdtDecoderState.make(decoderLayers: version.decoderLayers)
-            let result = try await manager.transcribe(samples, decoderState: &state)
-            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            heardUpTo = samples.count
-            if ended { emit(["text": text, "final": true]); exit(0) }
-            if text != last { emit(["text": text, "final": false]); last = text }
-        } catch {
-            fail(error.localizedDescription)
-        }
+    // What was said is heard again as it grows: these models finish a minute of speech in well under a second, so
+    // the latest words show while speaking. Once the unsettled part passes `settleAfter`, it is cut at its quietest
+    // moment (a pause between words) and the text before the cut is kept; only what follows is heard again, so a
+    // long dictation costs no more per pass than a short one. At the end, the whole recording is heard once more.
+    // Each dictation is numbered ("n", from 0) so the app can tell a late line of an earlier one from its own.
+    let rate = 16_000
+    let settleAfter = rate * 12
+    let wholeUpTo = rate * 60 * 10
+    func hear(_ samples: ArraySlice<Float>) async throws -> String {
+        // A word or two ("Yes.") can take under a second, which the model doesn't hear: it gets a second, padded with
+        // silence. A fifth of a second is too short to hold a word.
+        guard samples.count >= rate / 5 else { return "" }
+        var audio = Array(samples)
+        if audio.count < rate { audio += [Float](repeating: 0, count: rate - audio.count) }
+        var state = TdtDecoderState.make(decoderLayers: version.decoderLayers)
+        let result = try await manager.transcribe(audio, decoderState: &state)
+        return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    var index = 0
+    while true {
+        var settledText = "", settledAt = 0, heardUpTo = 0, last = ""
+        while true {
+            let (dictation, closed) = heard.snapshot(index)
+            let samples = dictation.samples
+            if dictation.dropped { break }
+            // The input closing ends the dictation under way: its text is final, and then there is no more.
+            let ended = dictation.ended || closed
+            if !ended && samples.count - heardUpTo < rate * 6 / 10 {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                continue
+            }
+            do {
+                if ended {
+                    // The whole recording, heard once more in one pass (seconds for many minutes of speech), is the
+                    // most accurate text; past `wholeUpTo`, the settled pieces stand.
+                    let text = samples.count <= wholeUpTo ? try await hear(samples[...])
+                        : joined(settledText, try await hear(samples[settledAt...]))
+                    if !(closed && !dictation.ended && samples.isEmpty) {
+                        emit(["text": text, "final": true, "n": index])
+                    }
+                    if closed && !dictation.ended { exit(0) }
+                    break
+                }
+                if samples.count - settledAt > settleAfter {
+                    let cut = quietest(samples, from: settledAt + rate * 5, to: samples.count - rate * 3)
+                    settledText = joined(settledText, try await hear(samples[settledAt..<cut]))
+                    settledAt = cut
+                }
+                let text = joined(settledText, try await hear(samples[settledAt...]))
+                heardUpTo = samples.count
+                if text != last { emit(["text": text, "final": false, "n": index]); last = text }
+            } catch {
+                fail(error.localizedDescription)
+            }
+        }
+        heard.release(index)
+        index += 1
+    }
+}
+
+/// The middle of the quietest quarter second between `from` and `to`: where a cut falls between words.
+func quietest(_ samples: [Float], from: Int, to: Int) -> Int {
+    let frame = 320, window = 12  // 20 ms frames, a 240 ms window
+    guard to - from > frame * window else { return max(from, min(to, (from + to) / 2)) }
+    var energies: [Float] = []
+    var i = from
+    while i + frame <= to {
+        var sum: Float = 0
+        for j in i..<(i + frame) { sum += samples[j] * samples[j] }
+        energies.append(sum)
+        i += frame
+    }
+    var running = energies.prefix(window).reduce(0, +)
+    var best = running, bestStart = 0
+    for k in window..<energies.count {
+        running += energies[k] - energies[k - window]
+        if running < best { best = running; bestStart = k - window + 1 }
+    }
+    return from + (bestStart + window / 2) * frame
+}
+
+func joined(_ a: String, _ b: String) -> String {
+    a.isEmpty ? b : b.isEmpty ? a : a + " " + b
 }
 
 // MARK: - Main
