@@ -16,7 +16,7 @@ protocol DictationEngine: AnyObject {
 }
 
 enum DictationError: LocalizedError {
-    case microphoneDenied, speechDenied, unavailable, notOnDevice, noMicrophone
+    case microphoneDenied, speechDenied, unavailable, notOnDevice, noMicrophone, modelMissing
 
     var errorDescription: String? {
         switch self {
@@ -25,6 +25,7 @@ enum DictationError: LocalizedError {
         case .unavailable: "Speech recognition isn’t available for your language right now."
         case .notOnDevice: "This Mac can’t recognize speech in your language on the device, and Nearloop doesn’t send your voice online."
         case .noMicrophone: "No microphone was found."
+        case .modelMissing: "The speech model for dictation isn’t on this Mac anymore. Choose one again from the mic button."
         }
     }
 
@@ -44,6 +45,18 @@ enum DictationError: LocalizedError {
 
     /// The field listening now, by the name its button gave; nil when none is.
     @Published private(set) var listening: String?
+    /// The field whose button shows the choice of speech models now; nil when none does.
+    @Published var choosing: String?
+    /// The field to start dictating into once a model is chosen.
+    private var pending: (owner: String, text: Binding<String>)?
+
+    /// The speech model dictation uses: `apple` for macOS's own, else a downloaded one's id; nil until one is chosen.
+    static let choiceKey = "dictationModel"
+    static let apple = "apple"
+    static var choice: String? {
+        get { UserDefaults.standard.string(forKey: choiceKey) }
+        set { UserDefaults.standard.set(newValue, forKey: choiceKey) }
+    }
     private var engine: DictationEngine?
     /// Bumped at each start, so a late word from an earlier session never lands in a field.
     private var session = 0
@@ -56,9 +69,30 @@ enum DictationError: LocalizedError {
         return before + " " + spoken
     }
 
-    /// Starts dictating into `text` for the field named `owner`, or stops if it is listening already.
+    /// Starts dictating into `text` for the field named `owner`, or stops if it is listening already. The first time,
+    /// it shows the speech models to choose from instead.
     func toggle(_ owner: String, text: Binding<String>) {
         if listening == owner { finish(owner); return }
+        guard let choice = Self.choice else { chooseModel(owner, text: text); return }
+        start(owner, text: text, model: choice)
+    }
+
+    /// Shows the speech models to choose from at `owner`'s button; the one chosen then starts dictating there.
+    func chooseModel(_ owner: String, text: Binding<String>) {
+        if listening != nil, let listening { cancel(listening) }
+        pending = (owner, text)
+        choosing = owner
+    }
+
+    /// Makes `model` the one dictation uses and starts dictating into the field that asked.
+    func choose(_ model: String) {
+        Self.choice = model
+        choosing = nil
+        if let pending { start(pending.owner, text: pending.text, model: model) }
+        pending = nil
+    }
+
+    private func start(_ owner: String, text: Binding<String>, model: String) {
         engine?.cancel()
         engine = nil
         listening = owner
@@ -67,9 +101,9 @@ enum DictationError: LocalizedError {
         let before = text.wrappedValue
         Task {
             do {
-                try await Self.authorize()
+                try await Self.authorize(speech: model == Self.apple)
                 guard self.session == current, self.listening == owner else { return }
-                let engine = AppleDictation()
+                let engine: DictationEngine = model == Self.apple ? AppleDictation() : ModelDictation(model)
                 self.engine = engine
                 // The one Dictation lives as long as the app, so these hold it strongly.
                 try engine.start(heard: { spoken in
@@ -105,14 +139,16 @@ enum DictationError: LocalizedError {
         listening = nil
     }
 
-    /// Asks for the microphone and for speech recognition the first time; throws if either was refused.
-    private static func authorize() async throws {
+    /// Asks for the microphone, and for Apple's speech recognition when it is the one used, the first time; throws if
+    /// either was refused.
+    private static func authorize(speech: Bool) async throws {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: break
         case .notDetermined:
             guard await AVCaptureDevice.requestAccess(for: .audio) else { throw DictationError.microphoneDenied }
         default: throw DictationError.microphoneDenied
         }
+        guard speech else { return }
         let status: SFSpeechRecognizerAuthorizationStatus = SFSpeechRecognizer.authorizationStatus() == .notDetermined
             ? await withCheckedContinuation { done in SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) } }
             : SFSpeechRecognizer.authorizationStatus()
@@ -135,6 +171,9 @@ enum DictationError: LocalizedError {
 
 /// Apple's speech recognizer, in the Mac's language, kept on the device: nothing said leaves the Mac.
 final class AppleDictation: DictationEngine {
+    /// Whether the Mac can recognize its language on the device, without sending audio anywhere.
+    static var available: Bool { SFSpeechRecognizer()?.supportsOnDeviceRecognition ?? false }
+
     private let audio = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -193,22 +232,3 @@ final class AppleDictation: DictationEngine {
     }
 }
 
-/// The mic button beside a text field: click to dictate into it, click again to stop.
-struct MicButton: View {
-    /// Which field this is, so only its button shows it listening.
-    let owner: String
-    @Binding var text: String
-    var size: CGFloat = 13
-    @ObservedObject private var dictation = Dictation.shared
-
-    var body: some View {
-        let on = dictation.listening == owner
-        Button { dictation.toggle(owner, text: $text) } label: {
-            Image(systemName: on ? "mic.fill" : "mic").font(.system(size: size))
-                .foregroundStyle(on ? Color.red : Color.secondary)
-                .symbolEffect(.pulse, isActive: on)
-        }
-        .buttonStyle(.borderless)
-        .help(on ? "Stop Dictation" : "Dictate (recognized on this Mac)")
-    }
-}

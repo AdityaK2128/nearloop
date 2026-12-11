@@ -298,6 +298,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             QuickChatHotKey.shared.register()
             Zoom.watchPlusKey()
+        // Audio goes to helpers through pipes (dictation); one that has exited must fail the write, not end the app.
+        signal(SIGPIPE, SIG_IGN)
             await AppStore.shared.bootstrap()
             RemoteAccess.shared.startIfEnabled()
         }

@@ -25,6 +25,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/kapitsa-licenses"
   "$project_dir"/App/*.swift -o "$app/Contents/MacOS/Nearloop"
 cp "$kapitsa_bin" "$app/Contents/MacOS/kapitsa"
 chmod 755 "$app/Contents/MacOS/kapitsa"
+# The mic button's helper for downloaded speech models (Speech/, a Swift package on FluidAudio).
+/usr/bin/swift build -c release --package-path "$project_dir/Speech" >/dev/null
+cp "$project_dir/Speech/.build/release/nearloop-speech" "$app/Contents/MacOS/nearloop-speech"
+chmod 755 "$app/Contents/MacOS/nearloop-speech"
 for notice in LICENSE THIRD_PARTY_NOTICES; do
   [[ -f "$kapitsa_share/$notice" ]] && cp "$kapitsa_share/$notice" "$app/Contents/Resources/kapitsa-licenses/"
 done
@@ -66,5 +70,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 /usr/bin/codesign --force --sign - "$app/Contents/MacOS/kapitsa"
+/usr/bin/codesign --force --sign - "$app/Contents/MacOS/nearloop-speech"
 /usr/bin/codesign --force --sign - --entitlements "$project_dir/Nearloop.entitlements" "$app"
 print "Built $app (Kapitsa: $("$kapitsa_bin" --version 2>/dev/null | head -1))"

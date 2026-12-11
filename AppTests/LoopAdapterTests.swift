@@ -62,3 +62,18 @@ enum DictationTests {
         },
     ]
 }
+
+enum SpeechModelTests {
+    static let all: [Test] = [
+        Test(name: "speech models: the helper's list reads, and languages decide what a model hears") {
+            let json = #"[{"id":"v3","name":"Parakeet TDT 0.6B v3","repo":"r","path":"/p","runsHere":true,"installed":false,"languages":["en","de","fr"],"bytes":483000000,"downloads":9},{"id":"ja","name":"Parakeet 0.6B Japanese","repo":"r","path":"/q","runsHere":true,"installed":true,"languages":["ja"]},{"id":"x","name":"X","repo":"r","path":"/x","runsHere":false,"needs":"macOS 15","installed":false}]"#
+            let models = try JSONDecoder().decode([SpeechModel].self, from: Data(json.utf8))
+            try expectEqual(models.count, 3)
+            try expectEqual(models[0].covers("en"), true)
+            try expectEqual(models[1].covers("en"), false)
+            try expectEqual(models[2].covers("en"), nil)
+            try expectEqual(models[0].languageSummary, "3 languages")
+            try expect(models[1].languageSummary != nil, "one language is named")
+        },
+    ]
+}

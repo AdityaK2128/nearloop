@@ -27,3 +27,4 @@ vendor/
 /tests/
 /benchmarks/
 /docs/*-setup.md
+Speech/.build/

@@ -37,6 +37,7 @@ if [[ -n "$identity" ]]; then
   # Kapitsa was checked to load and serve under the hardened runtime without extra entitlements. The app takes
   # one: the microphone, which the hardened runtime blocks without it (dictation, the mic button in Chat).
   /usr/bin/codesign --force --timestamp --options runtime --sign "$identity" "$app/Contents/MacOS/kapitsa"
+  /usr/bin/codesign --force --timestamp --options runtime --sign "$identity" "$app/Contents/MacOS/nearloop-speech"
   /usr/bin/codesign --force --timestamp --options runtime --entitlements "$project_dir/Nearloop.entitlements" --sign "$identity" "$app"
   /usr/bin/codesign --verify --strict --verbose=2 "$app"
 else
