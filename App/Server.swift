@@ -745,12 +745,8 @@ final class ServerController: ObservableObject {
                     if let model = AppStore.shared.model(at: record.modelPath) {
                         SystemMemory.rememberAllocated(bytes, resident: status.residentTokens, for: model, loop: record.loop)
                     } else {
-                        var measured = Prefs.allocatedMeasured
-                        measured[SystemMemory.measureKey(record.modelPath, loop: record.loop)] = bytes
-                        Prefs.allocatedMeasured = measured
-                        var residents = Prefs.residentMeasured
-                        residents[record.modelPath] = status.residentTokens
-                        Prefs.residentMeasured = residents
+                        SystemMemory.remember(bytes, resident: status.residentTokens,
+                                              key: SystemMemory.measureKey(record.modelPath, loop: record.loop))
                     }
                 }
             }

@@ -116,17 +116,48 @@ enum SystemMemory {
     /// Remembers what the engine allocated for a model, for it and for other builds of the same model; a load with a
     /// loop (`loop`, its label) only for that model with that loop, so it never stands for a plain load.
     static func rememberAllocated(_ bytes: Int64, resident: Int?, for model: LocalModel, loop: String? = nil) {
-        let key = measureKey(model.path, loop: loop)
-        var measured = Prefs.allocatedMeasured
-        measured[key] = bytes
-        Prefs.allocatedMeasured = measured
-        var residents = Prefs.residentMeasured
-        residents[key] = resident
-        Prefs.residentMeasured = residents
+        let (allocated, resident) = remember(bytes, resident: resident, key: measureKey(model.path, loop: loop))
         guard loop == nil else { return }
         var families = Prefs.familyMeasured
-        families[familyKey(model)] = .init(path: model.path, name: model.name, size: model.size, allocated: bytes, resident: resident)
+        families[familyKey(model)] = .init(path: model.path, name: model.name, size: model.size, allocated: allocated, resident: resident)
         Prefs.familyMeasured = families
+    }
+
+    /// How many recent loads of a model its estimate goes by.
+    static let measuredLoads = 5
+
+    /// Adds one load's measurement to the model's recent ones under `key` and keeps their median as its figure:
+    /// what an engine like Splash holds at load depends on the memory free at that moment and the context it was
+    /// loaded with, so the last load alone would move the estimates up and down from one day to the next. A figure
+    /// kept from before there was a history counts as one earlier load. Returns the figures now kept.
+    @discardableResult
+    static func remember(_ bytes: Int64, resident: Int?, key: String) -> (allocated: Int64, resident: Int?) {
+        var history = Prefs.measurementHistory
+        var entry = history[key] ?? Prefs.Measurements(
+            allocated: Prefs.allocatedMeasured[key].map { [$0] } ?? [],
+            resident: Prefs.residentMeasured[key].map { [$0] } ?? [])
+        entry.allocated = Array((entry.allocated + [bytes]).suffix(measuredLoads))
+        if let resident, resident > 0 { entry.resident = Array((entry.resident + [resident]).suffix(measuredLoads)) }
+        history[key] = entry
+        Prefs.measurementHistory = history
+
+        let allocated = median(entry.allocated) ?? bytes
+        let residentTokens = median(entry.resident.map(Int64.init)).map(Int.init)
+        var measured = Prefs.allocatedMeasured
+        measured[key] = allocated
+        Prefs.allocatedMeasured = measured
+        var residents = Prefs.residentMeasured
+        residents[key] = residentTokens
+        Prefs.residentMeasured = residents
+        return (allocated, residentTokens)
+    }
+
+    /// The middle value; with an even count, the mean of the two in the middle.
+    static func median(_ values: [Int64]) -> Int64? {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        let middle = sorted.count / 2
+        return sorted.count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
     }
 
     /// Lends each measured model's figure to the other builds of the same model that have none to go by: a

@@ -48,6 +48,30 @@ enum LoopMeasureTests {
             try expect(SystemMemory.measureKey("/m", loop: "3 passes") != "/m", "looped key differs")
             try expect(SystemMemory.measureKey("/m", loop: "2 passes") != SystemMemory.measureKey("/m", loop: "3 passes"), "per loop")
         },
+        Test(name: "memory estimates: a model's figure is the median of its last 5 loads, so one load doesn't move it") {
+            let key = "/test/steady-\(UUID().uuidString)"
+            let gb: Int64 = 1_073_741_824
+            // A figure from before there was a history counts as one earlier load.
+            var measured = Prefs.allocatedMeasured; measured[key] = 21 * gb; Prefs.allocatedMeasured = measured
+            var kept = SystemMemory.remember(23 * gb, resident: 500_000, key: key)
+            try expectEqual(kept.allocated, 22 * gb)          // median of 21 and 23
+            try expectEqual(kept.resident, 500_000)
+            kept = SystemMemory.remember(21 * gb, resident: 500_000, key: key)
+            try expectEqual(kept.allocated, 21 * gb)          // 21, 21, 23
+            kept = SystemMemory.remember(30 * gb, resident: 100_000, key: key)
+            try expectEqual(kept.allocated, 22 * gb)          // one odd load: 21, 21, 23, 30
+            try expectEqual(kept.resident, 500_000)           // 500k, 500k, 100k
+            for _ in 0..<5 { kept = SystemMemory.remember(25 * gb, resident: 400_000, key: key) }
+            try expectEqual(kept.allocated, 25 * gb)          // only the last 5 count
+            try expectEqual(Prefs.measurementHistory[key]?.allocated.count, 5)
+            try expectEqual(Prefs.allocatedMeasured[key], 25 * gb)
+            try expectEqual(Prefs.residentMeasured[key], 400_000)
+            // A load that reports no resident figure keeps the ones before.
+            kept = SystemMemory.remember(25 * gb, resident: nil, key: key)
+            try expectEqual(kept.resident, 400_000)
+            try expectEqual(SystemMemory.median([3, 1, 2]), 2)
+            try expectEqual(SystemMemory.median([]), nil)
+        },
     ]
 }
 

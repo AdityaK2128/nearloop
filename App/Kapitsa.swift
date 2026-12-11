@@ -59,15 +59,22 @@ enum Prefs {
         set { defaults.set(newValue, forKey: "loadRefusals") }
     }
     /// KV-cache bytes per token Kapitsa reported when each model last loaded, by model path.
-    /// The memory an engine that reports it (Splash) allocated for each model when it last loaded, in bytes.
+    /// The memory an engine that reports it (Splash) allocates for each model, in bytes: the median of its recent
+    /// loads (`measurementHistory`), so one load that found more or less memory free doesn't move every estimate.
     static var allocatedMeasured: [String: Int64] {
         get { ((defaults.dictionary(forKey: "allocatedBytes") as? [String: NSNumber]) ?? [:]).mapValues(\.int64Value) }
         set { defaults.set(newValue.mapValues { NSNumber(value: $0) }, forKey: "allocatedBytes") }
     }
-    /// Tokens of context the engine said it can keep in memory for each model, when it last loaded.
+    /// Tokens of context the engine says it can keep in memory for each model: the median of its recent loads.
     static var residentMeasured: [String: Int] {
         get { (defaults.dictionary(forKey: "residentTokens") as? [String: Int]) ?? [:] }
         set { defaults.set(newValue, forKey: "residentTokens") }
+    }
+    struct Measurements: Codable, Equatable { var allocated: [Int64] = []; var resident: [Int] = [] }
+    /// What each model's recent loads measured, latest last, by the same keys as `allocatedMeasured`.
+    static var measurementHistory: [String: Measurements] {
+        get { defaults.data(forKey: "measurementHistory").flatMap { try? JSONDecoder().decode([String: Measurements].self, from: $0) } ?? [:] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "measurementHistory") }
     }
     struct FamilyMeasurement: Codable { let path: String; let name: String; let size: Int64; let allocated: Int64; var resident: Int? }
     /// The latest such measurement of each model (family and format), for its other builds.
