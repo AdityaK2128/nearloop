@@ -76,18 +76,44 @@ struct SpeechModel: Codable, Identifiable, Equatable {
         ordered.first { $0.runsHere && $0.covers(Self.language) == true }?.id
     }
 
+    /// The last list read with Hugging Face's facts, shown at once the next time and kept for when it can't be reached.
+    nonisolated static var saved: URL { folder.appendingPathComponent("models.json") }
+
     func load() {
         guard !loading else { return }
         guard let helper = Self.helper else { problem = "This build of Nearloop doesn’t include the speech models."; return }
+        if models.isEmpty, let data = try? Data(contentsOf: Self.saved),
+           let earlier = try? JSONDecoder().decode([SpeechModel].self, from: data) {
+            models = earlier
+        }
         loading = true
         problem = nil
+        let earlier = models
         Task.detached {
             let result = Self.run(helper, ["catalog", Self.folder.path])
-            let models = result.flatMap { try? JSONDecoder().decode([SpeechModel].self, from: $0) }
+            let fresh = result.flatMap { try? JSONDecoder().decode([SpeechModel].self, from: $0) }
+            let models = fresh.map { Self.filling($0, from: earlier) }
+            if let models, let data = try? JSONEncoder().encode(models) {
+                try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+                try? data.write(to: Self.saved, options: .atomic)
+            }
             await MainActor.run {
                 self.loading = false
-                if let models { self.models = models } else { self.problem = "Couldn’t list the speech models." }
+                if let models { self.models = models } else if self.models.isEmpty { self.problem = "Couldn’t list the speech models." }
             }
+        }
+    }
+
+    /// `fresh`, with what Hugging Face said last time where it couldn't be asked now (offline): languages,
+    /// popularity and size. What is on this Mac always comes from `fresh`.
+    nonisolated static func filling(_ fresh: [SpeechModel], from earlier: [SpeechModel]) -> [SpeechModel] {
+        fresh.map { model in
+            guard let old = earlier.first(where: { $0.id == model.id }) else { return model }
+            var model = model
+            model.languages = model.languages ?? old.languages
+            model.downloads = model.downloads ?? old.downloads
+            model.bytes = model.bytes ?? old.bytes
+            return model
         }
     }
 

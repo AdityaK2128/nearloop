@@ -148,3 +148,18 @@ enum HelperLinesTests {
         },
     ]
 }
+
+enum SpeechCatalogTests {
+    static let all: [Test] = [
+        Test(name: "speech models: offline, the list keeps what Hugging Face said last time, and what is on the Mac now") {
+            let earlier = [SpeechModel(id: "v3", name: "V3", repo: "r", path: "/p", runsHere: true, installed: false,
+                                       languages: ["en"], downloads: 9, bytes: 100)]
+            let offline = [SpeechModel(id: "v3", name: "V3", repo: "r", path: "/p", runsHere: true, installed: true, installedBytes: 120)]
+            let merged = SpeechCatalog.filling(offline, from: earlier)
+            try expectEqual(merged[0].bytes, 100)
+            try expectEqual(merged[0].languages ?? [], ["en"])
+            try expectEqual(merged[0].installed, true)
+            try expectEqual(merged[0].installedBytes, 120)
+        },
+    ]
+}

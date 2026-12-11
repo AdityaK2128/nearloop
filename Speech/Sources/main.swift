@@ -118,7 +118,7 @@ func installed(_ version: AsrModelVersion, in folder: URL) -> Bool {
 
 func json(_ url: String) async -> Any? {
     guard let url = URL(string: url) else { return nil }
-    var request = URLRequest(url: url, timeoutInterval: 20)
+    var request = URLRequest(url: url, timeoutInterval: 8)
     request.setValue("nearloop-speech", forHTTPHeaderField: "User-Agent")
     guard let (data, response) = try? await URLSession.shared.data(for: request),
           (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
