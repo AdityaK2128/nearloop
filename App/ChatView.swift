@@ -657,12 +657,22 @@ private func copy(_ text: String) {
 
 // MARK: - Composer
 
+/// What is typed and attached in Chat's message box, kept outside the view: zooming (⌘+, ⌘−) rebuilds the window,
+/// and the message being written stays.
+@MainActor final class ComposerDraft: ObservableObject {
+    static let shared = ComposerDraft()
+    @Published var text = ""
+    @Published var images: [Data] = []
+    @Published var files: [ChatFile] = []
+}
+
 private struct Composer: View {
     @ObservedObject var chat: ChatStore
     @ObservedObject var server = ServerController.shared
-    @State private var draft = ""
-    @State private var images: [Data] = []
-    @State private var files: [ChatFile] = []
+    @ObservedObject private var kept = ComposerDraft.shared
+    private var draft: String { get { kept.text } nonmutating set { kept.text = newValue } }
+    private var images: [Data] { get { kept.images } nonmutating set { kept.images = newValue } }
+    private var files: [ChatFile] { get { kept.files } nonmutating set { kept.files = newValue } }
     /// Documents being read now, and the last one that couldn't be.
     @State private var reading = 0
     @State private var fileError: String?
@@ -707,13 +717,13 @@ private struct Composer: View {
                     Text("Message").font(.body).foregroundStyle(.tertiary).padding(.horizontal, 5).padding(.vertical, 6).allowsHitTesting(false)
                 }
                 // Images dropped or pasted into the field become attachments (ComposerEditor); Return sends.
-                ComposerEditor(text: $draft, focus: focus, onSend: send, onImages: { images += $0 }, onFiles: { $0.forEach(read) })
+                ComposerEditor(text: $kept.text, focus: focus, onSend: send, onImages: { images += $0 }, onFiles: { $0.forEach(read) })
                     .padding(.vertical, 6)
             }
             .frame(minHeight: 34, maxHeight: 200).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button { attach() } label: { Image(systemName: "paperclip") }.buttonStyle(.borderless).help("Attach Images or Documents")
-                MicButton(owner: "chat", text: $draft)
+                MicButton(owner: "chat", text: $kept.text)
                 Button { chat.webSearch.toggle() } label: { Chip(title: "Search", symbol: "globe", on: chat.webSearch) }
                     .buttonStyle(.plain).help("Let the model search the web, read pages and find images (\(WebSearch.provider.title))")
                 ThinkingMenu(chat: chat)

@@ -161,6 +161,12 @@ final class ComposerTextView: NSTextView {
         return super.performDragOperation(sender)
     }
 
+    /// Paste stays on for an image alone: a plain-text view turns it off when the clipboard holds no text.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), isEditable, hasImages(.general) { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+
     override func paste(_ sender: Any?) {
         // Text wins over a picture that comes with it; an image file or image data alone is attached.
         if hasImages(.general, textWins: true), takeImages(from: .general, textWins: true) { return }
