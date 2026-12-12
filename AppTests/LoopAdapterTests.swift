@@ -187,3 +187,31 @@ enum SpeechCatalogTests {
         },
     ]
 }
+
+enum ChatThinkingTests {
+    static let all: [Test] = [
+        Test(name: "chat thinking: the menu offers the model's own levels, and a level it lacks becomes the nearest") {
+            let levels = ThinkingOptions(levels: ["low", "high", "xhigh"])
+            try expectEqual(ChatThinking.choices(levels), ["none", "auto", "low", "high", "xhigh"])
+            try expectEqual(ChatThinking.choices(ThinkingOptions(levels: [])), ["none", "auto", "high"])
+            try expectEqual(ChatThinking.title("high", ThinkingOptions(levels: [])), "On")
+            try expectEqual(ChatThinking.title("xhigh", levels), "Extra High")
+            try expectEqual(ChatThinking.resolve("medium", levels), "low")        // equally near: the lower
+            try expectEqual(ChatThinking.resolve("max", levels), "xhigh")
+            try expectEqual(ChatThinking.resolve("xhigh", ThinkingOptions(levels: ["low", "medium", "high"])), "high")
+            try expectEqual(ChatThinking.resolve("none", levels), "none")
+            try expectEqual(ChatThinking.migrated("off"), "none")
+            try expectEqual(ChatThinking.migrated("high"), "high")
+        },
+        Test(name: "chat thinking: a request asks for exactly what was picked") {
+            try expectEqual(ChatThinking.fields("high", thinks: true)["reasoning_effort"] as? String, "high")
+            try expect(ChatThinking.fields("high", thinks: true)["chat_template_kwargs"] == nil, "no switch beside a level")
+            try expectEqual(ChatThinking.fields("none", thinks: false)["reasoning_effort"] as? String, "none")
+            let auto = ChatThinking.fields("auto", thinks: true)
+            try expect(auto["reasoning_effort"] == nil, "Auto leaves the effort to the template")
+            try expectEqual((auto["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"], true)
+            try expectEqual(ChatThinking.thinks("none", about: nil), false)
+            try expectEqual(ChatThinking.thinks("low", about: nil), true)
+        },
+    ]
+}

@@ -176,8 +176,8 @@ private struct ServerCard: View {
         .help("The context the next load uses. Larger holds longer conversations and takes more memory.")
     }
 
-    /// The thinking every app's requests get with this model, for a model whose thinking can be set: Nearloop sets
-    /// it on each request as it passes, so a change applies to the next request, loaded or not.
+    /// The thinking the agents' and other apps' requests get with this model, for a model whose thinking can be set:
+    /// Nearloop sets it on each request as it passes, so a change applies to the next request, loaded or not.
     @ViewBuilder private func thinkingPicker(_ model: LocalModel) -> some View {
         if let options = Thinking.options(for: model) {
             let choice = Binding<String>(get: {
@@ -189,7 +189,7 @@ private struct ServerCard: View {
                 ForEach(Thinking.choices(options), id: \.self) { Text(Thinking.label($0, options)).tag($0) }
             }
             .labelsHidden().fixedSize()
-            .help("How much the model thinks before answering, for every app at once, including apps with no setting of their own. App Decides leaves it to each app. Takes effect on the next request; no reload.")
+            .help("How much the model thinks before answering for coding agents and other apps, including apps with no setting of their own. App Decides leaves it to each app. Nearloop’s Chat has its own Think menu. Takes effect on the next request; no reload.")
         }
     }
 

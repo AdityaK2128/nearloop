@@ -475,7 +475,7 @@ async function refreshState() {
     : model.name ? model.name : model.phase === 'external' ? 'Server on the Mac' : state.defaultModel ? `${state.defaultModel} loads when you send` : 'No model';
   $('#search').setAttribute('aria-pressed', String(state.webSearch));
   const select = $('#thinking');
-  if (select.options.length !== state.thinkingLevels.length) {
+  if ([...select.options].map(o => o.value).join() !== state.thinkingLevels.map(l => l.id).join()) {
     select.innerHTML = state.thinkingLevels.map(l => `<option value="${esc(l.id)}">Think: ${esc(l.title)}</option>`).join('');
   }
   select.value = state.thinking;

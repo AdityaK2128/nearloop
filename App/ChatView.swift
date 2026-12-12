@@ -872,23 +872,28 @@ struct Chip: View {
     }
 }
 
-/// Off, Auto, Medium or High, from a menu on the Think chip.
+/// Off, Auto or one of the model's own thinking levels (`ChatThinking`), from a menu on the Think chip.
 struct ThinkingMenu: View {
     @ObservedObject var chat: ChatStore
+    @ObservedObject private var server = ServerController.shared
+    @ObservedObject private var store = AppStore.shared
 
     var body: some View {
+        let options = chat.thinkingOptions
+        let choice = chat.thinkingChoice
         Menu {
-            Picker("Thinking", selection: $chat.thinking) {
-                ForEach(ThinkingLevel.allCases) { level in
-                    Text("\(level.title) — \(level.detail)").tag(level)
+            Picker("Thinking", selection: Binding(get: { choice }, set: { chat.thinking = $0 })) {
+                ForEach(ChatThinking.choices(options), id: \.self) { level in
+                    Text("\(ChatThinking.title(level, options)) — \(ChatThinking.detail(level, options))").tag(level)
                 }
             }.pickerStyle(.inline)
         } label: {
-            // Words and a chevron only: filled while the model thinks (Auto, Medium, High), quiet when Off, as Search.
-            Chip(title: chat.thinking == .off ? "Think" : "Think: \(chat.thinking.title)", on: chat.thinking != .off, trailing: "chevron.down")
+            // Words and a chevron only: filled while the model thinks, quiet when Off, as Search.
+            Chip(title: choice == ChatThinking.off ? "Think" : "Think: \(ChatThinking.title(choice, options))",
+                 on: choice != ChatThinking.off, trailing: "chevron.down")
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help("How much the model reasons before answering")
+        .help("How much the model thinks before answering in Chat. The levels are the model’s own. Home’s Agent Thinking doesn’t change it.")
     }
 }
 

@@ -10,6 +10,10 @@ import Network
 /// (`ServerController.restart`) while this keeps listening: requests wait for the new engine, and one the old engine
 /// went away from before answering goes to the new one.
 final class Gateway: @unchecked Sendable {
+    /// Sent by Nearloop's own chats, which set their thinking themselves: Home's thinking level (for the agents and
+    /// other apps) leaves their requests as they are. Not passed on to the engine.
+    static let ownThinkingHeader = "X-Nearloop-Thinking"
+
     let port: Int
     let network: Bool
     private let host: any GatewayHost
@@ -155,7 +159,9 @@ final class Gateway: @unchecked Sendable {
                 counted = true
             }
         }
-        if request.method == "POST", !request.chunked, HTTPRequest.thinkingPaths.contains(path),
+        let ownThinking = request.header(Self.ownThinkingHeader) != nil
+        request.headers.removeAll { $0.name.caseInsensitiveCompare(Self.ownThinkingHeader) == .orderedSame }
+        if request.method == "POST", !request.chunked, !ownThinking, HTTPRequest.thinkingPaths.contains(path),
            let level = await controller.thinkingLevel {
             request.setThinking(level, path: path)
         }

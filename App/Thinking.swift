@@ -7,9 +7,9 @@ struct ThinkingOptions: Equatable {
     let levels: [String]
 }
 
-/// The thinking level Home sets for a model, which Nearloop gives every request on its way to the engine
-/// (`HTTPRequest.setThinking`), whatever the app asked: "auto" leaves each app's own, "none" turns thinking off,
-/// and an effort name sets that effort.
+/// The thinking level Home sets for a model, which Nearloop gives the requests of coding agents and other apps on
+/// their way to the engine (`HTTPRequest.setThinking`), whatever the app asked: "auto" leaves each app's own, "none"
+/// turns thinking off, and an effort name sets that effort. Nearloop's own chats set theirs (`ChatThinking`).
 enum Thinking {
     static let auto = "auto"
     static let off = "none"
@@ -37,12 +37,12 @@ enum Thinking {
 
     static func label(_ level: String, _ options: ThinkingOptions) -> String {
         switch level {
-        case auto: return "Thinking: App Decides"
-        case off: return "Thinking Off"
+        case auto: return "Agent Thinking: App Decides"
+        case off: return "Agent Thinking: Off"
         default:
-            if options.levels.isEmpty { return "Thinking On" }
+            if options.levels.isEmpty { return "Agent Thinking: On" }
             let names = ["minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra High", "max": "Max"]
-            return "Thinking: " + (names[level] ?? level.capitalized)
+            return "Agent Thinking: " + (names[level] ?? level.capitalized)
         }
     }
 

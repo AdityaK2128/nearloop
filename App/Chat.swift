@@ -2,35 +2,60 @@ import AppKit
 import CryptoKit
 import Foundation
 
-/// How much the model reasons before it answers. Kapitsa switches a model's thinking on or off; the levels
-/// above that are guidance in the system prompt (measured: High about twice Medium's reasoning on Ornith 9B)
-/// plus reasoning_effort, which models that support it (Dory) read directly.
-enum ThinkingLevel: String, CaseIterable, Identifiable {
-    case off, auto, medium, high
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .off: return "Off"
-        case .auto: return "Auto"
-        case .medium: return "Medium"
-        case .high: return "High"
-        }
+/// How much the model thinks in Nearloop's own chats (Chat, Quick Chat, Remote Chat): Off, Auto, or one of the
+/// levels the model's own files offer (`Thinking.options`), the same ones Home offers the agents. Home's setting
+/// leaves these chats alone (`Gateway`), so what is picked here is what the model does.
+enum ChatThinking {
+    static let off = Thinking.off
+    static let auto = Thinking.auto
+    /// Efforts from least to most, to find the nearest when a model doesn't offer the one picked before.
+    static let order = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+    /// The choices for a model, in order; a model whose thinking only turns on and off gets On, and one whose files
+    /// say nothing (or no model yet) gets On as well, which asks for thinking in the fields every engine reads.
+    static func choices(_ options: ThinkingOptions?) -> [String] {
+        let levels = options?.levels ?? []
+        return [off, auto] + (levels.isEmpty ? [Thinking.on] : levels)
     }
-    var detail: String {
-        switch self {
-        case .off: return "Answers straight away"
-        case .auto: return "Thinks when the question needs it"
-        case .medium: return "Thinks briefly first"
-        case .high: return "Thinks it through and checks its work"
+
+    /// The choice picked, as the model offers it: itself, or the nearest of its levels.
+    static func resolve(_ picked: String, _ options: ThinkingOptions?) -> String {
+        let offered = choices(options)
+        if offered.contains(picked) { return picked }
+        let levels = Array(offered.dropFirst(2))
+        guard let rank = order.firstIndex(of: picked) else { return levels.last ?? auto }
+        return levels.min { abs((order.firstIndex(of: $0) ?? rank) - rank) < abs((order.firstIndex(of: $1) ?? rank) - rank) } ?? auto
+    }
+
+    static func title(_ choice: String, _ options: ThinkingOptions?) -> String {
+        switch choice {
+        case off: return "Off"
+        case auto: return "Auto"
+        default:
+            if (options?.levels ?? []).isEmpty { return "On" }
+            let names = ["minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra High", "max": "Max"]
+            return names[choice] ?? choice.capitalized
         }
     }
 
-    /// Auto: think for questions that need reasoning, answer quick ones straight away.
-    func thinks(about message: ChatMessage?) -> Bool {
-        switch self {
-        case .off: return false
-        case .medium, .high: return true
-        case .auto:
+    static func detail(_ choice: String, _ options: ThinkingOptions?) -> String {
+        switch choice {
+        case off: return "Answers straight away"
+        case auto: return "Thinks when the question needs it"
+        default:
+            let levels = options?.levels ?? []
+            guard levels.count > 1, let index = levels.firstIndex(of: choice) else { return "Thinks before answering" }
+            if index == 0 { return "Thinks briefly first" }
+            if index == levels.count - 1 { return "Thinks longest and checks its work" }
+            return "Thinks it through"
+        }
+    }
+
+    /// Whether the model thinks for this message: always for a level, never Off; Auto, for questions that need reasoning.
+    static func thinks(_ choice: String, about message: ChatMessage?) -> Bool {
+        switch choice {
+        case off: return false
+        case auto:
             guard let message else { return false }
             let text = message.text.lowercased()
             if !message.images.isEmpty || !(message.files ?? []).isEmpty || text.count > 280 || text.contains("```") { return true }
@@ -39,23 +64,21 @@ enum ThinkingLevel: String, CaseIterable, Identifiable {
                              "plan", "design", "solve", "prove", "calculate", "debug", "fix", "optimi", "analy", "step by step", "should i",
                              "pros and cons", "trade-off", "tradeoff", "write a", "code", "function", "algorithm", "reason", "evaluate"]
             return reasoning.contains { text.contains($0) }
+        default: return true
         }
     }
 
-    var effort: String? {
-        switch self {
-        case .medium: return "medium"
-        case .high: return "high"
-        default: return nil
-        }
+    /// The request's thinking fields for a choice, in the ones both engines read: reasoning_effort decides
+    /// (a template switch beside it would outrank it), and Auto's thinking leaves the effort to the template.
+    static func fields(_ choice: String, thinks: Bool) -> [String: Any] {
+        if !thinks { return ["reasoning_effort": off, "chat_template_kwargs": ["enable_thinking": false]] }
+        if choice == auto { return ["chat_template_kwargs": ["enable_thinking": true]] }
+        return ["reasoning_effort": choice]
     }
 
-    var guidance: String? {
-        switch self {
-        case .medium: return "Think briefly before answering: keep your reasoning short and focused, a few sentences."
-        case .high: return "Think carefully and thoroughly before answering: work through the problem step by step, consider alternatives and check your work."
-        default: return nil
-        }
+    /// What was saved before levels came from the model: Off was "off".
+    static func migrated(_ saved: String?) -> String? {
+        saved == "off" ? off : saved
     }
 }
 
@@ -175,7 +198,16 @@ final class ChatStore: ObservableObject {
     /// The conversation the Quick Chat window shows; it stays in the history like any other.
     @Published var quickID: UUID?
     @Published var webSearch: Bool { didSet { Prefs.defaults.set(webSearch, forKey: "chatWebSearch") } }
-    @Published var thinking: ThinkingLevel { didSet { Prefs.defaults.set(thinking.rawValue, forKey: "chatThinkingLevel") } }
+    /// The thinking picked for the chats (`ChatThinking`): Off, Auto or a level; `thinkingChoice` is it as the model offers it.
+    @Published var thinking: String { didSet { Prefs.defaults.set(thinking, forKey: "chatThinkingLevel") } }
+
+    /// The model the chats talk to: the loaded one, or the one that loads when a message is sent.
+    var chatModel: LocalModel? {
+        if let path = ServerController.shared.record?.modelPath, let model = AppStore.shared.model(at: path) { return model }
+        return AppStore.shared.agentModel
+    }
+    var thinkingOptions: ThinkingOptions? { chatModel.flatMap(Thinking.options(for:)) }
+    var thinkingChoice: String { ChatThinking.resolve(thinking, thinkingOptions) }
 
     private var task: Task<Void, Never>?
     /// Tool rounds per reply; the last round offers no tools, so the model has to answer.
@@ -204,8 +236,8 @@ final class ChatStore: ObservableObject {
     private init() {
         webSearch = Prefs.defaults.object(forKey: "chatWebSearch") as? Bool ?? true
         // The earlier on/off switch carries over: off stays off, on becomes Auto.
-        thinking = ThinkingLevel(rawValue: Prefs.defaults.string(forKey: "chatThinkingLevel") ?? "")
-            ?? ((Prefs.defaults.object(forKey: "chatThinking") as? Bool) == false ? .off : .auto)
+        thinking = ChatThinking.migrated(Prefs.defaults.string(forKey: "chatThinkingLevel"))
+            ?? ((Prefs.defaults.object(forKey: "chatThinking") as? Bool) == false ? ChatThinking.off : ChatThinking.auto)
         // Chats (with their images) are read off the main thread, so opening Chat or Quick Chat doesn't stall.
         Task {
             let loaded = await Task.detached { Self.readAll() }.value
@@ -784,7 +816,6 @@ final class ChatStore: ObservableObject {
         // so only the answered ones are sent.
         let answered = Set(conversation.messages.compactMap { $0.role == .tool ? $0.toolCallID : nil })
         var system = systemPrompt(tools: tools, finishing: finishing, searchFailed: searchFailed)
-        if thinks, let guidance = thinking.guidance { system += "\n\n" + guidance }
         var messages: [[String: Any]] = [["role": "system", "content": system]]
         for message in conversation.messages {
             switch message.role {
@@ -819,7 +850,8 @@ final class ChatStore: ObservableObject {
     /// Streams one response from Kapitsa into the message; returns the tool calls it asked for.
     private func stream(_ id: UUID, into messageID: UUID, tools: Bool, finishing: Bool = false, searchFailed: Bool = false) async throws -> [ChatToolCall] {
         guard let conversation = conversations.first(where: { $0.id == id }) else { return [] }
-        let thinks = thinking.thinks(about: conversation.messages.last { $0.role == .user })
+        let choice = thinkingChoice
+        let thinks = ChatThinking.thinks(choice, about: conversation.messages.last { $0.role == .user })
         // The whole request must fit the model's context with room left for the reply.
         let (fitted, shortened) = Self.fit(requestMessages(conversation, tools: tools, thinks: thinks, finishing: finishing, searchFailed: searchFailed),
                                            context: Self.contextTokens, tools: tools)
@@ -833,14 +865,15 @@ final class ChatStore: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Nearloop/\(Updater.currentVersion)", forHTTPHeaderField: "User-Agent")
         if !server.apiKey.isEmpty { request.setValue("Bearer \(server.apiKey)", forHTTPHeaderField: "Authorization") }
+        // Nearloop's own chats set their thinking themselves; Home's level is for the other apps.
+        request.setValue("chat", forHTTPHeaderField: Gateway.ownThinkingHeader)
         var body: [String: Any] = [
             "model": server.record?.apiId ?? "local",
             "messages": fitted,
             "stream": true,
             "stream_options": ["include_usage": true],
-            "chat_template_kwargs": ["enable_thinking": thinks],
         ]
-        if thinks, let effort = thinking.effort { body["reasoning_effort"] = effort }
+        body.merge(ChatThinking.fields(choice, thinks: thinks)) { $1 }
         if tools { body["tools"] = WebSearch.tools }
         // The last round sends no tools: its request has no tool traffic left in it (see answerMessages).
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -925,7 +958,6 @@ final class ChatStore: ObservableObject {
     /// it reads, it answers.
     private func answerMessages(_ conversation: Conversation, thinks: Bool, searchFailed: Bool) -> [[String: Any]] {
         var system = "You are a helpful assistant running privately on the user’s Mac in Nearloop. It is \(Self.today) (\(TimeZone.current.identifier)). Format answers in Markdown."
-        if thinks, let guidance = thinking.guidance { system += "\n\n" + guidance }
         var messages: [[String: Any]] = [["role": "system", "content": system]]
         let lastUser = conversation.messages.lastIndex { $0.role == .user } ?? conversation.messages.count
         // Earlier turns: what the user asked and what was answered, without the tool traffic.

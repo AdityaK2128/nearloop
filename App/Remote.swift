@@ -536,7 +536,7 @@ final class RemoteAccess: ObservableObject {
         case ("POST", "settings"):
             let body = Self.object(request.body)
             if let on = body["webSearch"] as? Bool { chat.webSearch = on }
-            if let level = (body["thinking"] as? String).flatMap(ThinkingLevel.init(rawValue:)) { chat.thinking = level }
+            if let level = body["thinking"] as? String, ChatThinking.choices(chat.thinkingOptions).contains(level) { chat.thinking = level }
             return .json(state(device))
         case ("POST", "model"):
             return await loadModel(Self.object(request.body)["id"] as? String ?? "")
@@ -740,8 +740,13 @@ final class RemoteAccess: ObservableObject {
             "readsImages": chat.imageSupport() as Any,
             "imageSidecar": ImageSidecar.enabled,
             "webSearch": chat.webSearch,
-            "thinking": chat.thinking.rawValue,
-            "thinkingLevels": ThinkingLevel.allCases.map { ["id": $0.rawValue, "title": $0.title, "detail": $0.detail] },
+            "thinking": chat.thinkingChoice,
+            "thinkingLevels": { () -> [[String: String]] in
+                let options = chat.thinkingOptions
+                return ChatThinking.choices(options).map {
+                    ["id": $0, "title": ChatThinking.title($0, options), "detail": ChatThinking.detail($0, options)]
+                }
+            }(),
             "health": statusJSON(),
             "link": { () -> [String: Any] in
                 let link = device.lastLink.flatMap(RemoteLink.init(rawValue:)) ?? .network
