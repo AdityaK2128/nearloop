@@ -24,7 +24,7 @@ struct ComposerEditor: NSViewRepresentable {
         let view = ComposerTextView()
         view.delegate = context.coordinator
         view.coordinator = context.coordinator
-        view.font = NSFont.preferredFont(forTextStyle: .body)
+        view.font = Zoom.nsFont(.body)  // at the app's zoom; the window is rebuilt when it changes
         view.textColor = .labelColor
         view.drawsBackground = false
         view.isRichText = false

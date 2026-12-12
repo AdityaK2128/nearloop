@@ -38,9 +38,12 @@ enum Zoom {
     }
 
     /// A text style at the size and weight macOS gives it, times the zoom.
-    static func font(_ style: NSFont.TextStyle) -> Font {
+    static func font(_ style: NSFont.TextStyle) -> Font { Font(nsFont(style)) }
+
+    /// The same, for AppKit views (Chat's message box).
+    static func nsFont(_ style: NSFont.TextStyle) -> NSFont {
         let base = NSFont.preferredFont(forTextStyle: style)
-        return Font(NSFont(descriptor: base.fontDescriptor, size: base.pointSize * scale) ?? base)
+        return NSFont(descriptor: base.fontDescriptor, size: base.pointSize * scale) ?? base
     }
 
     /// The system font at a size, times the zoom, in a design.
