@@ -910,7 +910,10 @@ struct ImagesSettings: View {
 struct SplashEngineSection: View {
     @ObservedObject private var updater = SplashUpdater.shared
     @AppStorage("keepSplashUpdated") private var keepUpdated = true
+    @ObservedObject private var installer = SplashEngineInstaller.shared
     @State private var busy: String?
+    @State private var confirmRemove = false
+    @State private var engineBytes: Int64 = 0
 
     var body: some View {
         Section {
@@ -949,6 +952,22 @@ struct SplashEngineSection: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                if SplashUpdate.install(of: runtime) == .nearloop {
+                    LabeledContent("On Disk", value: engineBytes > 0 ? ByteCountFormatter.string(fromByteCount: engineBytes, countStyle: .file) : "…")
+                    HStack {
+                        if installer.working, installer.step == "Removing…" { ProgressView().controlSize(.small); Text("Removing…").foregroundStyle(.secondary) }
+                        if let problem = installer.problem, !installer.working { Text(problem).foregroundStyle(.orange) }
+                        Spacer()
+                        Button("Remove Splash Engine…") { confirmRemove = true }.disabled(installer.working || updater.updating)
+                    }
+                }
+                if let notices = notices(runtime) {
+                    HStack {
+                        Text("Splash is open source under the Apache 2.0 licence.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Show Licence") { NSWorkspace.shared.activateFileViewerSelecting(notices) }
+                    }
+                }
                 if updater.families.isEmpty {
                     Text("This Splash doesn’t run on this Mac, so its models aren’t offered.").foregroundStyle(.orange)
                 } else {
@@ -958,19 +977,27 @@ struct SplashEngineSection: View {
                 }
             } else {
                 LabeledContent("Splash", value: "Not installed")
+                SplashInstallControls()
             }
         } header: {
             Text("Splash")
         } footer: {
             Text(updater.runtime == nil
-                 ? "Splash is an optional second engine (github.com/incoai/splash). Install the Splash app or run brew install incoai/tap/splash, install a model in it, then refresh the Library."
-                 : "Models of these families run with Splash. One appears in the Library under Splash once it is installed in Splash: install it in the Splash app, or run splash serve --model OWNER/REPO:VARIANT once, then refresh the Library. Nearloop asks GitHub for Splash's latest release when it opens and once a day. With Keep Splash Up to Date on, a newer Splash installs by itself when no Splash model is loaded, nothing else is running Splash and the Splash app is closed; Home says when it has. Otherwise Home offers it. Update installs it the way this Splash was installed: for the app, the release's disk image, checked against the release's checksums and installed only if it is Splash, newer and signed by the same developer (the old copy goes to the Trash; a running Splash is quit and opened again); for Homebrew, brew upgrade.")
+                 ? "Splash is an optional second engine (github.com/incoai/splash). Nearloop can install its engine, the standalone one each Splash release publishes, checked against the release's checksum and kept in Nearloop's own folder. The Splash app or Homebrew's splash work too, if you have one."
+                 : "Models of these families run with Splash. Download them in Discover › Splash; ones installed with the Splash app or splash serve appear in the Library too. Nearloop asks GitHub for Splash's latest release when it opens and once a day. With Keep Splash Up to Date on, a newer Splash installs by itself when no Splash model is loaded, nothing else is running Splash and the Splash app is closed; Home says when it has. Otherwise Home offers it. Update installs it the way this Splash was installed: for the engine Nearloop installed, the release's engine, checked against its checksum and switched to only once it starts (the older one is deleted, your models stay); for the app, the release's disk image, checked against the release's checksums and installed only if it is Splash, newer and signed by the same developer (the old copy goes to the Trash; a running Splash is quit and opened again); for Homebrew, brew upgrade.")
                 .foregroundStyle(.secondary)
         }
         .task {
             if !updater.looked { await updater.look() }
             if updater.check == nil, !updater.checking, updater.result == nil { await updater.checkNow() }
             if let runtime = updater.runtime { busy = await updater.busyReason(runtime) }
+            engineBytes = await Task.detached { SplashInstall.bytesOnDisk }.value
+        }
+        .onChange(of: installer.changes) { _, _ in Task { engineBytes = await Task.detached { SplashInstall.bytesOnDisk }.value } }
+        .confirmationDialog("Remove Splash’s engine?", isPresented: $confirmRemove) {
+            Button("Remove Splash Engine", role: .destructive) { installer.remove() }
+        } message: {
+            Text("Nearloop deletes the engine it installed. Your Splash models stay, and Splash can be installed again from Discover › Splash.")
         }
     }
 
@@ -978,8 +1005,16 @@ struct SplashEngineSection: View {
         switch SplashUpdate.install(of: runtime) {
         case .app: return "Splash app"
         case .homebrew: return "Homebrew"
+        case .nearloop: return "Installed by Nearloop"
         case .other: return "Installed"
         }
+    }
+
+    /// Splash's licence and third-party notices, as the runtime ships them.
+    private func notices(_ runtime: Splash.Runtime) -> [URL]? {
+        let files = ["LICENSE", "THIRD_PARTY_NOTICES"].map { runtime.root.appendingPathComponent($0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        return files.isEmpty ? nil : files
     }
 
     private func status(_ runtime: Splash.Runtime) -> String {

@@ -3,8 +3,8 @@ import Foundation
 import SwiftUI
 
 /// Splash (github.com/incoai/splash, Apache 2.0), a second engine for the models it serves. Nearloop doesn't bundle it:
-/// it runs the runtime of a Splash already on this Mac (the Splash app's, or Homebrew's), and only the models Splash
-/// has installed. Everything about it is asked of that runtime, never assumed: the families it serves and their
+/// it runs the runtime of a Splash on this Mac (the Splash app's, Homebrew's, or the engine Nearloop installs on first
+/// use, `SplashInstall`), and only the models Splash has installed. Everything about it is asked of that runtime, never assumed: the families it serves and their
 /// context windows come from its own family report, which also tells whether it runs on this Mac at all.
 enum Splash {
     /// A Splash runtime: its Python, its launcher (what `splash` runs) and its version.
@@ -37,7 +37,8 @@ enum Splash {
     /// The Splash app's identity, by which Launch Services finds it wherever it is installed.
     private static let appIdentifier = "ai.inco.splash"
 
-    /// The runtime folder inside the app, and Homebrew's beside its `splash` command: both hold python/ and install/.
+    /// The runtime folder inside the app, Homebrew's beside its `splash` command, and the engine Nearloop installed
+    /// (`SplashInstall`, by its version folder, so what runs from it is found by that path): each holds python/ and install/.
     private static func runtimeFolders() -> [URL] {
         var folders = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: appIdentifier)
             .map { $0.appendingPathComponent("Contents/Resources/splash") }
@@ -47,10 +48,11 @@ enum Splash {
             // …/Cellar/splash/<version>/bin/splash → …/Cellar/splash/<version>/libexec
             folders.append(command.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("libexec"))
         }
+        if let own = SplashInstall.installed { folders.append(own) }
         return folders
     }
 
-    private static func runtime(at root: URL) -> Runtime? {
+    static func runtime(at root: URL) -> Runtime? {
         let fm = FileManager.default
         let candidate = Runtime(root: root.standardizedFileURL, version: "")
         guard fm.isExecutableFile(atPath: candidate.python.path), fm.fileExists(atPath: candidate.launcher.path),
@@ -336,7 +338,7 @@ struct SplashEngine: EngineDriver {
 
     private func runtime() throws -> Splash.Runtime {
         guard let runtime = Splash.runtime ?? Splash.findRuntime() else {
-            throw Kapitsa.Failure(errorDescription: "Splash isn’t installed on this Mac anymore. Install the Splash app or `brew install incoai/tap/splash`, then refresh the Library.")
+            throw Kapitsa.Failure(errorDescription: "Splash isn’t installed on this Mac anymore. Install it from Discover › Splash, then refresh the Library.")
         }
         return runtime
     }

@@ -177,7 +177,7 @@ final class Updater: ObservableObject {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(at: folder) }
                 // The updater lives as long as the app, so its progress closure holds it plainly.
-                let dmg = try await UpdateDownload.run(download, to: folder.appendingPathComponent("Nearloop.dmg")) { fraction in
+                let dmg = try await FileDownload.run(download, to: folder.appendingPathComponent("Nearloop.dmg")) { fraction in
                     Task { @MainActor in if case .downloading = Updater.shared.phase { Updater.shared.phase = .downloading(fraction) } }
                 }
                 try Task.checkCancellation()
@@ -197,7 +197,6 @@ final class Updater: ObservableObject {
 
     func cancel() {
         work?.cancel()
-        UpdateDownload.cancelAll()
     }
 
     /// Mounts the DMG, checks the app inside, and copies it next to this one, ready to swap in.
@@ -324,34 +323,51 @@ final class Updater: ObservableObject {
     }
 }
 
-/// One file download with progress, for the update DMG.
-private final class UpdateDownload: NSObject, URLSessionDownloadDelegate {
-    private static var sessions: [URLSession] = []
-    private static let lock = NSLock()
-
+/// One file download with progress: the update's disk image, Splash's engine. Cancelling the task that awaits it
+/// cancels the download, and only this one.
+final class FileDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
-    private let progress: (Double) -> Void
+    private let progress: @Sendable (Double) -> Void
+    private let lock = NSLock()
     private var continuation: CheckedContinuation<URL, Error>?
+    private var session: URLSession?
+    private var cancelled = false
 
-    private init(destination: URL, progress: @escaping (Double) -> Void) {
+    private init(destination: URL, progress: @escaping @Sendable (Double) -> Void) {
         self.destination = destination
         self.progress = progress
     }
 
-    static func run(_ url: URL, to destination: URL, progress: @escaping (Double) -> Void) async throws -> URL {
-        let delegate = UpdateDownload(destination: destination, progress: progress)
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
-        lock.withLock { sessions.append(session) }
-        defer { session.finishTasksAndInvalidate(); lock.withLock { sessions.removeAll { $0 === session } } }
-        return try await withCheckedThrowingContinuation { continuation in
-            delegate.continuation = continuation
-            var request = URLRequest(url: url)
-            request.setValue("Nearloop/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")", forHTTPHeaderField: "User-Agent")
-            session.downloadTask(with: request).resume()
+    /// Downloads `url` to `destination`, reporting the fraction done; throws CancellationError when cancelled.
+    static func run(_ url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        let download = FileDownload(destination: destination, progress: progress)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in download.start(url, continuation) }
+        } onCancel: {
+            download.cancel()
         }
     }
 
-    static func cancelAll() { lock.withLock { sessions.forEach { $0.invalidateAndCancel() } } }
+    private func start(_ url: URL, _ continuation: CheckedContinuation<URL, Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        // Cancelled before it started: a session made now would never be invalidated.
+        guard !cancelled else { continuation.resume(throwing: CancellationError()); return }
+        self.continuation = continuation
+        let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+        self.session = session
+        var request = URLRequest(url: url)
+        request.setValue("Nearloop/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")", forHTTPHeaderField: "User-Agent")
+        session.downloadTask(with: request).resume()
+    }
+
+    private func cancel() {
+        lock.lock()
+        cancelled = true
+        let session = self.session
+        lock.unlock()
+        session?.invalidateAndCancel()
+    }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
@@ -359,8 +375,8 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else {
+        // A file: address (the tests') has no HTTP status.
+        if let status = (downloadTask.response as? HTTPURLResponse)?.statusCode, status != 200 {
             finish(.failure(Kapitsa.Failure(errorDescription: "The download failed (\(status)). Try again.")))
             return
         }
@@ -372,11 +388,19 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error { finish(.failure(error)) }
+        guard let error else { return }
+        lock.lock(); let cancelled = self.cancelled; lock.unlock()
+        finish(.failure(cancelled ? CancellationError() : error))
     }
 
     private func finish(_ result: Result<URL, Error>) {
+        lock.lock()
+        let continuation = self.continuation, session = self.session
+        self.continuation = nil
+        self.session = nil
+        lock.unlock()
+        // The session holds its delegate until it is invalidated.
+        session?.finishTasksAndInvalidate()
         continuation?.resume(with: result)
-        continuation = nil
     }
 }

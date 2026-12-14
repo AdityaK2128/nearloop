@@ -102,7 +102,7 @@ final class SplashUpdater: ObservableObject {
 
     /// Installs the release found, now. `automatic` is for Keep Splash Up to Date.
     func update(automatic: Bool = false) {
-        guard let runtime, let release = available, !updating else { return }
+        guard let runtime, let release = available, !updating, !SplashEngineInstaller.shared.working else { return }
         updating = true
         self.automatic = automatic
         result = nil

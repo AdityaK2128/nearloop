@@ -216,6 +216,7 @@ final class SplashDownloads: ObservableObject {
 struct SplashSection: View {
     @ObservedObject var store = AppStore.shared
     @ObservedObject var downloads = SplashDownloads.shared
+    @ObservedObject private var installer = SplashEngineInstaller.shared
     @State private var runtime: Splash.Runtime?
     @State private var runs = true
     @State private var suggestions: [Splash.Suggestion] = []
@@ -289,6 +290,7 @@ struct SplashSection: View {
             }
         }
         .task { await look() }
+        .onChange(of: installer.changes) { _, _ in checked = false; Task { await look() } }
     }
 
     private func look() async {
@@ -308,14 +310,14 @@ struct SplashSection: View {
     private var notInstalled: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Splash isn’t installed").font(.headline)
-            Text("Splash is a second engine Nearloop can run, with its own models (GGUF and MLX). Install it, then come back here to download its models.")
+            Text("Splash is a second engine Nearloop can run, with its own models. Nearloop can install Splash’s engine for you, and keeps it up to date with Splash’s releases. Its models then download here.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 12) {
-                Link("Get the Splash App ↗", destination: URL(string: "https://github.com/incoai/splash")!)
-                Text("or").foregroundStyle(.secondary)
-                Text("brew install incoai/tap/splash").font(.callout.monospaced()).textSelection(.enabled)
+            SplashInstallControls()
+            HStack(spacing: 6) {
+                Text("Already use the Splash app or Homebrew’s splash? Nearloop uses that one instead.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button("Check Again") { checked = false; Task { await look() } }
+                Button("Check Again") { checked = false; Task { await look() } }.controlSize(.small)
             }
         }.card()
     }

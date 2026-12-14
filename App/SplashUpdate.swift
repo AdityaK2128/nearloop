@@ -19,6 +19,18 @@ enum SplashUpdate {
         let page: URL
         let dmg: URL?
         let sums: URL?
+        /// Splash's engine on its own (splash-<version>-arm64-….tar.gz), what Homebrew's formula and Nearloop's own
+        /// install unpack, with the checksum file published beside it.
+        var archive: Asset? = nil
+        var archiveSum: URL? = nil
+        /// The Splash app's update feed, which says which macOS a release needs.
+        var appcast: URL? = nil
+    }
+
+    struct Asset: Equatable {
+        let name: String
+        let url: URL
+        let size: Int64
     }
 
     enum Check: Equatable {
@@ -31,10 +43,13 @@ enum SplashUpdate {
     enum Install: Equatable {
         case app(URL)
         case homebrew(brew: String, formula: String)
+        /// Installed by Nearloop itself (`SplashInstall`).
+        case nearloop
         case other
     }
 
     static func install(of runtime: Splash.Runtime) -> Install {
+        if SplashInstall.owns(runtime.root) { return .nearloop }
         let path = runtime.root.resolvingSymlinksInPath().path
         if let range = path.range(of: ".app/Contents/") {
             return .app(URL(fileURLWithPath: String(path[..<range.lowerBound]) + ".app"))
@@ -67,15 +82,21 @@ enum SplashUpdate {
             throw Kapitsa.Failure(errorDescription: "GitHub’s answer wasn’t a release")
         }
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-        let assets = (json["assets"] as? [[String: Any]] ?? []).compactMap { asset -> (String, URL)? in
+        let files = (json["assets"] as? [[String: Any]] ?? []).compactMap { asset -> Asset? in
             guard let name = asset["name"] as? String, let url = (asset["browser_download_url"] as? String).flatMap(URL.init(string:)) else { return nil }
-            return (name, url)
+            return Asset(name: name, url: url, size: (asset["size"] as? NSNumber)?.int64Value ?? 0)
         }
+        let assets = files.map { ($0.name, $0.url) }
         // The disk image named for this version (Splash-1.7.7.dmg), else the one any version has (Splash.dmg).
         let dmg = assets.first { $0.0 == "Splash-\(version).dmg" }?.1 ?? assets.first { $0.0.hasSuffix(".dmg") }?.1
+        // The engine for Apple silicon, by its name's pattern rather than one typed in: splash-1.8.1-arm64-macos26.tar.gz.
+        let archive = files.first { $0.name.hasPrefix("splash-\(version)-arm64-") && $0.name.hasSuffix(".tar.gz") }
         return Release(version: version, published: (json["published_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) },
                        notes: notes(json["body"] as? String ?? ""), page: page, dmg: dmg,
-                       sums: assets.first { $0.0 == "SHA256SUMS" }?.1)
+                       sums: assets.first { $0.0 == "SHA256SUMS" }?.1,
+                       archive: archive,
+                       archiveSum: archive.flatMap { archive in assets.first { $0.0 == archive.name + ".sha256" }?.1 },
+                       appcast: assets.first { $0.0 == "appcast.xml" }?.1)
     }
 
     /// The release notes' points, a line each: each bullet's first sentence, without Markdown.
@@ -127,6 +148,8 @@ enum SplashUpdate {
                 let last = result.output.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
                 throw Kapitsa.Failure(errorDescription: "brew upgrade failed (exit \(result.code)): \(last)")
             }
+        case .nearloop:
+            _ = try await SplashInstall.install(release, step: { words, _ in step(words) })
         case .other:
             throw Kapitsa.Failure(errorDescription: "This Splash wasn’t installed as the app or with Homebrew, so update it the way it was installed.")
         }
