@@ -170,6 +170,32 @@ enum HelperLinesTests {
             try expectEqual(objects[0]["progress"] as? Double, 0.5)
             try expectEqual(lines.take(Data("xt\":\"hi\"}\n".utf8)).first?["text"] as? String, "hi")
         },
+        Test(name: "speech models: a helper that fails has its error read, though its exit can be reported first") {
+            final class Seen: @unchecked Sendable { var error: String? }
+            let started = Date()
+            for _ in 0..<30 {
+                // Output longer than a pipe holds, as a download's progress is: without the wait, its exit was
+                // reported before its last line had been read, and the error was lost on an early run.
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                process.arguments = ["-c", #"yes '{"progress": 0.5}' | head -n 3000; printf '{"error": "No space left"}\n'; exit 1"#]
+                let out = Pipe()
+                process.standardOutput = out
+                let lines = HelperLines(out) { _ in }
+                let seen = Seen()
+                let finished = DispatchSemaphore(value: 0)
+                process.terminationHandler = { process in
+                    if process.terminationStatus != 0 { lines.waitForEnd() }
+                    seen.error = lines.error
+                    finished.signal()
+                }
+                try process.run()
+                finished.wait()
+                try expectEqual(seen.error, "No space left")
+            }
+            // The end of the output is what lets each wait go, not its two-second limit.
+            try expect(Date().timeIntervalSince(started) < 10, "the output's end arrives")
+        },
     ]
 }
 

@@ -8,8 +8,12 @@
 //                                            so far as JSON lines, and each dictation's final text; it stays up
 //                                            for the next until the input closes
 //
-// Every line printed is one JSON object: {"progress": 0.4}, {"ready": true}, {"text": "…", "final": false},
-// {"error": "…"}.
+// What each prints, one JSON value per line:
+//   catalog    one array: a row per model (id, name, repo, path, runsHere, installed, installedBytes, languages, …)
+//   download   {"progress": 0.4} as it goes, then {"done": true, "installedBytes": 123}
+//   listen     {"ready": true} once loaded, then for each dictation n (from 0) {"text": "…", "final": false, "n": 0}
+//              as it is heard and {"text": "…", "final": true, "n": 0} at its end
+// A failure prints {"error": "…"} and exits with status 1.
 
 import CoreML
 import Foundation

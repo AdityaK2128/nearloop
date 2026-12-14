@@ -135,15 +135,21 @@ struct SpeechModel: Codable, Identifiable, Equatable {
         }
         process.terminationHandler = { process in
             let ok = process.terminationStatus == 0
+            // The helper's last lines, its error among them, can still be on their way when it exits.
+            if !ok { lines.waitForEnd() }
+            let error = lines.error
             Task { @MainActor in
-                let cancelled = self.downloads[id] == nil
-                self.downloads[id] = nil
-                self.downloading[id] = nil
+                // A download cancelled, or replaced by a new one for the same model, changes nothing of the new one.
+                let current = self.downloads[id] === process
+                if current {
+                    self.downloads[id] = nil
+                    self.downloading[id] = nil
+                }
                 if ok {
                     self.load()
-                    done()
-                } else if !cancelled {
-                    self.problem = lines.error ?? "The download didn’t finish. Check the connection and try again."
+                    if current { done() }
+                } else if current {
+                    self.problem = error ?? "The download didn’t finish. Check the connection and try again."
                 }
             }
         }
@@ -190,17 +196,24 @@ final class HelperLines: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer = Data()
     private var lastError: String?
+    private let ended = DispatchSemaphore(value: 0)
     var error: String? { lock.lock(); defer { lock.unlock() }; return lastError }
 
     init(_ pipe: Pipe, each: @escaping ([String: Any]) -> Void) {
         pipe.fileHandleForReading.readabilityHandler = { [self] handle in
             let chunk = handle.availableData
-            guard !chunk.isEmpty else { handle.readabilityHandler = nil; return }
+            guard !chunk.isEmpty else { handle.readabilityHandler = nil; ended.signal(); return }
             for object in take(chunk) {
                 if let message = object["error"] as? String { lock.lock(); lastError = message; lock.unlock() }
                 each(object)
             }
         }
+    }
+
+    /// Waits, off the main thread, until the output has ended and every line in it has been read, or `seconds` have
+    /// passed: a process's exit can be reported before its last lines are.
+    func waitForEnd(seconds: Double = 2) {
+        if ended.wait(timeout: .now() + seconds) == .success { ended.signal() }  // a later wait returns at once
     }
 
     /// The whole lines in what has arrived so far, as objects; a partial line waits for the rest.

@@ -370,7 +370,7 @@ struct QuickChatView: View {
                 Text(modelName).lineLimit(1).truncationMode(.middle)
             }.foregroundStyle(.secondary)
             Spacer()
-            Button("New Chat") { chat.quickID = nil; draft = ""; focused = true; fit() }
+            Button("New Chat") { Dictation.shared.cancel("quickChat"); chat.quickID = nil; draft = ""; focused = true; fit() }
                 .keyboardShortcut("n", modifiers: .command)
             Button("Open in Nearloop") { QuickChatWindow.shared.openInApp(conversation.id) }
                 .keyboardShortcut("o", modifiers: .command)

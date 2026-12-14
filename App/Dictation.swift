@@ -111,6 +111,7 @@ enum DictationError: LocalizedError {
         engine?.cancel()
         engine = nil
         listening = owner
+        starting = false
         session += 1
         let current = session
         let before = text.wrappedValue
@@ -135,16 +136,19 @@ enum DictationError: LocalizedError {
             } catch {
                 guard self.session == current else { return }
                 self.listening = nil
+                self.starting = false
                 self.engine = nil
                 Self.show(error)
             }
         }
     }
 
-    /// Stops listening for `owner`, keeping what was said.
+    /// Stops listening for `owner`, keeping what was said. Before the microphone has started (macOS is still asking
+    /// for it), nothing was said yet, and it doesn't start.
     func finish(_ owner: String) {
         guard listening == owner else { return }
-        engine?.finish()
+        guard let engine else { cancel(owner); return }
+        engine.finish()
     }
 
     /// Stops listening for `owner` and writes nothing more: the field was sent or cleared.
