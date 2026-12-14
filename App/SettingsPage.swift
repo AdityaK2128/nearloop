@@ -5,12 +5,13 @@ import SwiftUI
 /// Settings, as a page of the main window: categories on the left, the chosen one's form on the right.
 struct SettingsPage: View {
     enum Category: String, CaseIterable, Identifiable {
-        case general, shortcut, chat, images, server, engine, memory, storage, about
+        case general, shortcut, dictation, chat, images, server, engine, memory, storage, about
         var id: String { rawValue }
         var title: String {
             switch self {
             case .general: return "General"
             case .shortcut: return "Quick Chat"
+            case .dictation: return "Dictation"
             case .chat: return "Web Search"
             case .images: return "Images"
             case .server: return "Server"
@@ -24,6 +25,7 @@ struct SettingsPage: View {
             switch self {
             case .general: return "gearshape"
             case .shortcut: return "command"
+            case .dictation: return "mic"
             case .chat: return "globe"
             case .images: return "eye"
             case .server: return "server.rack"
@@ -69,6 +71,7 @@ struct SettingsPage: View {
                 switch Category(rawValue: category) ?? .general {
                 case .general: GeneralSettings()
                 case .shortcut: QuickChatSettings()
+                case .dictation: DictationSettings()
                 case .chat: ChatSettings()
                 case .images: ImagesSettings()
                 case .server: ServerSettings()

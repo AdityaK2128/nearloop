@@ -14,6 +14,12 @@ struct Shortcut: Codable, Equatable {
 
     static let standard = Shortcut(keyCode: UInt32(kVK_Space), modifiers: NSEvent.ModifierFlags.option.rawValue, key: "Space")
 
+    /// Dictation into any app: ⌥ and the key in M's place, named as this Mac's keyboard layout prints it.
+    @MainActor static var dictation: Shortcut {
+        Shortcut(keyCode: UInt32(kVK_ANSI_M), modifiers: NSEvent.ModifierFlags.option.rawValue,
+                 key: KeyLayout.printed(kVK_ANSI_M)?.uppercased() ?? "M")
+    }
+
     var flags: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: modifiers) }
 
     var carbonModifiers: UInt32 {
@@ -49,32 +55,51 @@ struct Shortcut: Codable, Equatable {
     }
 }
 
-/// The Quick Chat shortcut, registered with macOS as a system-wide hot key (Carbon's RegisterEventHotKey,
-/// which needs no Accessibility permission). It works whenever Nearloop is running, window open or not.
+/// A system-wide shortcut, registered with macOS as a hot key (Carbon's RegisterEventHotKey, which needs no
+/// Accessibility permission). It works whenever Nearloop is running, window open or not. Quick Chat has one, and
+/// dictation into any app has another.
 @MainActor
-final class QuickChatHotKey: ObservableObject {
-    static let shared = QuickChatHotKey()
+final class GlobalHotKey: ObservableObject {
+    static let quickChat = GlobalHotKey(number: 1, title: "Quick Chat", prefix: "quickChat", standard: .standard) {
+        QuickChatWindow.shared.toggle()
+    }
+    static let dictation = GlobalHotKey(number: 2, title: "Dictation", prefix: "dictateAnywhere", standard: .dictation) {
+        DictateAnywhere.shared.toggle()
+    }
+    static var all: [GlobalHotKey] { [quickChat, dictation] }
 
     @Published private(set) var shortcut: Shortcut
-    @Published var enabled: Bool { didSet { Prefs.defaults.set(enabled, forKey: "quickChatEnabled"); register() } }
+    @Published var enabled: Bool { didSet { Prefs.defaults.set(enabled, forKey: prefix + "Enabled"); register() } }
     /// Set when macOS refused the shortcut, usually because another app has it.
     @Published private(set) var problem: String?
+    let title: String
+    let standard: Shortcut
 
+    private let number: UInt32
+    private let prefix: String
+    private let action: @MainActor () -> Void
     private var hotKey: EventHotKeyRef?
-    private var handler: EventHandlerRef?
+    private static var handler: EventHandlerRef?
+    /// Shortcuts registered for a while by others (dictation's Esc), by their number.
+    private static var extra: [UInt32: @MainActor () -> Void] = [:]
 
-    private init() {
-        enabled = Prefs.defaults.object(forKey: "quickChatEnabled") as? Bool ?? true
-        if let data = Prefs.defaults.data(forKey: "quickChatShortcut"), let saved = try? JSONDecoder().decode(Shortcut.self, from: data) {
+    private init(number: UInt32, title: String, prefix: String, standard: Shortcut, action: @escaping @MainActor () -> Void) {
+        self.number = number
+        self.title = title
+        self.prefix = prefix
+        self.standard = standard
+        self.action = action
+        enabled = Prefs.defaults.object(forKey: prefix + "Enabled") as? Bool ?? true
+        if let data = Prefs.defaults.data(forKey: prefix + "Shortcut"), let saved = try? JSONDecoder().decode(Shortcut.self, from: data) {
             shortcut = saved
         } else {
-            shortcut = .standard
+            shortcut = standard
         }
     }
 
     func set(_ new: Shortcut) {
         shortcut = new
-        if let data = try? JSONEncoder().encode(new) { Prefs.defaults.set(data, forKey: "quickChatShortcut") }
+        if let data = try? JSONEncoder().encode(new) { Prefs.defaults.set(data, forKey: prefix + "Shortcut") }
         register()
     }
 
@@ -82,33 +107,59 @@ final class QuickChatHotKey: ObservableObject {
         unregister()
         problem = nil
         guard enabled else { return }
-        if handler == nil {
-            var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-                Task { @MainActor in QuickChatWindow.shared.toggle() }
-                return noErr
-            }, 1, &type, nil, &handler)
+        if let other = Self.all.first(where: { $0 !== self && $0.enabled && $0.shortcut == shortcut }) {
+            problem = "\(shortcut.display) is already the \(other.title) shortcut. Choose another one."
+            return
         }
-        let id = EventHotKeyID(signature: OSType(0x4E524C50), id: 1)  // "NRLP"
-        let status = RegisterEventHotKey(shortcut.keyCode, shortcut.carbonModifiers, id, GetApplicationEventTarget(), 0, &hotKey)
+        let (ref, status) = Self.register(shortcut.keyCode, shortcut.carbonModifiers, number: number)
+        hotKey = ref
         if status != noErr {
-            hotKey = nil
             problem = status == eventHotKeyExistsErr
                 ? "\(shortcut.display) is already used by another app or by macOS. Choose another shortcut."
                 : "macOS didn’t accept \(shortcut.display) (error \(status)). Choose another shortcut."
         }
     }
 
-    /// While a new shortcut is being recorded, the old one must not open the window.
+    /// While a new shortcut is being recorded, the old one must not act.
     func unregister() {
         if let hotKey { UnregisterEventHotKey(hotKey) }
         hotKey = nil
+    }
+
+    /// Registers a key for a while, for something other than the shortcuts above; unregister it with
+    /// UnregisterEventHotKey when done.
+    static func registerExtra(_ keyCode: UInt32, modifiers: UInt32 = 0, number: UInt32, action: @escaping @MainActor () -> Void) -> EventHotKeyRef? {
+        extra[number] = action
+        return register(keyCode, modifiers, number: number).ref
+    }
+
+    private static func register(_ keyCode: UInt32, _ modifiers: UInt32, number: UInt32) -> (ref: EventHotKeyRef?, status: OSStatus) {
+        if handler == nil {
+            var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+                var id = EventHotKeyID()
+                let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                               nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+                guard status == noErr else { return OSStatus(eventNotHandledErr) }
+                let number = id.id
+                Task { @MainActor in GlobalHotKey.pressed(number) }
+                return noErr
+            }, 1, &type, nil, &handler)
+        }
+        var ref: EventHotKeyRef?
+        let id = EventHotKeyID(signature: OSType(0x4E524C50), id: number)  // "NRLP"
+        let status = RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &ref)
+        return (status == noErr ? ref : nil, status)
+    }
+
+    private static func pressed(_ number: UInt32) {
+        if let key = all.first(where: { $0.number == number }) { key.action() } else { extra[number]?() }
     }
 }
 
 /// A button that records a shortcut: click it, then press the keys. Esc cancels.
 struct ShortcutRecorder: View {
-    @ObservedObject var hotKey = QuickChatHotKey.shared
+    @ObservedObject var hotKey: GlobalHotKey
     @State private var recording = false
     @State private var monitor: Any?
     @State private var hint = ""
@@ -124,8 +175,8 @@ struct ShortcutRecorder: View {
             .controlSize(.large)
             .buttonStyle(.bordered)
             .tint(recording ? .accentColor : nil)
-            if hotKey.shortcut != .standard && !recording {
-                Button("Reset") { hotKey.set(.standard) }.buttonStyle(.link)
+            if hotKey.shortcut != hotKey.standard && !recording {
+                Button("Reset") { hotKey.set(hotKey.standard) }.buttonStyle(.link)
             }
             if !hint.isEmpty { Text(hint).font(.caption).foregroundStyle(.orange) }
         }
@@ -389,7 +440,7 @@ struct QuickChatView: View {
 }
 
 /// The frosted window background macOS uses for Spotlight-style panels.
-private struct VisualEffect: NSViewRepresentable {
+struct VisualEffect: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .popover
@@ -404,7 +455,7 @@ private struct VisualEffect: NSViewRepresentable {
 
 /// Settings › Quick Chat: the shortcut, and the model it loads when none is running.
 struct QuickChatSettings: View {
-    @ObservedObject var hotKey = QuickChatHotKey.shared
+    @ObservedObject var hotKey = GlobalHotKey.quickChat
     @ObservedObject var store = AppStore.shared
     @ObservedObject var server = ServerController.shared
     @AppStorage("quickChatModel") private var quickModel = ""
@@ -413,7 +464,7 @@ struct QuickChatSettings: View {
         Form {
             Section {
                 Toggle("Open Quick Chat with a Keyboard Shortcut", isOn: $hotKey.enabled)
-                LabeledContent("Shortcut") { ShortcutRecorder() }.disabled(!hotKey.enabled)
+                LabeledContent("Shortcut") { ShortcutRecorder(hotKey: hotKey) }.disabled(!hotKey.enabled)
                 if let problem = hotKey.problem {
                     Label(problem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
