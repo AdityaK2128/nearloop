@@ -54,6 +54,13 @@ enum SplashOptionsTests {
                 let lighter = ServeSettings(model: model, context: "max", port: 8123, apiId: "qwen4", memoryBudgetGB: nil)
                 try expect(Splash.coldCacheNote(model, lighter)?.contains("starts cold") == true, "changed: cold")
                 try expectEqual(Splash.coldCacheNote(model, lighter), nil, "the next load with them is warm again")
+                let folder = try loraFolder()
+                defer { try? FileManager.default.removeItem(at: folder) }
+                Prefs.setLora(folder.path, for: model)
+                let withLora = ServeSettings(model: model, context: "max", port: 8123, apiId: "qwen4", memoryBudgetGB: nil)
+                let note = Splash.coldCacheNote(model, withLora) ?? ""
+                try expect(note.hasSuffix("load with 8-bit weights, LoRA \(folder.lastPathComponent) starts cold."), "named, not its path: \(note)")
+                try expect(!note.contains(folder.deletingLastPathComponent().path), "no folder path: \(note)")
             }
         },
         Test(name: "splash options: a Splash keeping its cache gets one stop signal and time to save it") {

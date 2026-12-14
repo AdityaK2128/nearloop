@@ -152,11 +152,19 @@ extension Splash {
 }
 
 extension Splash {
-    /// What a saved prompt cache depends on besides the model: the weights it loads (lighter or not) and its LoRA.
-    /// Splash's KV and cached-state formats would too; Nearloop leaves them at Splash's defaults.
+    /// What a saved prompt cache depends on besides the model: the weights it loads (lighter or not) and its LoRA, by
+    /// its whole path. Splash's KV and cached-state formats would too; Nearloop leaves them at Splash's defaults.
     static func cacheSettings(_ settings: ServeSettings) -> String {
         [settings.lighterWeights ? "8-bit weights" : "original weights", settings.lora.map { "LoRA " + $0 } ?? "no LoRA"]
             .joined(separator: ", ")
+    }
+
+    /// `cacheSettings` as a person reads them: a LoRA by its folder's name. (The weights come first, and never hold
+    /// a comma.)
+    static func readable(_ cacheSettings: String) -> String {
+        guard let comma = cacheSettings.range(of: ", "), cacheSettings[comma.upperBound...].hasPrefix("LoRA ") else { return cacheSettings }
+        let path = String(cacheSettings[comma.upperBound...].dropFirst("LoRA ".count))
+        return cacheSettings[..<comma.upperBound] + "LoRA " + URL(fileURLWithPath: path).lastPathComponent
     }
 
     /// Notes a load whose saved cache can't serve it, because the model's cache was saved with other settings, and
@@ -169,6 +177,8 @@ extension Splash {
         saved[model.path] = now
         Prefs.splashCacheSettings = saved
         guard let before, before != now else { return nil }
-        return "\(model.name)’s saved prompt cache was made with \(before), so this load with \(now) starts cold."
+        // Two LoRAs of the same name in different folders are told apart by their paths.
+        let (was, is_) = readable(before) == readable(now) ? (before, now) : (readable(before), readable(now))
+        return "\(model.name)’s saved prompt cache was made with \(was), so this load with \(is_) starts cold."
     }
 }
