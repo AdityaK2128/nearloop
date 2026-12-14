@@ -19,10 +19,8 @@ enum SplashUpdate {
         let page: URL
         let dmg: URL?
         let sums: URL?
-        /// Splash's engine on its own (splash-<version>-arm64-….tar.gz), what Homebrew's formula and Nearloop's own
-        /// install unpack, with the checksum file published beside it.
-        var archive: Asset? = nil
-        var archiveSum: URL? = nil
+        /// The disk image `dmg` names, with its size: Nearloop's own install takes Splash's engine from its app.
+        var image: Asset? = nil
         /// The Splash app's update feed, which says which macOS a release needs.
         var appcast: URL? = nil
     }
@@ -89,13 +87,10 @@ enum SplashUpdate {
         let assets = files.map { ($0.name, $0.url) }
         // The disk image named for this version (Splash-1.7.7.dmg), else the one any version has (Splash.dmg).
         let dmg = assets.first { $0.0 == "Splash-\(version).dmg" }?.1 ?? assets.first { $0.0.hasSuffix(".dmg") }?.1
-        // The engine for Apple silicon, by its name's pattern rather than one typed in: splash-1.8.1-arm64-macos26.tar.gz.
-        let archive = files.first { $0.name.hasPrefix("splash-\(version)-arm64-") && $0.name.hasSuffix(".tar.gz") }
         return Release(version: version, published: (json["published_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) },
                        notes: notes(json["body"] as? String ?? ""), page: page, dmg: dmg,
                        sums: assets.first { $0.0 == "SHA256SUMS" }?.1,
-                       archive: archive,
-                       archiveSum: archive.flatMap { archive in assets.first { $0.0 == archive.name + ".sha256" }?.1 },
+                       image: files.first { $0.url == dmg },
                        appcast: assets.first { $0.0 == "appcast.xml" }?.1)
     }
 
@@ -270,17 +265,36 @@ enum SplashUpdate {
         guard Updater.isNewer(version, than: current) else {
             throw Kapitsa.Failure(errorDescription: "The download is Splash \(version), which isn’t newer than \(current), so it wasn’t installed.")
         }
-        var requirement: SecRequirement?
-        var code: SecStaticCode?
-        let text = "anchor apple generic and identifier \"\(appIdentifier)\" and certificate leaf[subject.OU] = \"\(team)\""
-        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement,
-              SecStaticCodeCreateWithPath(candidate as CFURL, [], &code) == errSecSuccess, let code,
-              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode), requirement) == errSecSuccess else {
+        try signedBySplash(candidate, team: team)
+    }
+
+    /// Splash's app must be signed with a Developer ID, by `team` when one is named (the developer of the copy it
+    /// replaces), every part of it intact, and accepted by Gatekeeper, which means Apple notarized it. The team.
+    @discardableResult
+    static func signedBySplash(_ app: URL, team: String?) throws -> String {
+        guard let signer = developerTeam(of: app, identifier: appIdentifier, team: team) else {
             throw Kapitsa.Failure(errorDescription: "The download isn’t signed by Splash’s developer, so it wasn’t installed.")
         }
-        let assessed = try Kapitsa.runSync("/usr/sbin/spctl", ["--assess", "--type", "execute", candidate.path], timeout: 120)
+        let assessed = try Kapitsa.runSync("/usr/sbin/spctl", ["--assess", "--type", "execute", app.path], timeout: 300)
         guard assessed.code == 0 else {
             throw Kapitsa.Failure(errorDescription: "Gatekeeper doesn’t accept the download, so it wasn’t installed.")
         }
+        return signer
+    }
+
+    /// The team whose Developer ID signed `code` (an app, with all it holds, or one program), when it is validly so
+    /// signed: with `identifier` when one is named, and by `team` when one is named. Nil otherwise.
+    static func developerTeam(of code: URL, identifier: String?, team: String?) -> String? {
+        // Apple's anchor, a Developer ID intermediate and a Developer ID Application leaf: what Developer ID means.
+        var text = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+        if let identifier { text += " and identifier \"\(identifier)\"" }
+        if let team { text += " and certificate leaf[subject.OU] = \"\(team)\"" }
+        var requirement: SecRequirement?
+        var signed: SecStaticCode?
+        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement,
+              SecStaticCodeCreateWithPath(code as CFURL, [], &signed) == errSecSuccess, let signed,
+              SecStaticCodeCheckValidity(signed, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode), requirement) == errSecSuccess
+        else { return nil }
+        return Updater.signingTeam(of: code)
     }
 }

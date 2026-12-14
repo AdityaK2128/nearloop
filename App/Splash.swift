@@ -36,12 +36,14 @@ enum Splash {
 
     /// The Splash app's identity, by which Launch Services finds it wherever it is installed.
     private static let appIdentifier = "ai.inco.splash"
+    /// Where the Splash app keeps its engine.
+    static let appRuntime = "Contents/Resources/splash"
 
     /// The runtime folder inside the app, Homebrew's beside its `splash` command, and the engine Nearloop installed
     /// (`SplashInstall`, by its version folder, so what runs from it is found by that path): each holds python/ and install/.
     private static func runtimeFolders() -> [URL] {
         var folders = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: appIdentifier)
-            .map { $0.appendingPathComponent("Contents/Resources/splash") }
+            .map { $0.appendingPathComponent(appRuntime) }
         for folder in ["/opt/homebrew/bin", "/usr/local/bin"] + Kapitsa.loginPath.split(separator: ":").map(String.init) {
             let command = URL(fileURLWithPath: folder).appendingPathComponent("splash")
             guard FileManager.default.isExecutableFile(atPath: command.path) else { continue }

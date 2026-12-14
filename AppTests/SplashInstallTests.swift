@@ -1,11 +1,13 @@
 import Foundation
 
-/// Nearloop's own Splash engine: finding it in a release, telling whether this Mac can run it, and installing,
-/// replacing and removing it, here from a fake engine served from a file so no network is needed.
+/// Nearloop's own Splash engine: finding Splash's app download in a release, telling whether this Mac can run it,
+/// and installing, replacing and removing the engine taken from it. Here the download is a disk image made from a
+/// fake app, read from a file, so no network is needed; who "signed" it is simulated (`signatures`), as the tests
+/// can't sign as Splash's developer.
 enum SplashInstallTests {
-    /// A folder shaped like Splash's engine archive's: release.json, the Python and the launcher. `starts`: whether
-    /// its `--help` succeeds.
-    static func fakeEngine(in folder: URL, name: String, version: String, starts: Bool = true) throws -> URL {
+    /// A folder shaped like Splash's engine: release.json, the Python and the launcher. `starts`: whether its
+    /// `--help` succeeds. `team`: who signed it, as the tests' signature check reads it.
+    static func fakeEngine(in folder: URL, name: String, version: String, starts: Bool = true, team: String? = nil) throws -> URL {
         let root = folder.appendingPathComponent(name)
         let fm = FileManager.default
         try fm.createDirectory(at: root.appendingPathComponent("python/bin"), withIntermediateDirectories: true)
@@ -13,6 +15,7 @@ enum SplashInstallTests {
         let python = root.appendingPathComponent("python/bin/python3")
         try Data("#!/bin/sh\nexit \(starts ? 0 : 1)\n".utf8).write(to: python)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
+        if let team { try Data(team.utf8).write(to: root.appendingPathComponent("python/bin/.test-team")) }
         try Data().write(to: root.appendingPathComponent("install/launcher.py"))
         try Data().write(to: root.appendingPathComponent("install/families.py"))
         try Data(#"{"version": "\#(version)"}"#.utf8).write(to: root.appendingPathComponent("release.json"))
@@ -20,24 +23,51 @@ enum SplashInstallTests {
         return root
     }
 
-    /// A release whose engine archive, checksum and feed are files in `folder`. `sum`: the checksum to publish, the
-    /// archive's own when nil.
-    static func release(_ version: String, in folder: URL, starts: Bool = true, sum: String? = nil, minimum: String = "14.0") throws -> SplashUpdate.Release {
-        let name = "splash-\(version)-arm64-macos26"
+    /// Who signed what, as the fake app and engine say: the app's Info.plist names its signer, the engine's Python
+    /// a file beside it. An app with no signer, or another than the one asked for, is refused as Nearloop refuses one.
+    static let signatures = SplashInstall.Signatures(
+        app: { app, team in
+            let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
+            guard let signer = info?["NearloopTestSigner"] as? String, team == nil || team == signer else {
+                throw Kapitsa.Failure(errorDescription: "The download isn’t signed by Splash’s developer, so it wasn’t installed.")
+            }
+            return signer
+        },
+        program: { program, team in teamFile(program) == team },
+        team: { teamFile($0) })
+
+    static func teamFile(_ program: URL) -> String? {
+        try? String(contentsOf: program.deletingLastPathComponent().appendingPathComponent(".test-team"), encoding: .utf8)
+    }
+
+    /// A release whose app download (a disk image holding a fake Splash.app), checksums and feed are files in
+    /// `folder`. `appVersion`: what the app says it is; `sum`: the checksum to publish, the image's own when nil.
+    static func release(_ version: String, in folder: URL, starts: Bool = true, signer: String? = "TEAMA", appVersion: String? = nil,
+                        identifier: String = "ai.inco.splash", sum: String? = nil, minimum: String = "14.0") throws -> SplashUpdate.Release {
+        let fm = FileManager.default
         let staging = folder.appendingPathComponent("stage-\(version)-\(UUID().uuidString.prefix(4))")
-        _ = try fakeEngine(in: staging, name: name, version: version, starts: starts)
-        let archive = folder.appendingPathComponent("\(name).tar.gz")
-        let tar = try Kapitsa.runSync("/usr/bin/tar", ["-czf", archive.path, "-C", staging.path, name], timeout: 60)
-        try expectEqual(tar.code, 0, "the archive is made")
-        let sha = try sum ?? SplashUpdate.sha256(of: archive)
-        let sumFile = folder.appendingPathComponent("\(name).tar.gz.sha256")
-        try Data("\(sha)  \(name).tar.gz\n".utf8).write(to: sumFile)
+        let app = staging.appendingPathComponent("Splash.app")
+        let resources = app.appendingPathComponent("Contents/Resources")
+        try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        var info: [String: Any] = ["CFBundleIdentifier": identifier, "CFBundleShortVersionString": appVersion ?? version]
+        if let signer { info["NearloopTestSigner"] = signer }
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
+        _ = try fakeEngine(in: resources, name: "splash", version: appVersion ?? version, starts: starts, team: signer)
+        let name = "Splash-\(version).dmg"
+        let image = folder.appendingPathComponent(name)
+        // makehybrid writes an image at once, where hdiutil create takes seconds.
+        try? fm.removeItem(at: image)
+        let made = try Kapitsa.runSync("/usr/bin/hdiutil", ["makehybrid", "-quiet", "-hfs", "-default-volume-name", "Splash",
+                                                            "-o", image.path, staging.path], timeout: 120)
+        try expectEqual(made.code, 0, "the disk image is made: \(made.output)")
+        try? fm.removeItem(at: staging)
+        let sums = folder.appendingPathComponent("SHA256SUMS-\(version)")
+        try Data("\(try sum ?? SplashUpdate.sha256(of: image))  \(name)\n".utf8).write(to: sums)
         let feed = folder.appendingPathComponent("appcast-\(version).xml")
         try Data("<rss><channel><item><sparkle:shortVersionString>\(version)</sparkle:shortVersionString><sparkle:minimumSystemVersion>\(minimum)</sparkle:minimumSystemVersion></item></channel></rss>".utf8).write(to: feed)
-        let size = (try? FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber)?.int64Value ?? 0
+        let size = (try? fm.attributesOfItem(atPath: image.path)[.size] as? NSNumber)?.int64Value ?? 0
         return SplashUpdate.Release(version: version, published: nil, notes: [], page: URL(string: "https://github.com/incoai/splash")!,
-                                    dmg: nil, sums: nil, archive: SplashUpdate.Asset(name: archive.lastPathComponent, url: archive, size: size),
-                                    archiveSum: sumFile, appcast: feed)
+                                    dmg: image, sums: sums, image: SplashUpdate.Asset(name: name, url: image, size: size), appcast: feed)
     }
 
     static func scratch() throws -> URL {
@@ -46,21 +76,38 @@ enum SplashInstallTests {
         return folder
     }
 
+    /// Runs `body` with the tests' signature check and an empty engine folder, then removes both.
+    @MainActor
+    static func withFakes(_ body: (URL) async throws -> Void) async throws {
+        let served = try scratch()
+        SplashInstall.signatures = signatures
+        try? SplashInstall.remove()
+        defer {
+            SplashInstall.signatures = SplashInstall.developerID
+            try? SplashInstall.remove()
+            try? FileManager.default.removeItem(at: served)
+        }
+        try await body(served)
+    }
+
+    static func leftovers() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: SplashInstall.folder.path)) ?? []).sorted()
+    }
+
     static let all: [Test] = [
-        Test(name: "splash install: a release gives its engine archive, its checksum file and its feed") {
-            let assets: [[String: Any]] = ["appcast.xml", "SHA256SUMS", "splash-1.8.1-arm64-macos26.tar.gz", "splash-1.8.1-arm64-macos26.tar.gz.sha256",
-                                           "splash-1.8.1.arm64_tahoe.bottle.tar.gz", "Splash-1.8.1.dmg"].map {
-                ["name": $0, "browser_download_url": "https://github.com/incoai/splash/releases/download/1.8.1/\($0)", "size": 141_000_000]
+        Test(name: "splash install: a release gives its app download with its size, and its feed") {
+            let assets: [[String: Any]] = ["appcast.xml", "SHA256SUMS", "splash-1.8.1-arm64-macos26.tar.gz", "Splash.dmg", "Splash-1.8.1.dmg"].map {
+                ["name": $0, "browser_download_url": "https://github.com/incoai/splash/releases/download/1.8.1/\($0)", "size": 192_674_024]
             }
             let data = try JSONSerialization.data(withJSONObject: ["tag_name": "1.8.1", "html_url": "https://github.com/incoai/splash/releases/tag/1.8.1",
                                                                    "body": "", "assets": assets] as [String: Any])
             let found = try SplashUpdate.parse(data)
-            try expectEqual(found.archive?.name, "splash-1.8.1-arm64-macos26.tar.gz", "the engine, not Homebrew's bottle")
-            try expectEqual(found.archive?.size, 141_000_000)
-            try expectEqual(found.archiveSum?.lastPathComponent, "splash-1.8.1-arm64-macos26.tar.gz.sha256")
+            try expectEqual(found.image?.name, "Splash-1.8.1.dmg", "the versioned image")
+            try expectEqual(found.image?.size, 192_674_024)
+            try expectEqual(found.image?.url, found.dmg)
             try expectEqual(found.appcast?.lastPathComponent, "appcast.xml")
-            let bare = try SplashUpdate.parse(SplashUpdateTests.release(tag: "1.9.0", body: "", assets: ["Splash.dmg", "splash-1.8.1-arm64-macos26.tar.gz"]))
-            try expect(bare.archive == nil, "an archive of another version isn't this release's engine")
+            try expect(try SplashUpdate.parse(SplashUpdateTests.release(tag: "1.9.0", body: "", assets: ["splash-1.9.0-arm64-macos26.tar.gz"])).image == nil,
+                       "a release without an app download has nothing to install from")
         },
         Test(name: "splash install: the macOS a release needs is read from its feed and compared with this Mac's") {
             let feed = """
@@ -81,7 +128,7 @@ enum SplashInstallTests {
             try expect(SplashInstall.unmet(minimum: "26.4", version: "1.8.1", system: OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) == nil, "a newer one")
             try expect(SplashInstall.unmet(minimum: nil, version: "1.8.1") == nil, "a feed that doesn't say")
         },
-        Test(name: "splash install: an unpacked engine must be the version expected and must start") {
+        Test(name: "splash install: an engine must be the version expected and must start") {
             let folder = try scratch()
             defer { try? FileManager.default.removeItem(at: folder) }
             let good = try fakeEngine(in: folder, name: "good", version: "1.8.1")
@@ -93,70 +140,75 @@ enum SplashInstallTests {
             catch let failure as Kapitsa.Failure { try expect(failure.localizedDescription.contains("doesn’t start"), failure.localizedDescription) }
             try FileManager.default.removeItem(at: good.appendingPathComponent("release.json"))
             do { try SplashInstall.check(good, version: "1.8.1"); throw TestFailure(description: "a folder without release.json was accepted") }
-            catch let failure as Kapitsa.Failure { try expect(failure.localizedDescription.contains("isn’t a Splash engine"), failure.localizedDescription) }
+            catch let failure as Kapitsa.Failure { try expect(failure.localizedDescription.contains("no Splash engine"), failure.localizedDescription) }
         },
-        Test(name: "splash install: installs, is found as Nearloop's, replaces an older version, and is removed", timeout: 60) {
-            let served = try scratch()
-            defer { try? FileManager.default.removeItem(at: served); try? SplashInstall.remove() }
-            try? SplashInstall.remove()
-            let first = try await SplashInstall.install(try release("1.8.0", in: served)) { _, _ in }
-            try expectEqual(first.version, "1.8.0")
-            try expect(SplashInstall.owns(first.root), "the engine is in Nearloop's folder")
-            try expectEqual(SplashUpdate.install(of: first), .nearloop)
-            try expectEqual(SplashInstall.installed?.lastPathComponent, "splash-1.8.0-arm64-macos26")
+        Test(name: "splash install: the engine is taken from the app, found as Nearloop's, replaced by a newer one, and removed", timeout: 60) {
+            try await withFakes { served in
+                let first = try await SplashInstall.install(try release("1.8.0", in: served)) { _, _ in }
+                try expectEqual(first.version, "1.8.0")
+                try expect(SplashInstall.owns(first.root), "the engine is in Nearloop's folder")
+                try expectEqual(SplashUpdate.install(of: first), .nearloop)
+                try expectEqual(SplashInstall.installed?.lastPathComponent, "splash-1.8.0")
+                try expectEqual(SplashInstall.installedTeam, "TEAMA", "who signed it is known for the next update")
+                try expect(FileManager.default.fileExists(atPath: first.root.appendingPathComponent("LICENSE").path), "Splash's licence comes along")
+                try expect(!FileManager.default.fileExists(atPath: first.root.appendingPathComponent("Contents").path), "only the engine, not the app")
 
-            let second = try await SplashInstall.install(try release("1.8.1", in: served)) { _, _ in }
-            try expectEqual(second.version, "1.8.1")
-            try expectEqual(SplashInstall.installed?.lastPathComponent, "splash-1.8.1-arm64-macos26", "current moved to the new version")
-            let left = try FileManager.default.contentsOfDirectory(atPath: SplashInstall.folder.path).sorted()
-            try expectEqual(left, ["current", "splash-1.8.1-arm64-macos26"], "the older version and the work folder are gone")
+                let second = try await SplashInstall.install(try release("1.8.1", in: served)) { _, _ in }
+                try expectEqual(second.version, "1.8.1")
+                try expectEqual(SplashInstall.installed?.lastPathComponent, "splash-1.8.1", "current moved to the new version")
+                try expectEqual(leftovers(), ["current", "splash-1.8.1"], "the older version, the download and the work folder are gone")
 
-            try SplashInstall.remove()
-            try expect(!FileManager.default.fileExists(atPath: SplashInstall.folder.path), "removed")
-            try expect(SplashInstall.installed == nil, "nothing is installed")
-        },
-        Test(name: "splash install: a bad download, an engine that won't start or a Mac too old leaves the installed one", timeout: 60) {
-            let served = try scratch()
-            defer { try? FileManager.default.removeItem(at: served); try? SplashInstall.remove() }
-            try? SplashInstall.remove()
-            _ = try await SplashInstall.install(try release("1.8.0", in: served)) { _, _ in }
-            let cases: [(SplashUpdate.Release, String)] = [
-                (try release("1.8.1", in: served, sum: String(repeating: "0", count: 64)), "doesn’t match"),
-                (try release("1.8.2", in: served, starts: false), "doesn’t start"),
-                (try release("1.8.3", in: served, minimum: "99.0"), "needs macOS 99.0"),
-            ]
-            for (candidate, words) in cases {
-                do {
-                    _ = try await SplashInstall.install(candidate) { _, _ in }
-                    throw TestFailure(description: "\(candidate.version) was installed")
-                } catch let failure as Kapitsa.Failure {
-                    try expect(failure.localizedDescription.contains(words), failure.localizedDescription)
-                }
-                try expectEqual(SplashInstall.installed?.lastPathComponent, "splash-1.8.0-arm64-macos26", "still the working version after \(candidate.version)")
+                try SplashInstall.remove()
+                try expect(!FileManager.default.fileExists(atPath: SplashInstall.folder.path), "removed")
+                try expect(SplashInstall.installed == nil, "nothing is installed")
             }
-            let left = try FileManager.default.contentsOfDirectory(atPath: SplashInstall.folder.path).sorted()
-            try expectEqual(left, ["current", "splash-1.8.0-arm64-macos26"], "nothing half-installed is left")
+        },
+        Test(name: "splash install: a download that isn't Splash's, signed by another developer, damaged, broken or too new for this Mac leaves the installed one", timeout: 60) {
+            try await withFakes { served in
+                _ = try await SplashInstall.install(try release("1.8.0", in: served)) { _, _ in }
+                let cases: [(SplashUpdate.Release, String)] = [
+                    (try release("1.8.1", in: served, sum: String(repeating: "0", count: 64)), "doesn’t match"),
+                    (try release("1.8.2", in: served, signer: nil), "isn’t signed by Splash’s developer"),
+                    (try release("1.8.3", in: served, signer: "TEAMB"), "isn’t signed by Splash’s developer"),
+                    (try release("1.8.4", in: served, identifier: "com.example.other"), "isn’t Splash"),
+                    (try release("1.8.5", in: served, appVersion: "1.8.4"), "is Splash 1.8.4, not 1.8.5"),
+                    (try release("1.8.6", in: served, starts: false), "doesn’t start"),
+                    (try release("1.8.7", in: served, minimum: "99.0"), "needs macOS 99.0"),
+                ]
+                for (candidate, words) in cases {
+                    do {
+                        _ = try await SplashInstall.install(candidate) { _, _ in }
+                        throw TestFailure(description: "\(candidate.version) was installed")
+                    } catch let failure as Kapitsa.Failure {
+                        try expect(failure.localizedDescription.contains(words), "\(candidate.version): \(failure.localizedDescription)")
+                    }
+                    try expectEqual(SplashInstall.installed?.lastPathComponent, "splash-1.8.0", "still the working version after \(candidate.version)")
+                }
+                try expectEqual(leftovers(), ["current", "splash-1.8.0"], "nothing half-installed is left, and nothing stays mounted")
+                let mounts = try Kapitsa.runSync("/sbin/mount", [], timeout: 10).output
+                try expect(!mounts.contains(SplashInstall.folder.path), "every disk image was detached")
+            }
         },
         Test(name: "splash install: cancelling leaves nothing behind", timeout: 60) {
-            let served = try scratch()
-            defer { try? FileManager.default.removeItem(at: served); try? SplashInstall.remove() }
-            try? SplashInstall.remove()
-            let candidate = try release("1.8.0", in: served)
-            let task = Task { try await SplashInstall.install(candidate) { _, _ in } }
-            task.cancel()
-            do { _ = try await task.value; throw TestFailure(description: "a cancelled install finished") }
-            catch is CancellationError {}
-            try expect(SplashInstall.installed == nil, "nothing is installed")
-            let left = (try? FileManager.default.contentsOfDirectory(atPath: SplashInstall.folder.path)) ?? []
-            try expectEqual(left, [], "no work folder is left")
+            try await withFakes { served in
+                let candidate = try release("1.8.0", in: served)
+                let task = Task { try await SplashInstall.install(candidate) { _, _ in } }
+                task.cancel()
+                do { _ = try await task.value; throw TestFailure(description: "a cancelled install finished") }
+                catch is CancellationError {}
+                try expect(SplashInstall.installed == nil, "nothing is installed")
+                try expectEqual(leftovers(), [], "no work folder is left")
+            }
         },
     ]
 
     /// Downloads and installs Splash's real latest engine into the tests' own folder, checks that it reports the
     /// families it serves on this Mac, and prints how its programs are signed. Only with NEARLOOP_TEST_SPLASH_LIVE=1:
-    /// it downloads about 140 MB.
+    /// it downloads Splash's app (about 190 MB).
     static let live: [Test] = ProcessInfo.processInfo.environment["NEARLOOP_TEST_SPLASH_LIVE"] == "1" ? [
         Test(name: "splash install (live): Splash's latest engine installs and runs here", timeout: 900) {
+            SplashInstall.signatures = SplashInstall.developerID
+            try? SplashInstall.remove()
             defer { try? SplashInstall.remove() }
             let latest = try await SplashUpdate.latest()
             final class Seen: @unchecked Sendable { let lock = NSLock(); var last = "" }
@@ -172,6 +224,12 @@ enum SplashInstallTests {
             let families = Splash.families(of: runtime)
             print("    families it serves here: \(families.keys.sorted().joined(separator: ", "))")
             try expect(!families.isEmpty, "the engine reports the families it serves on this Mac")
+            let python = runtime.root.appendingPathComponent("python/bin/python3")
+            let team = SplashInstall.installedTeam
+            print("    signed by team: \(team ?? "none")")
+            try expect(team != nil, "the installed engine is signed with a Developer ID")
+            try expect(SplashUpdate.developerTeam(of: python, identifier: nil, team: team) != nil, "its developer is accepted")
+            try expect(SplashUpdate.developerTeam(of: python, identifier: nil, team: "ZZZZZZZZZZ") == nil, "another developer is refused")
             let engine = try Kapitsa.runSync("/usr/bin/find", [runtime.root.path, "-type", "f", "-perm", "-u+x", "-name", "*.so", "-o", "-type", "f", "-perm", "-u+x", "-not", "-name", "*.*"], timeout: 60)
             var teams: [String: Int] = [:]
             for path in engine.output.split(separator: "\n").prefix(400) {

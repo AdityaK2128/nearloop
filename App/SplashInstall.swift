@@ -1,12 +1,13 @@
 import Foundation
 import SwiftUI
 
-/// Splash's engine as Nearloop installs it, for a Mac with neither the Splash app nor Homebrew's Splash. It's the
-/// standalone engine every Splash release publishes, which Homebrew's formula and Splash's own installer install too.
-/// It goes in Application Support/Nearloop/Splash/<archive name>, with `current` pointing at the version in use.
-/// An install is checked against the release's own checksum before anything is unpacked. The unpacked engine must
-/// say it is that version and must start (`splash --help`) before `current` moves to it. A failed or cancelled
-/// install leaves the version in use as it was. Older versions are deleted once nothing runs from them.
+/// Splash's engine as Nearloop installs it, for a Mac with neither the Splash app nor Homebrew's Splash. It's taken
+/// from the app download each Splash release publishes, the one signed by Splash's developer and notarized by Apple:
+/// Nearloop checks the download against the release's checksums, checks the app is Splash's, signed with a Developer
+/// ID (by the same developer as the engine it replaces) and accepted by Gatekeeper, and copies out only its engine.
+/// No app is installed. The engine goes in Application Support/Nearloop/Splash/splash-<version>, with `current`
+/// pointing at the version in use, once it says it is that version and starts (`splash --help`). A failed or
+/// cancelled install leaves the version in use as it was. Older versions are deleted once nothing runs from them.
 /// What Splash downloads (its models) lives in Splash's own folders and stays when the engine is removed.
 enum SplashInstall {
     /// Where Nearloop keeps the engine.
@@ -58,46 +59,104 @@ enum SplashInstall {
 
     // MARK: Installing
 
+    /// How a downloaded Splash app and the engine copied out of it are checked. The tests, which can't sign as
+    /// Splash's developer, put their own checks here.
+    struct Signatures {
+        /// Checks the app (any developer when the team is nil) and gives the team that signed it.
+        var app: (URL, String?) throws -> String
+        /// Whether a program is signed by that team.
+        var program: (URL, String) -> Bool
+        /// The team that signed a program, if any.
+        var team: (URL) -> String?
+    }
+
+    static let developerID = Signatures(
+        app: { try SplashUpdate.signedBySplash($0, team: $1) },
+        program: { SplashUpdate.developerTeam(of: $0, identifier: nil, team: $1) != nil },
+        team: { Updater.signingTeam(of: $0) })
+    #if NEARLOOP_TESTS
+    nonisolated(unsafe) static var signatures = developerID
+    #else
+    static let signatures = developerID
+    #endif
+
+    /// The developer that signed the engine in use: an update must come from the same one.
+    static var installedTeam: String? {
+        installed.flatMap { signatures.team($0.appendingPathComponent("python/bin/python3")) }
+    }
+
     /// Installs `release`'s engine and makes it the one in use. `step` names each stage, with the fraction done
     /// while downloading. Cancelling the calling task stops it and leaves the engine in use as it was.
     static func install(_ release: SplashUpdate.Release, step: @escaping @Sendable (String, Double?) -> Void) async throws -> Splash.Runtime {
-        guard let archive = release.archive else {
-            throw Kapitsa.Failure(errorDescription: "Splash \(release.version) has no engine for Apple silicon to install.")
-        }
-        guard release.archiveSum != nil || release.sums != nil else {
-            throw Kapitsa.Failure(errorDescription: "Splash \(release.version) publishes no checksum for its engine, so it wasn’t installed.")
+        guard let image = release.image else {
+            throw Kapitsa.Failure(errorDescription: "Splash \(release.version) publishes no signed app download, so its engine wasn’t installed.")
         }
         if let why = await unmet(release) { throw Kapitsa.Failure(errorDescription: why) }
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        try roomCheck(archive.size)
+        try roomCheck(image.size)
+        let team = installedTeam
 
-        // Downloaded and unpacked beside the versions, on their volume, so the finished folder moves into place whole.
+        // Downloaded and copied beside the versions, on their volume, so the finished folder moves into place whole.
         let work = folder.appendingPathComponent(".install-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: work) }
 
         step("Downloading Splash \(release.version)…", 0)
-        let file = try await FileDownload.run(archive.url, to: work.appendingPathComponent(archive.name)) { fraction in
+        let file = try await FileDownload.run(image.url, to: work.appendingPathComponent("Splash.dmg")) { fraction in
             step("Downloading Splash \(release.version)…", fraction)
         }
         try Task.checkCancellation()
 
         step("Checking the download…", nil)
-        let expected = try await checksum(for: archive.name, release: release)
-        guard try SplashUpdate.sha256(of: file) == expected else {
-            throw Kapitsa.Failure(errorDescription: "The download doesn’t match Splash’s published checksum, so it wasn’t installed.")
+        if let sums = release.sums {
+            let (data, response) = try await URLSession.shared.data(from: sums)
+            if (response as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? true,
+               let expected = SplashUpdate.checksum(in: String(decoding: data, as: UTF8.self), for: image.name),
+               try SplashUpdate.sha256(of: file) != expected {
+                throw Kapitsa.Failure(errorDescription: "The download doesn’t match Splash’s published checksum, so it wasn’t installed.")
+            }
         }
         try Task.checkCancellation()
 
-        step("Unpacking…", nil)
-        let unpacked = work.appendingPathComponent("unpacked", isDirectory: true)
-        try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
-        let tar = try Kapitsa.runSync("/usr/bin/tar", ["-xzf", file.path, "-C", unpacked.path], timeout: 600)
-        guard tar.code == 0 else { throw Kapitsa.Failure(errorDescription: "The download couldn’t be unpacked. Try again.") }
+        step("Checking Splash’s signature…", nil)
+        let mount = work.appendingPathComponent("mount", isDirectory: true)
+        try fm.createDirectory(at: mount, withIntermediateDirectories: true)
+        let attach = try Kapitsa.runSync("/usr/bin/hdiutil", ["attach", file.path, "-nobrowse", "-readonly", "-noautoopen", "-quiet", "-mountpoint", mount.path], timeout: 300)
+        guard attach.code == 0 else { throw Kapitsa.Failure(errorDescription: "The download couldn’t be opened. It may be damaged; try again.") }
+        var mounted = true
+        func detach() {
+            guard mounted else { return }
+            mounted = false
+            _ = try? Kapitsa.runSync("/usr/bin/hdiutil", ["detach", mount.path, "-force", "-quiet"], timeout: 120)
+        }
+        defer { detach() }
+        guard let appName = try fm.contentsOfDirectory(atPath: mount.path).first(where: { $0.hasSuffix(".app") }) else {
+            throw Kapitsa.Failure(errorDescription: "The download doesn’t contain the Splash app, so nothing was installed.")
+        }
+        let app = mount.appendingPathComponent(appName)
+        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any] ?? [:]
+        guard info["CFBundleIdentifier"] as? String == SplashUpdate.appIdentifier else {
+            throw Kapitsa.Failure(errorDescription: "The download isn’t Splash, so it wasn’t installed.")
+        }
+        let version = info["CFBundleShortVersionString"] as? String ?? "?"
+        guard version == release.version else {
+            throw Kapitsa.Failure(errorDescription: "The download is Splash \(version), not \(release.version), so it wasn’t installed.")
+        }
+        let signer = try signatures.app(app, team)
+        try Task.checkCancellation()
+
+        step("Copying the engine…", nil)
+        let name = "splash-\(release.version)"
+        let candidate = work.appendingPathComponent(name, isDirectory: true)
+        let copy = try Kapitsa.runSync("/usr/bin/ditto", [app.appendingPathComponent(Splash.appRuntime).path, candidate.path], timeout: 900)
+        guard copy.code == 0 else { throw Kapitsa.Failure(errorDescription: "Splash’s engine couldn’t be copied out of the download. Try again.") }
+        detach()
         try? fm.removeItem(at: file)
-        let name = String(archive.name.dropLast(".tar.gz".count))
-        let candidate = unpacked.appendingPathComponent(name, isDirectory: true)
+        // The copy must still be the code that was checked, and a whole engine of this version that starts.
+        guard signatures.program(candidate.appendingPathComponent("python/bin/python3"), signer) else {
+            throw Kapitsa.Failure(errorDescription: "The copied engine isn’t signed by Splash’s developer, so it wasn’t installed.")
+        }
         try check(candidate, version: release.version)
         try Task.checkCancellation()
 
@@ -119,24 +178,10 @@ enum SplashInstall {
         return runtime
     }
 
-    /// The archive's SHA-256 as the release publishes it: the .sha256 file beside it, else SHA256SUMS.
-    private static func checksum(for name: String, release: SplashUpdate.Release) async throws -> String {
-        for list in [release.archiveSum, release.sums].compactMap({ $0 }) {
-            let (data, response) = try await URLSession.shared.data(from: list)
-            if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 { continue }
-            let text = String(decoding: data, as: UTF8.self)
-            if let sum = SplashUpdate.checksum(in: text, for: name) { return sum }
-            // A .sha256 file may hold the hash alone.
-            let first = text.split(whereSeparator: { $0 == " " || $0.isNewline }).first.map(String.init) ?? ""
-            if list == release.archiveSum, first.count == 64, first.allSatisfy(\.isHexDigit) { return first.lowercased() }
-        }
-        throw Kapitsa.Failure(errorDescription: "Splash’s checksum for its engine couldn’t be read, so it wasn’t installed.")
-    }
-
     /// The unpacked engine must be a whole runtime of `version` that starts.
     static func check(_ candidate: URL, version: String) throws {
         guard let runtime = Splash.runtime(at: candidate) else {
-            throw Kapitsa.Failure(errorDescription: "The download isn’t a Splash engine Nearloop can use, so it wasn’t installed.")
+            throw Kapitsa.Failure(errorDescription: "The download holds no Splash engine Nearloop can use, so it wasn’t installed.")
         }
         guard runtime.version == version else {
             throw Kapitsa.Failure(errorDescription: "The download says it is Splash \(runtime.version), not \(version), so it wasn’t installed.")
@@ -148,12 +193,12 @@ enum SplashInstall {
         }
     }
 
-    /// Room for the download and the unpacked engine, which is about three times its size.
-    private static func roomCheck(_ archiveBytes: Int64) throws {
-        guard archiveBytes > 0,
+    /// Room for the download and the engine copied out of it, which is about two and a half times its size.
+    private static func roomCheck(_ imageBytes: Int64) throws {
+        guard imageBytes > 0,
               let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
               free > 0 else { return }
-        let needed = archiveBytes * 5
+        let needed = imageBytes * 4
         if free < needed {
             let format = ByteCountFormatter()
             throw Kapitsa.Failure(errorDescription: "Installing Splash needs about \(format.string(fromByteCount: needed)) free, and this Mac has \(format.string(fromByteCount: free)).")
@@ -245,7 +290,7 @@ final class SplashEngineInstaller: ObservableObject {
             let latest = try await SplashUpdate.latest()
             unmet = await SplashInstall.unmet(latest)
             release = latest
-            if latest.archive == nil { problem = "Splash \(latest.version) has no engine for Apple silicon to install." }
+            if latest.image == nil { problem = "Splash \(latest.version) publishes no signed app download, so Nearloop can’t install it." }
         } catch {
             problem = "Couldn’t read Splash’s latest release: \(error.localizedDescription)"
         }
@@ -333,7 +378,7 @@ struct SplashInstallControls: View {
                 HStack(spacing: 10) {
                     Button(title) { installer.install() }
                         .buttonStyle(.borderedProminent)
-                        .disabled(installer.looking || installer.release?.archive == nil && installer.release != nil)
+                        .disabled(installer.looking || installer.release?.image == nil && installer.release != nil)
                     if installer.looking { ProgressView().controlSize(.small) }
                 }
             }
@@ -345,7 +390,7 @@ struct SplashInstallControls: View {
     }
 
     private var title: String {
-        guard let release = installer.release, let archive = release.archive, archive.size > 0 else { return "Install Splash Engine" }
-        return "Install Splash \(release.version) (\(ByteCountFormatter.string(fromByteCount: archive.size, countStyle: .file)))"
+        guard let release = installer.release, let image = release.image, image.size > 0 else { return "Install Splash Engine" }
+        return "Install Splash \(release.version) (\(ByteCountFormatter.string(fromByteCount: image.size, countStyle: .file)))"
     }
 }
