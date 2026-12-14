@@ -467,10 +467,10 @@ enum Paster {
 
 /// The Mac's current keyboard layout: what a key prints, so a shortcut is named as this keyboard shows it.
 enum KeyLayout {
-    static func printed(_ keyCode: Int, command: Bool = false) -> String? {
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-        let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue() as Data
+    /// What a key prints on this Mac's keyboard layout, or on `layout` (a layout's key map) when one is given. A dead
+    /// key, which waits for the next to make an accented letter, gives its own character.
+    static func printed(_ keyCode: Int, command: Bool = false, layout: Data? = nil) -> String? {
+        guard let data = layout ?? TISCopyCurrentKeyboardLayoutInputSource().flatMap({ keyMap(of: $0.takeRetainedValue()) }) else { return nil }
         var dead: UInt32 = 0
         var length = 0
         var characters = [UniChar](repeating: 0, count: 4)
@@ -478,10 +478,16 @@ enum KeyLayout {
         let status = data.withUnsafeBytes { raw -> OSStatus in
             guard let layout = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return OSStatus(paramErr) }
             return UCKeyTranslate(layout, UInt16(keyCode), UInt16(kUCKeyActionDisplay), modifiers, UInt32(LMGetKbdType()),
-                                  OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, characters.count, &length, &characters)
+                                  OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, characters.count, &length, &characters)
         }
         guard status == noErr, length > 0 else { return nil }
         return String(utf16CodeUnits: characters, count: length)
+    }
+
+    /// A keyboard layout's key map, which UCKeyTranslate reads.
+    static func keyMap(of source: TISInputSource) -> Data? {
+        guard let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        return Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue() as Data
     }
 }
 

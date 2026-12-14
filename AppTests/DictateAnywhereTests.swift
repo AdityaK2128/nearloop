@@ -1,3 +1,4 @@
+import Carbon
 import Foundation
 
 /// Dictation into any app: filler words come out of English only, Tidy Up's reply is pasted only when it is the
@@ -44,6 +45,17 @@ enum DictateAnywhereTests {
         },
         Test(name: "dictate anywhere: the shortcut is named as this Mac's keyboard prints it") {
             try expect(!Shortcut.dictation.display.isEmpty && Shortcut.dictation.display.hasPrefix("⌥"), "⌥ and a key")
+        },
+        Test(name: "dictate anywhere: a dead key is named by its own character") {
+            // US International's apostrophe key waits for a letter to accent; macOS ships the layout, which is read here
+            // without being turned on.
+            let filter = [kTISPropertyInputSourceID as String: "com.apple.keylayout.USInternational-PC"] as CFDictionary
+            guard let sources = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource],
+                  let source = sources.first, let layout = KeyLayout.keyMap(of: source) else {
+                print("    (skipped: no US International layout)"); return
+            }
+            try expectEqual(KeyLayout.printed(kVK_ANSI_Quote, layout: layout), "'")
+            try expectEqual(KeyLayout.printed(kVK_ANSI_M, layout: layout), "m")
         },
         Test(name: "dictate anywhere: Press to Start and Stop unless Hold to Talk is chosen; letting go does nothing when idle") {
             defer { Prefs.defaults.removeObject(forKey: "dictationHold") }
