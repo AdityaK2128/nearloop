@@ -6,9 +6,11 @@
 //   nearloop-pty [--label TEXT] -- COMMAND [ARGUMENT...]
 //
 // While it runs, it keeps two files in the user's private temporary folder ($TMPDIR/nearloop-agents): <pid>.sock, the
-// socket, and <pid>.json, which names the session ({"pid", "label", "cwd"}) and whose modification time is the last
-// time the person typed in it, so Nearloop can pick the session they were working in. Both go when it ends. The exit
-// status is the command's (128 + the signal, if a signal ended it).
+// socket; <pid>.json, which names the session ({"pid", "label", "cwd"}) and whose modification time is the last time
+// the person was in it (typing, or clicking into its window, which the terminal reports to agents that ask), so
+// Nearloop can pick the session they were working in; and <pid>.typed, whose modification time is the last time they
+// typed in it, so Nearloop knows whether a new dictation continues its last one. All go when it ends. The exit status
+// is the command's (128 + the signal, if a signal ended it).
 
 #include <errno.h>
 #include <fcntl.h>
@@ -35,6 +37,7 @@ static struct termios original;
 static int restore_terminal = 0;
 static char socket_path[PATH_MAX];
 static char info_path[PATH_MAX];
+static char typed_path[PATH_MAX];
 static volatile sig_atomic_t resized = 0;
 static volatile sig_atomic_t hung_up = 0;
 
@@ -46,7 +49,8 @@ static void clean_up(void) {
     restore_terminal = 0;
     if (socket_path[0]) unlink(socket_path);
     if (info_path[0]) unlink(info_path);
-    socket_path[0] = info_path[0] = 0;
+    if (typed_path[0]) unlink(typed_path);
+    socket_path[0] = info_path[0] = typed_path[0] = 0;
 }
 
 /// Writes all of `length` bytes, through interruptions; returns 0 when the other end is gone.
@@ -121,7 +125,22 @@ static int open_socket(const char *folder, const char *label) {
     } else {
         info_path[0] = 0;
     }
+    snprintf(typed_path, sizeof typed_path, "%s/%d.typed", folder, (int)getpid());
+    int typed = open(typed_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (typed >= 0) close(typed); else typed_path[0] = 0;
     return listener;
+}
+
+/// Whether input holds more than the terminal's focus reports (ESC [ I and ESC [ O): a key the person pressed.
+static int has_keys(const char *bytes, size_t length) {
+    for (size_t i = 0; i < length; i++) {
+        if (bytes[i] == 0x1b && i + 2 < length && bytes[i + 1] == '[' && (bytes[i + 2] == 'I' || bytes[i + 2] == 'O')) {
+            i += 2;
+            continue;
+        }
+        return 1;
+    }
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -173,7 +192,7 @@ int main(int argc, char **argv) {
     int clients[MAX_CLIENTS];
     for (int i = 0; i < MAX_CLIENTS; i++) clients[i] = -1;
     int input_open = 1;
-    time_t last_touch = 0;
+    time_t last_touch = 0, last_key = 0;
     char buffer[8192];
     int status = 0;
     int child_done = 0;
@@ -220,6 +239,7 @@ int main(int argc, char **argv) {
                 write_all(master, buffer, (size_t)count);
                 time_t now = time(NULL);
                 if (info_path[0] && now != last_touch) { utimes(info_path, NULL); last_touch = now; }
+                if (typed_path[0] && now != last_key && has_keys(buffer, (size_t)count)) { utimes(typed_path, NULL); last_key = now; }
             }
         }
         if (listener >= 0 && FD_ISSET(listener, &readable)) {

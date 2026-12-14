@@ -22,7 +22,6 @@ import SwiftUI
 
     enum Stage: Equatable {
         case idle, listening, tidying
-        case typed
         /// Copied, not typed: no agent session to type into, and Nearloop may not type into other apps yet.
         case copied
         /// No speech model has been chosen.
@@ -39,6 +38,10 @@ import SwiftUI
     private var watch: AnyCancellable?
     private var escape: EventHotKeyRef?
     private var work: Task<Void, Never>?
+    /// Where the last dictation was typed, and when it finished: a new one there continues it after a space, unless
+    /// the person typed there since.
+    private var last: (place: String, finished: Date)?
+    private var place = ""
 
     /// The shortcut went down. Hold to Talk starts listening; Press to Start and Stop starts, or finishes when
     /// listening already. A key held down repeats its press, which changes nothing while listening.
@@ -65,7 +68,7 @@ import SwiftUI
         }
         spoken = ""
         cancelled = false
-        (live, destination) = Self.target()
+        (live, destination, place) = target()
         stage = .listening
         DictationBar.shared.show()
         if escape == nil {
@@ -81,14 +84,19 @@ import SwiftUI
     }
 
     /// Where this dictation's words go, as the person chose in Settings › Dictation.
-    private static func target() -> (LiveText?, String?) {
+    private func target() -> (LiveText?, String?, String) {
         if Prefs.dictationInto == .agent, let session = AgentSessions.latest(), let writer = SessionWriter(session) {
-            return (LiveText(writer), session.label)
+            let place = "session \(session.pid)"
+            let continues = last.map { $0.place == place && session.lastKeys <= $0.finished } ?? false
+            return (LiveText(writer, lead: continues ? " " : ""), session.label, place)
         }
         if Paster.allowed, let app = NSWorkspace.shared.frontmostApplication {
-            return (LiveText(KeyWriter(app.processIdentifier)), app.localizedName ?? "the app in front")
+            // An app doesn't say whether it was typed in since; within a few minutes in the same app, it continues.
+            let place = "app \(app.processIdentifier)"
+            let continues = last.map { $0.place == place && Date().timeIntervalSince($0.finished) < 300 } ?? false
+            return (LiveText(KeyWriter(app.processIdentifier), lead: continues ? " " : ""), app.localizedName ?? "the app in front", place)
         }
-        return (nil, nil)
+        return (nil, nil, "")
     }
 
     private func heard(_ text: String) {
@@ -129,8 +137,9 @@ import SwiftUI
                 guard !Task.isCancelled else { return }
             }
             if let live, live.show(final) {
-                stage = .typed
-                DictationBar.shared.show(hidingAfter: 1.2)
+                last = (place, Date())
+                stage = .idle
+                DictationBar.shared.hide()
             } else {
                 Paster.copy(final)
                 stage = .copied
@@ -142,6 +151,7 @@ import SwiftUI
 
     /// Nearloop's Settings › Dictation, in the main window.
     static func openSettings() {
+        if shared.stage == .listening { Dictation.shared.finish(owner) }
         DictationBar.shared.hide()
         Prefs.defaults.set(SettingsPage.Category.dictation.rawValue, forKey: "settingsCategory")
         AppStore.shared.page = .settings
@@ -168,12 +178,17 @@ protocol LiveTarget: AnyObject {
 final class LiveText {
     private(set) var typed: [Character] = []
     let target: LiveTarget
+    /// Put before the words: a space when this dictation continues the last one, so the two don't run together.
+    let lead: String
 
-    init(_ target: LiveTarget) { self.target = target }
+    init(_ target: LiveTarget, lead: String = "") {
+        self.target = target
+        self.lead = lead
+    }
 
     /// Makes the typed text read `text`; false when the target no longer takes text.
     func show(_ text: String) -> Bool {
-        let new = Array(Self.safe(text))
+        let new = Array(Self.safe(text.isEmpty ? "" : lead + text))
         var common = 0
         while common < min(typed.count, new.count), typed[common] == new[common] { common += 1 }
         let erase = typed.count - common
@@ -190,13 +205,14 @@ final class LiveText {
     }
 }
 
-/// An agent session started from Nearloop, under nearloop-pty: the label it was given, and when the person last typed
-/// in it.
+/// An agent session started from Nearloop, under nearloop-pty: the label it was given, when the person was last in it
+/// (typing or clicking into its window), and when they last typed in it.
 struct AgentPtySession: Equatable {
     let pid: Int32
     let label: String
     let socket: URL
-    let lastTyped: Date
+    let lastActive: Date
+    var lastKeys: Date = .distantPast
 }
 
 enum AgentSessions {
@@ -215,7 +231,7 @@ enum AgentSessions {
         return URL(fileURLWithPath: temporary).appendingPathComponent("nearloop-agents", isDirectory: true)
     }
 
-    /// The sessions running now, the one last typed in first. Files of sessions that ended without removing them are
+    /// The sessions running now, the one last active first. Files of sessions that ended without removing them are
     /// left alone: nearloop-pty owns them.
     static func all(in folder: URL = folder) -> [AgentPtySession] {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
@@ -225,10 +241,13 @@ enum AgentSessions {
                   let pid = object["pid"] as? Int, pid > 0 else { return nil }
             let socket = file.deletingPathExtension().appendingPathExtension("sock")
             guard kill(pid_t(pid), 0) == 0, FileManager.default.fileExists(atPath: socket.path) else { return nil }
-            let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return AgentPtySession(pid: Int32(pid), label: object["label"] as? String ?? "Agent", socket: socket, lastTyped: date)
+            func modified(_ url: URL) -> Date? { (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate }
+            let active = modified(file) ?? .distantPast
+            let keys = modified(file.deletingPathExtension().appendingPathExtension("typed")) ?? active
+            return AgentPtySession(pid: Int32(pid), label: object["label"] as? String ?? "Agent", socket: socket,
+                                   lastActive: active, lastKeys: keys)
         }
-        .sorted { $0.lastTyped > $1.lastTyped }
+        .sorted { $0.lastActive > $1.lastActive }
     }
 
     static func latest() -> AgentPtySession? { all().first }
@@ -552,7 +571,9 @@ final class Smoother {
     static let shared = DictationBar()
     private var panel: NSPanel?
     private var hiding: DispatchWorkItem?
-    static let size = NSSize(width: 520, height: 64)
+    static let size = NSSize(width: 560, height: 66)
+    /// Bumped at each show, so a fade that finishes after the bar came back doesn't hide it.
+    private var shown = 0
 
     func show(hidingAfter seconds: Double? = nil) {
         let panel = panel ?? make()
@@ -562,6 +583,8 @@ final class Smoother {
             let area = screen.visibleFrame
             panel.setFrameOrigin(NSPoint(x: area.midX - Self.size.width / 2, y: area.maxY - Self.size.height - 10))
         }
+        shown += 1
+        panel.alphaValue = 1
         panel.orderFrontRegardless()
         hiding?.cancel()
         hiding = nil
@@ -577,7 +600,18 @@ final class Smoother {
     func hide() {
         hiding?.cancel()
         hiding = nil
-        panel?.orderOut(nil)
+        guard let panel, panel.isVisible else { return }
+        let showing = shown
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.18
+            panel.animator().alphaValue = 0
+        }, completionHandler: {
+            Task { @MainActor in
+                guard self.shown == showing else { return }
+                panel.orderOut(nil)
+                panel.alphaValue = 1
+            }
+        })
     }
 
     private func make() -> NSPanel {
@@ -602,13 +636,16 @@ struct DictationBarView: View {
     @ObservedObject private var anywhere = DictateAnywhere.shared
     @ObservedObject private var dictation = Dictation.shared
     @ObservedObject private var hotKey = GlobalHotKey.dictation
+    @AppStorage("dictationHold") private var hold = false
+    @AppStorage("dictationInto") private var into = DictationInto.agent.rawValue
 
     var body: some View {
         HStack(spacing: 12) {
-            icon.frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
+            icon.frame(width: 24)
+            VStack(alignment: .leading, spacing: 3) {
                 Text(headline).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.head)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                    .foregroundStyle(anywhere.stage == .listening && anywhere.spoken.isEmpty ? .secondary : .primary)
+                detail
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             trailing
@@ -619,6 +656,8 @@ struct DictationBarView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.08)))
     }
 
+    private var shortcut: String { hotKey.shortcut.display }
+
     @ViewBuilder private var icon: some View {
         switch anywhere.stage {
         case .listening:
@@ -628,7 +667,6 @@ struct DictationBarView: View {
                 Image(systemName: "mic.fill").foregroundStyle(tint)
             }
         case .tidying: ProgressView().controlSize(.small)
-        case .typed: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         case .copied: Image(systemName: "doc.on.clipboard").foregroundStyle(.orange)
         case .noModel: Image(systemName: "mic.slash").foregroundStyle(.orange)
         case .idle: Image(systemName: "mic").foregroundStyle(.secondary)
@@ -639,24 +677,38 @@ struct DictationBarView: View {
         switch anywhere.stage {
         case .listening:
             if !anywhere.spoken.isEmpty { return anywhere.spoken }
-            return dictation.starting ? "Starting the speech model… keep talking" : "Listening…"
+            if dictation.starting { return "Starting the speech model… keep talking" }
+            return hold ? "Listening… speak while you hold \(shortcut)" : "Listening… speak now"
         case .tidying: return "Tidying up…"
-        case .typed: return anywhere.destination.map { "Typed into \($0)" } ?? "Typed"
         case .copied: return "Copied to the clipboard. Press ⌘V to paste it."
         case .noModel: return "Choose a speech model for dictation first."
         case .idle: return ""
         }
     }
 
-    private var detail: String? {
+    @ViewBuilder private var detail: some View {
         switch anywhere.stage {
         case .listening:
-            let finish = Prefs.dictationHold ? "Let go of \(hotKey.shortcut.display) to finish · Esc cancels"
-                : "\(hotKey.shortcut.display) finishes · Esc cancels"
-            return anywhere.destination.map { "Typing into \($0) · \(finish)" } ?? "Will be copied · \(finish)"
-        case .copied: return "No agent session from Nearloop is open, and typing into other apps needs Accessibility."
-        case .noModel: return "Apple’s is built in; others download once."
-        default: return nil
+            HStack(spacing: 6) {
+                Text(hold ? "Let go of \(shortcut) to finish" : "Press \(shortcut) again to finish")
+                    .fixedSize()
+                Text("·")
+                Text("Esc cancels").fixedSize()
+                if let destination = anywhere.destination {
+                    Text("·")
+                    Label(destination, systemImage: "arrow.right").labelStyle(.titleAndIcon).lineLimit(1).truncationMode(.middle)
+                } else {
+                    Text("·")
+                    Text("Will be copied").lineLimit(1)
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        case .copied:
+            Text("No agent from Nearloop is open, and typing into other apps needs Accessibility.")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        case .noModel:
+            Text("Apple’s is built in; others download once.").font(.caption).foregroundStyle(.secondary)
+        default: EmptyView()
         }
     }
 
@@ -667,11 +719,37 @@ struct DictationBarView: View {
         case .listening:
             HStack(spacing: 10) {
                 VoiceWave(color: dictation.starting ? .orange : .red)
+                settings
                 Button { DictateAnywhere.shared.cancel() } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary).help("Cancel (Esc)")
             }
         default: EmptyView()
         }
+    }
+
+    /// The choices people change most, without opening Settings; they apply from the next dictation.
+    private var settings: some View {
+        Menu {
+            Picker("Listen", selection: $hold) {
+                Text("Hold \(shortcut) While Speaking").tag(true)
+                Text("Press \(shortcut) to Start and Finish").tag(false)
+            }
+            .pickerStyle(.inline)
+            Picker("Type Into", selection: $into) {
+                Text("Your Coding Agent").tag(DictationInto.agent.rawValue)
+                Text("The App in Front").tag(DictationInto.front.rawValue)
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Button("Change Shortcut and More…") { DictateAnywhere.openSettings() }
+        } label: {
+            Image(systemName: "gearshape.fill")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .foregroundStyle(.secondary)
+        .help("Dictation Settings")
     }
 }
 

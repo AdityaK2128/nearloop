@@ -101,6 +101,16 @@ enum DictateAnywhereTests {
             try expect(live.show(""), "cancel")
             try expectEqual(screen.screen, "")
         },
+        Test(name: "dictate anywhere: a dictation that continues the last one starts after a space, and takes it back on Esc") {
+            let screen = Recorder()
+            screen.screen = "Can you do that for a little bit?"
+            let live = LiveText(screen, lead: " ")
+            try expect(live.show("Hi, what can"), "typed")
+            try expect(live.show("Hi, what can you do?"), "typed")
+            try expectEqual(screen.screen, "Can you do that for a little bit? Hi, what can you do?")
+            try expect(live.show(""), "cancelled")
+            try expectEqual(screen.screen, "Can you do that for a little bit?", "the space goes too")
+        },
         Test(name: "dictate anywhere: Return, Esc and Tab are never typed into an agent") {
             try expectEqual(LiveText.safe("run it\nnow\u{1B}[A\tok"), "run it now [A ok")
         },
@@ -136,6 +146,8 @@ enum DictateAnywhereTests {
             }
             guard let session else { throw TestFailure(description: "the session never appeared") }
             try expectEqual(session.label, "Test Agent · demo")
+            try expect(FileManager.default.fileExists(atPath: session.socket.deletingPathExtension().appendingPathExtension("typed").path),
+                       "the typed-time file is there")
             guard let writer = SessionWriter(session) else { throw TestFailure(description: "can't connect") }
             let live = LiveText(writer)
             try expect(live.show("hello wrold"), "typed")
