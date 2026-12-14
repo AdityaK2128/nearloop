@@ -269,8 +269,15 @@ enum Agents {
         script += "cd \(quote(project.path))\n"
         let on = engine?.name ?? "port \(server.port)"
         script += "clear\nprint -r -- \(quote("\(displayName(name)) on \(on) · \(project.lastPathComponent)"))\n"
-        // Not exec: when the agent can't start, the window stays open so its message can be read.
-        script += run + "\n"
+        // Not exec: when the agent can't start, the window stays open so its message can be read. It runs under
+        // nearloop-pty when the app has it, which passes the terminal through unchanged and lets dictation type into
+        // this agent while its window isn't in front.
+        if let pty = AgentSessions.helper {
+            let label = "\(displayName(name)) · \(project.lastPathComponent)"
+            script += "\(quote(pty.path)) --label \(quote(label)) -- /bin/zsh -c \(quote(run))\n"
+        } else {
+            script += run + "\n"
+        }
         script += "code=$?\nif (( code != 0 )); then\n"
         script += "  print\n  print -r -- \(quote(displayName(name) + " exited with an error (code"))\" $code). Press Return to close this window.\"\n"
         script += "  read -r\nfi\nexit $code\n"

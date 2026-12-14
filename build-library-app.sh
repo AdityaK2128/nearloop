@@ -29,6 +29,9 @@ chmod 755 "$app/Contents/MacOS/kapitsa"
 /usr/bin/swift build -c release --package-path "$project_dir/Speech" >/dev/null
 cp "$project_dir/Speech/.build/release/nearloop-speech" "$app/Contents/MacOS/nearloop-speech"
 chmod 755 "$app/Contents/MacOS/nearloop-speech"
+# Agents launched from Nearloop run under nearloop-pty, which lets dictation type into them (AgentPty/).
+/usr/bin/clang -O2 -Wall -mmacosx-version-min=14.0 -arch arm64 "$project_dir/AgentPty/nearloop-pty.c" -o "$app/Contents/MacOS/nearloop-pty"
+chmod 755 "$app/Contents/MacOS/nearloop-pty"
 for notice in LICENSE THIRD_PARTY_NOTICES; do
   [[ -f "$kapitsa_share/$notice" ]] && cp "$kapitsa_share/$notice" "$app/Contents/Resources/kapitsa-licenses/"
 done
@@ -71,5 +74,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 /usr/bin/codesign --force --sign - "$app/Contents/MacOS/kapitsa"
 /usr/bin/codesign --force --sign - "$app/Contents/MacOS/nearloop-speech"
+/usr/bin/codesign --force --sign - "$app/Contents/MacOS/nearloop-pty"
 /usr/bin/codesign --force --sign - --entitlements "$project_dir/Nearloop.entitlements" "$app"
 print "Built $app (Kapitsa: $("$kapitsa_bin" --version 2>/dev/null | head -1))"

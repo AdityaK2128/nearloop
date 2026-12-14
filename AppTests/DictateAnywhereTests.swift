@@ -35,9 +35,7 @@ enum DictateAnywhereTests {
             try expectEqual(TidyUp.cleaned(essay, from: said), nil)
             try expectEqual(TidyUp.cleaned("   ", from: said), nil)
         },
-        Test(name: "dictate anywhere: ⌘V is the key that prints v with ⌘ on this Mac's layout") {
-            guard let code = KeyLayout.keyCode(printing: "v") else { throw TestFailure(description: "no key prints v") }
-            try expectEqual(KeyLayout.printed(code, command: true), "v")
+        Test(name: "dictate anywhere: the shortcut is named as this Mac's keyboard prints it") {
             try expect(!Shortcut.dictation.display.isEmpty && Shortcut.dictation.display.hasPrefix("⌥"), "⌥ and a key")
         },
         Test(name: "dictate anywhere: the dictation shortcut can't be Quick Chat's") {
@@ -52,6 +50,82 @@ enum DictateAnywhereTests {
             try expect(dictation.problem?.contains("Quick Chat") == true, "clash named: \(dictation.problem ?? "none")")
             dictation.set(dictation.standard)
             dictation.unregister()
+        },
+    ]
+
+    /// Records what a live target was asked to do.
+    final class Recorder: LiveTarget {
+        var sends: [(erase: Int, text: String)] = []
+        var screen = ""
+        func send(erase: Int, text: String) -> Bool {
+            sends.append((erase, text))
+            screen = String(screen.dropLast(erase)) + text
+            return true
+        }
+    }
+
+    static let live: [Test] = [
+        Test(name: "dictate anywhere: live text types only what changed, and corrects a revised word in place") {
+            let screen = Recorder()
+            let live = LiveText(screen)
+            for heard in ["Fix", "Fix the", "Fix the bog", "Fix the bug in", "Fix the bug in parser", "Fix the bug in the parser."] {
+                try expect(live.show(heard), "typed")
+                try expectEqual(screen.screen, heard)
+            }
+            try expectEqual(screen.sends[2].erase, 0)
+            try expectEqual(screen.sends[3].erase, 2, "\"og\" taken back")
+            try expectEqual(screen.sends[3].text, "ug in")
+            try expect(live.show("Fix the bug in the parser."), "nothing changed")
+            try expectEqual(screen.sends.count, 6, "no send when nothing changed")
+            try expect(live.show(""), "cancel")
+            try expectEqual(screen.screen, "")
+        },
+        Test(name: "dictate anywhere: Return, Esc and Tab are never typed into an agent") {
+            try expectEqual(LiveText.safe("run it\nnow\u{1B}[A\tok"), "run it now [A ok")
+        },
+        Test(name: "dictate anywhere: nearloop-pty runs a command unchanged and dictation types into it", timeout: 60) {
+            let clang = URL(fileURLWithPath: "/usr/bin/clang")
+            let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("AgentPty/nearloop-pty.c")
+            guard FileManager.default.isExecutableFile(atPath: clang.path), FileManager.default.fileExists(atPath: source.path) else {
+                print("    (skipped: no clang or no AgentPty source)"); return
+            }
+            let work = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-pty-\(UUID().uuidString.prefix(8))")
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: work) }
+            let helper = work.appendingPathComponent("nearloop-pty")
+            let build = Process()
+            build.executableURL = clang
+            build.arguments = ["-O2", "-mmacosx-version-min=14.0", source.path, "-o", helper.path]
+            try build.run(); build.waitUntilExit()
+            try expectEqual(build.terminationStatus, 0, "helper builds")
+
+            let run = Process()
+            run.executableURL = helper
+            run.arguments = ["--label", "Test Agent · demo", "--", "/bin/sh", "-c", "read line; echo \"GOT:$line\"; exit 5"]
+            let output = Pipe()
+            run.standardOutput = output
+            run.standardInput = Pipe()  // held open, like a terminal nobody types in
+            try run.run()
+            defer { if run.isRunning { run.terminate() } }
+            var session: AgentPtySession?
+            for _ in 0..<50 where session == nil {
+                session = AgentSessions.all().first { $0.pid == run.processIdentifier }
+                if session == nil { try await Task.sleep(nanoseconds: 100_000_000) }
+            }
+            guard let session else { throw TestFailure(description: "the session never appeared") }
+            try expectEqual(session.label, "Test Agent · demo")
+            guard let writer = SessionWriter(session) else { throw TestFailure(description: "can't connect") }
+            let live = LiveText(writer)
+            try expect(live.show("hello wrold"), "typed")
+            try expect(live.show("hello world"), "corrected")
+            // Return, as the person would press it after checking the text (dictation itself never sends one).
+            try expect(writer.send(erase: 0, text: "\n"), "return")
+            for _ in 0..<50 where run.isRunning { try await Task.sleep(nanoseconds: 100_000_000) }
+            try expectEqual(run.terminationStatus, 5, "the command's own exit status")
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            try expect(text.contains("GOT:hello world"), "the command got the corrected words: \(text.debugDescription)")
+            try expect(!FileManager.default.fileExists(atPath: session.socket.path), "the socket is gone")
         },
     ]
 }

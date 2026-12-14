@@ -1,0 +1,255 @@
+// nearloop-pty: runs a coding agent in a terminal of its own and passes everything between it and the real terminal
+// unchanged, so the agent looks and behaves as if started directly. It also lets Nearloop type into the agent, which
+// is how dictation reaches an agent whose window isn't in front: Nearloop connects to a socket that only this user can
+// open and writes what was said, as if typed.
+//
+//   nearloop-pty [--label TEXT] -- COMMAND [ARGUMENT...]
+//
+// While it runs, it keeps two files in the user's private temporary folder ($TMPDIR/nearloop-agents): <pid>.sock, the
+// socket, and <pid>.json, which names the session ({"pid", "label", "cwd"}) and whose modification time is the last
+// time the person typed in it, so Nearloop can pick the session they were working in. Both go when it ends. The exit
+// status is the command's (128 + the signal, if a signal ended it).
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+#include <util.h>
+
+#define MAX_CLIENTS 8
+
+static struct termios original;
+static int restore_terminal = 0;
+static char socket_path[PATH_MAX];
+static char info_path[PATH_MAX];
+static volatile sig_atomic_t resized = 0;
+static volatile sig_atomic_t hung_up = 0;
+
+static void on_winch(int signal_number) { (void)signal_number; resized = 1; }
+static void on_hangup(int signal_number) { (void)signal_number; hung_up = 1; }
+
+static void clean_up(void) {
+    if (restore_terminal) tcsetattr(STDIN_FILENO, TCSAFLUSH, &original);
+    restore_terminal = 0;
+    if (socket_path[0]) unlink(socket_path);
+    if (info_path[0]) unlink(info_path);
+    socket_path[0] = info_path[0] = 0;
+}
+
+/// Writes all of `length` bytes, through interruptions; returns 0 when the other end is gone.
+static int write_all(int fd, const char *bytes, size_t length) {
+    while (length > 0) {
+        ssize_t written = write(fd, bytes, length);
+        if (written < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            return 0;
+        }
+        bytes += written;
+        length -= (size_t)written;
+    }
+    return 1;
+}
+
+/// The label as a JSON string's contents: quotes, backslashes and control characters escaped.
+static void json_escape(const char *text, char *out, size_t size) {
+    size_t used = 0;
+    for (const unsigned char *c = (const unsigned char *)text; *c && used + 7 < size; c++) {
+        if (*c == '"' || *c == '\\') { out[used++] = '\\'; out[used++] = (char)*c; }
+        else if (*c < 0x20) used += (size_t)snprintf(out + used, size - used, "\\u%04x", *c);
+        else out[used++] = (char)*c;
+    }
+    out[used] = 0;
+}
+
+/// $TMPDIR/nearloop-agents, private to this user; 0 when it can't be made.
+static int session_folder(char *folder, size_t size) {
+    char temporary[PATH_MAX];
+    size_t length = confstr(_CS_DARWIN_USER_TEMP_DIR, temporary, sizeof temporary);
+    if (length == 0 || length > sizeof temporary) {
+        const char *environment = getenv("TMPDIR");
+        if (!environment) return 0;
+        snprintf(temporary, sizeof temporary, "%s/", environment);
+    }
+    snprintf(folder, size, "%snearloop-agents", temporary);
+    if (mkdir(folder, 0700) != 0 && errno != EEXIST) return 0;
+    struct stat info;
+    if (lstat(folder, &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != getuid()) return 0;
+    chmod(folder, 0700);
+    return 1;
+}
+
+/// The socket Nearloop types through; -1 when it can't be made (the agent still runs, only dictation can't reach it).
+static int open_socket(const char *folder, const char *label) {
+    snprintf(socket_path, sizeof socket_path, "%s/%d.sock", folder, (int)getpid());
+    struct sockaddr_un address;
+    memset(&address, 0, sizeof address);
+    address.sun_family = AF_UNIX;
+    if (strlen(socket_path) >= sizeof address.sun_path) { socket_path[0] = 0; return -1; }
+    strcpy(address.sun_path, socket_path);
+    unlink(socket_path);
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (listener < 0) { socket_path[0] = 0; return -1; }
+    mode_t before = umask(0077);
+    int bound = bind(listener, (struct sockaddr *)&address, sizeof address);
+    umask(before);
+    if (bound != 0 || listen(listener, 4) != 0) { close(listener); socket_path[0] = 0; return -1; }
+    fcntl(listener, F_SETFD, FD_CLOEXEC);
+
+    char escaped_label[1024], escaped_folder[2 * PATH_MAX], cwd[PATH_MAX];
+    if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+    json_escape(label, escaped_label, sizeof escaped_label);
+    json_escape(cwd, escaped_folder, sizeof escaped_folder);
+    snprintf(info_path, sizeof info_path, "%s/%d.json", folder, (int)getpid());
+    FILE *file = fopen(info_path, "w");
+    if (file) {
+        fprintf(file, "{\"pid\": %d, \"label\": \"%s\", \"cwd\": \"%s\"}\n", (int)getpid(), escaped_label, escaped_folder);
+        fclose(file);
+        chmod(info_path, 0600);
+    } else {
+        info_path[0] = 0;
+    }
+    return listener;
+}
+
+int main(int argc, char **argv) {
+    const char *label = "";
+    int first = 1;
+    while (first < argc && strcmp(argv[first], "--") != 0) {
+        if (strcmp(argv[first], "--label") == 0 && first + 1 < argc) { label = argv[first + 1]; first += 2; }
+        else { fprintf(stderr, "nearloop-pty: unknown option %s\n", argv[first]); return 2; }
+    }
+    if (first >= argc - 1) {
+        fprintf(stderr, "usage: nearloop-pty [--label TEXT] -- COMMAND [ARGUMENT...]\n");
+        return 2;
+    }
+    char **command = argv + first + 1;
+
+    int interactive = isatty(STDIN_FILENO);
+    struct winsize size;
+    memset(&size, 0, sizeof size);
+    if (interactive) {
+        tcgetattr(STDIN_FILENO, &original);
+        ioctl(STDIN_FILENO, TIOCGWINSZ, &size);
+    }
+    int master = -1;
+    pid_t child = forkpty(&master, NULL, interactive ? &original : NULL, interactive ? &size : NULL);
+    if (child < 0) { perror("nearloop-pty"); return 1; }
+    if (child == 0) {
+        execvp(command[0], command);
+        fprintf(stderr, "nearloop-pty: can't run %s: %s\n", command[0], strerror(errno));
+        _exit(127);
+    }
+
+    atexit(clean_up);
+    if (interactive) {
+        struct termios raw = original;
+        cfmakeraw(&raw);
+        if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0) restore_terminal = 1;
+    }
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = on_winch;
+    sigaction(SIGWINCH, &action, NULL);
+    action.sa_handler = on_hangup;
+    sigaction(SIGHUP, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+    signal(SIGPIPE, SIG_IGN);
+
+    char folder[PATH_MAX];
+    int listener = session_folder(folder, sizeof folder) ? open_socket(folder, label) : -1;
+    int clients[MAX_CLIENTS];
+    for (int i = 0; i < MAX_CLIENTS; i++) clients[i] = -1;
+    int input_open = 1;
+    time_t last_touch = 0;
+    char buffer[8192];
+    int status = 0;
+    int child_done = 0;
+
+    while (!hung_up) {
+        if (resized && interactive) {
+            resized = 0;
+            if (ioctl(STDIN_FILENO, TIOCGWINSZ, &size) == 0) ioctl(master, TIOCSWINSZ, &size);
+        }
+        fd_set readable;
+        FD_ZERO(&readable);
+        int highest = master;
+        FD_SET(master, &readable);
+        if (input_open) { FD_SET(STDIN_FILENO, &readable); if (STDIN_FILENO > highest) highest = STDIN_FILENO; }
+        if (listener >= 0) { FD_SET(listener, &readable); if (listener > highest) highest = listener; }
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            if (clients[i] >= 0) { FD_SET(clients[i], &readable); if (clients[i] > highest) highest = clients[i]; }
+        }
+        struct timeval wait = {1, 0};
+        int ready = select(highest + 1, &readable, NULL, NULL, &wait);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) {
+            // A command that ended while something it started still holds the terminal open.
+            if (waitpid(child, &status, WNOHANG) == child) { child_done = 1; break; }
+            continue;
+        }
+        if (FD_ISSET(master, &readable)) {
+            ssize_t count = read(master, buffer, sizeof buffer);
+            if (count <= 0) {
+                if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+                break;  // The command closed its terminal: it has ended.
+            }
+            if (!write_all(STDOUT_FILENO, buffer, (size_t)count)) break;
+        }
+        if (input_open && FD_ISSET(STDIN_FILENO, &readable)) {
+            ssize_t count = read(STDIN_FILENO, buffer, sizeof buffer);
+            if (count <= 0) {
+                if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+                input_open = 0;
+            } else {
+                write_all(master, buffer, (size_t)count);
+                time_t now = time(NULL);
+                if (info_path[0] && now != last_touch) { utimes(info_path, NULL); last_touch = now; }
+            }
+        }
+        if (listener >= 0 && FD_ISSET(listener, &readable)) {
+            int client = accept(listener, NULL, NULL);
+            if (client >= 0) {
+                fcntl(client, F_SETFD, FD_CLOEXEC);
+                int placed = 0;
+                for (int i = 0; i < MAX_CLIENTS && !placed; i++) if (clients[i] < 0) { clients[i] = client; placed = 1; }
+                if (!placed) close(client);
+            }
+        }
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            if (clients[i] < 0 || !FD_ISSET(clients[i], &readable)) continue;
+            ssize_t count = read(clients[i], buffer, sizeof buffer);
+            if (count <= 0) {
+                if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+                close(clients[i]);
+                clients[i] = -1;
+            } else {
+                write_all(master, buffer, (size_t)count);
+            }
+        }
+    }
+
+    if (hung_up && !child_done) kill(child, SIGHUP);
+    clean_up();
+    if (!child_done) {
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}

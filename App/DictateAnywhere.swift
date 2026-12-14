@@ -7,9 +7,11 @@ import SwiftUI
 
 // MARK: - Dictation into any app
 
-/// Dictation into whatever app is in front, such as a coding agent's terminal: the shortcut starts listening, a second
-/// press finishes, and what was said is pasted where the cursor is, without pressing Return. Esc cancels. It uses the
-/// speech model chosen for Chat's mic button, and the same `Dictation` that runs it.
+/// Dictation into a coding agent, or any app: the shortcut starts listening, a second press finishes, Esc cancels. The
+/// words are typed as they are heard, and corrected as the speech model revises them, without pressing Return. They go
+/// to the agent session started from Nearloop that the person last typed in, even when its window isn't in front (no
+/// permission needed), or else to the app in front (which needs Accessibility). With neither, the text is copied.
+/// It uses the speech model chosen for Chat's mic button, and the same `Dictation` that runs it.
 @MainActor final class DictateAnywhere: ObservableObject {
     static let shared = DictateAnywhere()
     /// The name `Dictation` knows this listener by.
@@ -18,8 +20,8 @@ import SwiftUI
 
     enum Stage: Equatable {
         case idle, listening, tidying
-        case pasted
-        /// Copied, not pasted: Nearloop may not send ⌘V to other apps yet.
+        case typed
+        /// Copied, not typed: no agent session to type into, and Nearloop may not type into other apps yet.
         case copied
         /// No speech model has been chosen.
         case noModel
@@ -28,6 +30,9 @@ import SwiftUI
     @Published private(set) var stage: Stage = .idle
     /// What was heard so far.
     @Published private(set) var spoken = ""
+    /// Where the words go: the agent session's label or the app's name; nil when they will be copied instead.
+    @Published private(set) var destination: String?
+    private var live: LiveText?
     private var cancelled = false
     private var watch: AnyCancellable?
     private var escape: EventHotKeyRef?
@@ -51,21 +56,41 @@ import SwiftUI
         }
         spoken = ""
         cancelled = false
+        (live, destination) = Self.target()
         stage = .listening
         DictationBar.shared.show()
         if escape == nil {
             escape = GlobalHotKey.registerExtra(UInt32(kVK_Escape), number: Self.escapeNumber) { DictateAnywhere.shared.cancel() }
         }
-        Dictation.shared.toggle(Self.owner, text: Binding(get: { self.spoken }, set: { self.spoken = $0 }))
+        Dictation.shared.toggle(Self.owner, text: Binding(get: { self.spoken }, set: { self.heard($0) }))
         // Dictation marks this listener as listening at once; when that ends (finished, failed or cancelled), the
-        // text is delivered.
+        // last words are written.
         watch = Dictation.shared.$listening.dropFirst().sink { value in
             guard value != Self.owner else { return }
             Task { @MainActor in DictateAnywhere.shared.ended() }
         }
     }
 
-    /// Esc, or the bar's close button: drops what was said.
+    /// Where this dictation's words go, as the person chose in Settings › Dictation.
+    private static func target() -> (LiveText?, String?) {
+        if Prefs.dictationInto == .agent, let session = AgentSessions.latest(), let writer = SessionWriter(session) {
+            return (LiveText(writer), session.label)
+        }
+        if Paster.allowed, let app = NSWorkspace.shared.frontmostApplication {
+            return (LiveText(KeyWriter(app.processIdentifier)), app.localizedName ?? "the app in front")
+        }
+        return (nil, nil)
+    }
+
+    private func heard(_ text: String) {
+        spoken = text
+        guard let live, !live.show(Fillers.removed(from: text)) else { return }
+        // The session ended or stopped taking text: the rest is copied at the end.
+        self.live = nil
+        destination = nil
+    }
+
+    /// Esc, or the bar's close button: takes back what was typed.
     func cancel() {
         cancelled = true
         work?.cancel()
@@ -79,31 +104,30 @@ import SwiftUI
         if let escape { UnregisterEventHotKey(escape) }
         escape = nil
         let text = Fillers.removed(from: spoken)
-        guard !cancelled, !text.isEmpty else {
+        if cancelled || text.isEmpty {
+            _ = live?.show("")
+            live = nil
             stage = .idle
             DictationBar.shared.hide()
             return
         }
         work = Task {
             var final = text
+            _ = live?.show(final)
             if Prefs.dictationTidyUp, TidyUp.ready {
                 stage = .tidying
                 final = await TidyUp.run(text) ?? text
                 guard !Task.isCancelled else { return }
             }
-            deliver(final)
-        }
-    }
-
-    private func deliver(_ text: String) {
-        if Paster.allowed {
-            Paster.paste(text)
-            stage = .pasted
-            DictationBar.shared.show(hidingAfter: 1.2)
-        } else {
-            Paster.copy(text)
-            stage = .copied
-            DictationBar.shared.show(hidingAfter: 10)
+            if let live, live.show(final) {
+                stage = .typed
+                DictationBar.shared.show(hidingAfter: 1.2)
+            } else {
+                Paster.copy(final)
+                stage = .copied
+                DictationBar.shared.show(hidingAfter: 10)
+            }
+            live = nil
         }
     }
 
@@ -117,6 +141,155 @@ import SwiftUI
             window.makeKeyAndOrderFront(nil)
         } else {
             NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
+}
+
+// MARK: - Typing as it is heard
+
+/// Somewhere text can be typed: an agent session, or an app.
+protocol LiveTarget: AnyObject {
+    /// Deletes `erase` characters before the cursor, then types `text`; false when it can't anymore.
+    func send(erase: Int, text: String) -> Bool
+}
+
+/// The text typed so far for one dictation. Each new version of what was heard is typed as the difference from the
+/// last one: the characters that changed at the end are deleted and the new ones typed, so a word the speech model
+/// revises is corrected in place.
+final class LiveText {
+    private(set) var typed: [Character] = []
+    let target: LiveTarget
+
+    init(_ target: LiveTarget) { self.target = target }
+
+    /// Makes the typed text read `text`; false when the target no longer takes text.
+    func show(_ text: String) -> Bool {
+        let new = Array(Self.safe(text))
+        var common = 0
+        while common < min(typed.count, new.count), typed[common] == new[common] { common += 1 }
+        let erase = typed.count - common
+        let add = String(new[common...])
+        if erase == 0 && add.isEmpty { return true }
+        guard target.send(erase: erase, text: add) else { return false }
+        typed = new
+        return true
+    }
+
+    /// Only printable text: a control character (Return, Esc, Tab) would act in the agent instead of being typed.
+    static func safe(_ text: String) -> String {
+        String(text.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : Character($0) })
+    }
+}
+
+/// An agent session started from Nearloop, under nearloop-pty: the label it was given, and when the person last typed
+/// in it.
+struct AgentPtySession: Equatable {
+    let pid: Int32
+    let label: String
+    let socket: URL
+    let lastTyped: Date
+}
+
+enum AgentSessions {
+    /// The helper agents run under; nil in a build without it.
+    static var helper: URL? {
+        Bundle.main.url(forAuxiliaryExecutable: "nearloop-pty").flatMap {
+            FileManager.default.isExecutableFile(atPath: $0.path) ? $0 : nil
+        }
+    }
+
+    /// Where nearloop-pty keeps its sessions: the user's own temporary folder, as it finds it.
+    static var folder: URL {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+        let temporary = length > 0 ? String(cString: buffer) : NSTemporaryDirectory()
+        return URL(fileURLWithPath: temporary).appendingPathComponent("nearloop-agents", isDirectory: true)
+    }
+
+    /// The sessions running now, the one last typed in first. Files of sessions that ended without removing them are
+    /// left alone: nearloop-pty owns them.
+    static func all(in folder: URL = folder) -> [AgentPtySession] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return files.filter { $0.pathExtension == "json" }.compactMap { file -> AgentPtySession? in
+            guard let data = try? Data(contentsOf: file),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let pid = object["pid"] as? Int, pid > 0 else { return nil }
+            let socket = file.deletingPathExtension().appendingPathExtension("sock")
+            guard kill(pid_t(pid), 0) == 0, FileManager.default.fileExists(atPath: socket.path) else { return nil }
+            let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return AgentPtySession(pid: Int32(pid), label: object["label"] as? String ?? "Agent", socket: socket, lastTyped: date)
+        }
+        .sorted { $0.lastTyped > $1.lastTyped }
+    }
+
+    static func latest() -> AgentPtySession? { all().first }
+}
+
+/// Types into an agent session through its socket: a backspace is DEL, as the terminal's Delete key sends it.
+final class SessionWriter: LiveTarget {
+    private let descriptor: Int32
+
+    init?(_ session: AgentPtySession) {
+        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return nil }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let path = Array(session.socket.path.utf8)
+        guard path.count < MemoryLayout.size(ofValue: address.sun_path) else { close(descriptor); return nil }
+        withUnsafeMutableBytes(of: &address.sun_path) { raw in
+            raw.copyBytes(from: path)
+            raw[path.count] = 0
+        }
+        var on: Int32 = 1
+        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard connected == 0 else { close(descriptor); return nil }
+        self.descriptor = descriptor
+    }
+
+    deinit { close(descriptor) }
+
+    func send(erase: Int, text: String) -> Bool {
+        let bytes = [UInt8](repeating: 0x7F, count: erase) + Array(text.utf8)
+        var sent = 0
+        while sent < bytes.count {
+            let count = bytes[sent...].withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { return false }
+            sent += count
+        }
+        return true
+    }
+}
+
+/// Types into an app as key presses sent to it (Accessibility access needed): Delete for each character taken back.
+final class KeyWriter: LiveTarget {
+    private let pid: pid_t
+    init(_ pid: pid_t) { self.pid = pid }
+
+    func send(erase: Int, text: String) -> Bool {
+        let source = CGEventSource(stateID: .combinedSessionState)
+        for _ in 0..<erase { key(source, code: CGKeyCode(kVK_Delete)) }
+        // A key press carries a few characters of text at most.
+        let units = Array(text.utf16)
+        var start = 0
+        while start < units.count {
+            var end = min(start + 16, units.count)
+            if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
+            key(source, code: 0, text: Array(units[start..<end]))
+            start = end
+        }
+        return true
+    }
+
+    private func key(_ source: CGEventSource?, code: CGKeyCode, text: [UniChar]? = nil) {
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { continue }
+            event.flags = []
+            if let text { event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text) }
+            event.postToPid(pid)
         }
     }
 }
@@ -210,7 +383,7 @@ enum TidyUp {
         return cleaned(content, from: text)
     }
 
-    /// The model's reply as text to paste, or nil when it isn't the dictation cleaned (it answered or explained).
+    /// The model’s reply as the text to type, or nil when it isn't the dictation cleaned (it answered or explained).
     static func cleaned(_ reply: String, from text: String) -> String? {
         var out = reply.replacingOccurrences(of: #"(?s)<think>.*?</think>"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -222,10 +395,10 @@ enum TidyUp {
     }
 }
 
-// MARK: - Pasting
+// MARK: - Accessibility and the clipboard
 
-/// Puts text where the cursor is in the app in front: on the clipboard, then ⌘V, then the clipboard as it was.
-/// macOS lets an app send keys to others only once it is allowed in Privacy & Security › Accessibility.
+/// macOS lets an app type into others only once it is allowed in Privacy & Security › Accessibility. Agent sessions
+/// started from Nearloop don't need it.
 enum Paster {
     static var allowed: Bool { AXIsProcessTrusted() }
 
@@ -238,50 +411,14 @@ enum Paster {
         }
     }
 
-    /// Clipboard managers skip what is marked this way.
-    private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
-
     static func copy(_ text: String) {
         let board = NSPasteboard.general
         board.clearContents()
         board.setString(text, forType: .string)
     }
-
-    @MainActor static func paste(_ text: String) {
-        let board = NSPasteboard.general
-        let saved: [NSPasteboardItem] = (board.pasteboardItems ?? []).map { item in
-            let copy = NSPasteboardItem()
-            for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
-            return copy
-        }
-        board.declareTypes([.string, transient], owner: nil)
-        board.setString(text, forType: .string)
-        board.setString("", forType: transient)
-        let ours = board.changeCount
-        // A moment for the shortcut's own keys to be let go, so the app sees ⌘V and not ⌥⌘V.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            sendCommand(KeyLayout.keyCode(printing: "v") ?? kVK_ANSI_V)
-            // Then the clipboard as it was, unless something else was copied meanwhile.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                guard board.changeCount == ours else { return }
-                board.clearContents()
-                if !saved.isEmpty { board.writeObjects(saved) }
-            }
-        }
-    }
-
-    private static func sendCommand(_ keyCode: Int) {
-        let source = CGEventSource(stateID: .combinedSessionState)
-        for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: down)
-            event?.flags = .maskCommand
-            event?.post(tap: .cgAnnotatedSessionEventTap)
-        }
-    }
 }
 
-/// The Mac's current keyboard layout: what a key prints, and which key prints a letter. ⌘V is the key that prints
-/// "v" with ⌘ held, which is elsewhere on Dvorak or AZERTY.
+/// The Mac's current keyboard layout: what a key prints, so a shortcut is named as this keyboard shows it.
 enum KeyLayout {
     static func printed(_ keyCode: Int, command: Bool = false) -> String? {
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
@@ -299,16 +436,12 @@ enum KeyLayout {
         guard status == noErr, length > 0 else { return nil }
         return String(utf16CodeUnits: characters, count: length)
     }
-
-    static func keyCode(printing letter: String) -> Int? {
-        (0..<128).first { printed($0, command: true) == letter }
-    }
 }
 
 // MARK: - The bar
 
-/// A small bar near the bottom of the screen while dictating: what is heard, then whether it was pasted. It never
-/// takes the focus from the app being dictated into.
+/// A small bar at the top of the screen while dictating, where it covers no agent's input line: what is heard and
+/// where it goes. It never takes the focus from the app being dictated into.
 @MainActor final class DictationBar {
     static let shared = DictationBar()
     private var panel: NSPanel?
@@ -321,7 +454,7 @@ enum KeyLayout {
         let mouse = NSEvent.mouseLocation
         if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main {
             let area = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: area.midX - Self.size.width / 2, y: area.minY + 48))
+            panel.setFrameOrigin(NSPoint(x: area.midX - Self.size.width / 2, y: area.maxY - Self.size.height - 10))
         }
         panel.orderFrontRegardless()
         hiding?.cancel()
@@ -368,8 +501,8 @@ struct DictationBarView: View {
         HStack(spacing: 12) {
             icon.frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
-                Text(headline).font(.callout.weight(.medium)).lineLimit(2).truncationMode(.head)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                Text(headline).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.head)
+                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             trailing
@@ -385,7 +518,7 @@ struct DictationBarView: View {
         case .listening:
             Image(systemName: "mic.fill").foregroundStyle(dictation.starting ? Color.orange : Color.red).symbolEffect(.pulse)
         case .tidying: ProgressView().controlSize(.small)
-        case .pasted: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .typed: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         case .copied: Image(systemName: "doc.on.clipboard").foregroundStyle(.orange)
         case .noModel: Image(systemName: "mic.slash").foregroundStyle(.orange)
         case .idle: Image(systemName: "mic").foregroundStyle(.secondary)
@@ -394,22 +527,25 @@ struct DictationBarView: View {
 
     private var headline: String {
         switch anywhere.stage {
-        case .listening: anywhere.spoken.isEmpty ? (dictation.starting ? "Starting the speech model…" : "Listening…") : anywhere.spoken
-        case .tidying: "Tidying up…"
-        case .pasted: "Pasted"
-        case .copied: "Copied to the clipboard. Press ⌘V to paste it."
-        case .noModel: "Choose a speech model for dictation first."
-        case .idle: ""
+        case .listening:
+            if !anywhere.spoken.isEmpty { return anywhere.spoken }
+            return dictation.starting ? "Starting the speech model… keep talking" : "Listening…"
+        case .tidying: return "Tidying up…"
+        case .typed: return anywhere.destination.map { "Typed into \($0)" } ?? "Typed"
+        case .copied: return "Copied to the clipboard. Press ⌘V to paste it."
+        case .noModel: return "Choose a speech model for dictation first."
+        case .idle: return ""
         }
     }
 
     private var detail: String? {
         switch anywhere.stage {
         case .listening:
-            dictation.starting ? "Keep talking: what you say now is kept." : "Press \(hotKey.shortcut.display) to paste it, Esc to cancel."
-        case .copied: "To paste for you, Nearloop needs Accessibility access."
-        case .noModel: "Apple’s is built in; others download once."
-        default: nil
+            let finish = "\(hotKey.shortcut.display) finishes · Esc cancels"
+            return anywhere.destination.map { "Typing into \($0) · \(finish)" } ?? "Will be copied · \(finish)"
+        case .copied: return "No agent session from Nearloop is open, and typing into other apps needs Accessibility."
+        case .noModel: return "Apple’s is built in; others download once."
+        default: return nil
         }
     }
 
@@ -427,8 +563,18 @@ struct DictationBarView: View {
 
 // MARK: - Settings
 
+/// Where dictation types: the agent session last typed in (when one started from Nearloop is open), or the app in front.
+enum DictationInto: String, CaseIterable {
+    case agent, front
+}
+
 extension Prefs {
-    /// Settings › Dictation: the loaded model cleans up what was said before it is pasted. Off unless turned on.
+    static var dictationInto: DictationInto {
+        get { defaults.string(forKey: "dictationInto").flatMap(DictationInto.init(rawValue:)) ?? .agent }
+        set { defaults.set(newValue.rawValue, forKey: "dictationInto") }
+    }
+
+    /// Settings › Dictation: the loaded model cleans up what was said when dictation finishes. Off unless turned on.
     static var dictationTidyUp: Bool {
         get { defaults.bool(forKey: "dictationTidyUp") }
         set { defaults.set(newValue, forKey: "dictationTidyUp") }
@@ -441,6 +587,7 @@ struct DictationSettings: View {
     @ObservedObject private var dictation = Dictation.shared
     @ObservedObject private var catalog = SpeechCatalog.shared
     @AppStorage("dictationTidyUp") private var tidyUp = false
+    @AppStorage("dictationInto") private var into = DictationInto.agent.rawValue
     @State private var allowed = Paster.allowed
     @State private var choosing = false
     private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
@@ -455,7 +602,17 @@ struct DictationSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } footer: {
-                Text("Press the shortcut in any app, such as your coding agent’s terminal, and speak; press it again to finish. What you said is turned into text on this Mac and pasted where your cursor is, without pressing Return, so you can check it before sending. Esc cancels.")
+                Text("Press the shortcut and speak; press it again to finish. Your words are typed as you say them, without pressing Return, so you can check them before sending. Esc cancels and takes them back.")
+            }
+            Section {
+                Picker("Type Into", selection: $into) {
+                    Text("Your Coding Agent").tag(DictationInto.agent.rawValue)
+                    Text("The App in Front").tag(DictationInto.front.rawValue)
+                }
+            } footer: {
+                Text(into == DictationInto.agent.rawValue
+                     ? "Into the coding agent you last typed in, of those started from Nearloop, even when its window is behind others. With none open, into the app in front."
+                     : "Into whichever app is in front when you press the shortcut, where its cursor is.")
             }
             Section {
                 LabeledContent("Speech Model") {
@@ -469,7 +626,7 @@ struct DictationSettings: View {
                 Text("The same speech model as the mic button in Chat. Nothing you say leaves this Mac.")
             }
             Section {
-                LabeledContent("Paste into Other Apps") {
+                LabeledContent("Type into Other Apps") {
                     if allowed {
                         Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     } else {
@@ -477,12 +634,12 @@ struct DictationSettings: View {
                     }
                 }
             } footer: {
-                Text("Pasting sends ⌘V to the app you’re in, which macOS allows only for apps you turn on in Privacy & Security › Accessibility. Until then, the text is copied for you to paste. Your clipboard is put back after pasting.")
+                Text("Coding agents started from Nearloop need nothing here. Typing into other apps, such as a terminal you opened yourself, is allowed by macOS only for apps you turn on in Privacy & Security › Accessibility; until then, the text is copied for you to paste.")
             }
             Section {
                 Toggle("Tidy Up with the Loaded Model", isOn: $tidyUp)
             } footer: {
-                Text("Filler words such as “um” and “uh” are always taken out of English. With Tidy Up, the model you have loaded also fixes misheard words and punctuation before pasting. It takes a moment longer, and is skipped when no model is loaded.")
+                Text("Filler words such as “um” and “uh” are always taken out of English. With Tidy Up, the model you have loaded also fixes misheard words and punctuation when you finish. It takes a moment longer, and is skipped when no model is loaded.")
             }
         }
         .formStyle(.grouped)
