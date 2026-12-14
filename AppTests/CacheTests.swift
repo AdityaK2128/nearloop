@@ -43,6 +43,25 @@ enum CacheTests {
     }
 
     static let all: [Test] = [
+        Test(name: "caches: the loading model's Splash cache stays, and Kapitsa's and Splash's caches share the limit") {
+            let (folders, root) = try makeFolders()
+            defer {
+                try? FileManager.default.removeItem(at: root)
+                Prefs.defaults.removeObject(forKey: "splashCacheFolders")
+            }
+            let now = Date()
+            Prefs.rememberSplashCache("hash-x", for: "/models/splash-x")
+            try splashCache("hash-x", bytes: 600_000, used: now.addingTimeInterval(-3 * 86400), in: folders)
+            try splashCache("hash-y", bytes: 600_000, used: now.addingTimeInterval(-2 * 86400), in: folders)
+            try cache("kapitsa", model: root.path, bytes: 600_000, used: now.addingTimeInterval(-86400), in: folders)
+            Caches.maintain(folders, setting: "1M", keeping: "/models/splash-x", now: now)
+            try expectEqual(Caches.children(folders.splashCache).map(\.lastPathComponent), ["hash-x"], "the loading model's stays, though oldest")
+            try expectEqual(Caches.children(folders.promptCache).count, 0, "together over the limit: Kapitsa's goes too")
+            Caches.maintain(folders, setting: "auto", now: now)
+            try expectEqual(Caches.children(folders.splashCache).count, 1, "a Splash model not on this Mac's disk isn't taken for deleted")
+            Prefs.rememberSplashCache("hash-x", for: "/models/splash-z")
+            try expectEqual(Prefs.splashCacheFolders, ["/models/splash-z": "hash-x"], "a folder belongs to one model")
+        },
         Test(name: "caches: Splash's prompt cache is measured, kept within the limit oldest first, and cleared unless in use") {
             let (folders, root) = try makeFolders()
             defer { try? FileManager.default.removeItem(at: root) }

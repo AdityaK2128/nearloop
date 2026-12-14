@@ -100,6 +100,19 @@ extension Prefs {
         set { defaults.set(newValue, forKey: "splashCacheSettings") }
     }
 
+    /// The prompt cache folder Splash keeps for each model, by model path, as Nearloop saw Splash hold it while serving
+    /// the model: Splash names the folders by a hash. Caches keeps a model's folder while the model loads.
+    static var splashCacheFolders: [String: String] {
+        get { defaults.dictionary(forKey: "splashCacheFolders") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "splashCacheFolders") }
+    }
+
+    static func rememberSplashCache(_ folder: String, for model: String) {
+        var folders = splashCacheFolders.filter { $0.value != folder }
+        folders[model] = folder
+        splashCacheFolders = folders
+    }
+
     /// The LoRA adapter a Splash model loads with (Home › LoRA, with Experimental on); nil for none.
     static func lora(for model: LocalModel) -> LoraAdapter? {
         guard model.engine == .splash, defaults.bool(forKey: Page.experimentalKey),

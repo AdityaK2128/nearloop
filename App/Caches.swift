@@ -5,9 +5,9 @@ import Foundation
 ///
 /// Kept in check by itself, at launch and at every model load (`maintain`): a prompt cache for a model that is no
 /// longer on this Mac goes, every prompt cache goes when the cache is turned off, the oldest models' caches go while
-/// together they are over the size chosen in Settings › Storage (the engine keeps the loaded model's own cache within
-/// it), logs over 20 MB keep their last 2 MB, and Nearloop's temporary files go after a day. Settings › Storage shows
-/// the sizes and clears them on demand (`clear`).
+/// together, Kapitsa's and Splash's alike, they are over the size chosen in Settings › Storage (the model about to load
+/// keeps its own, and its engine keeps that within the size), logs over 20 MB keep their last 2 MB, and Nearloop's
+/// temporary files go after a day. Settings › Storage shows the sizes and clears them on demand (`clear`).
 enum Caches {
     enum Kind: String, CaseIterable, Identifiable {
         case promptCache, splashCache, offloadCache, logs, temporary
@@ -181,6 +181,22 @@ enum Caches {
         return errno == EWOULDBLOCK
     }
 
+    /// Splash's prompt cache folders, each with the model Nearloop saw Splash hold it for (`Prefs.splashCacheFolders`):
+    /// Splash names them by a hash.
+    static func splashCaches(in root: URL) -> [ModelCache] {
+        var owners: [String: String] = [:]
+        for (model, folder) in Prefs.splashCacheFolders { owners[folder] = model }
+        return modelCaches(in: root).map {
+            ModelCache(folder: $0.folder, model: owners[$0.folder.lastPathComponent], bytes: $0.bytes, lastUsed: $0.lastUsed, inUse: $0.inUse)
+        }
+    }
+
+    /// The Splash cache folder a Splash serving now holds (its lock file); with two held (the Splash app serving too),
+    /// the one opened last.
+    static func heldFolder(in root: URL) -> String? {
+        children(root).filter { locked($0.appendingPathComponent("lock")) }.max { lastUsed($0) < lastUsed($1) }?.lastPathComponent
+    }
+
     /// The model caches to delete: every one when the cache is off; ones whose model is gone; then, oldest first,
     /// while the rest are over `limit`. The model about to load (`keeping`) stays: its engine keeps it within the limit.
     static func excess(_ caches: [ModelCache], limit: Int64?, keeping: String?, exists: (String) -> Bool) -> [ModelCache] {
@@ -215,12 +231,13 @@ enum Caches {
                          now: Date = Date()) -> Int64 {
         var freed: Int64 = 0
         let fm = FileManager.default
-        let doomed = excess(modelCaches(in: folders.promptCache), limit: limitBytes(setting), keeping: keeping, exists: modelPresent)
+        // Kapitsa's and Splash's caches share the one limit. Splash's folder for a model is the one Nearloop saw it hold
+        // for that model, so it stays while that model loads; a Splash folder never goes as a deleted model's, only by age.
+        let splash = splashCaches(in: folders.splashCache)
+        let splashModels = Set(splash.compactMap(\.model))
+        let doomed = excess(modelCaches(in: folders.promptCache) + splash, limit: limitBytes(setting), keeping: keeping,
+                            exists: { splashModels.contains($0) || modelPresent($0) })
         for cache in doomed where (try? fm.removeItem(at: cache.folder)) != nil { freed += cache.bytes }
-        // Splash's folders don't name their model, so they go only by the limit, least recently used first; Splash keeps
-        // the one it serves within it, as Kapitsa does.
-        let splash = excess(modelCaches(in: folders.splashCache), limit: limitBytes(setting), keeping: nil, exists: { _ in true })
-        for cache in splash where (try? fm.removeItem(at: cache.folder)) != nil { freed += cache.bytes }
         for log in logFiles(folders) { freed += trim(log, over: logLimit, keeping: logKeep) }
         for item in folders.temporary.flatMap(children) + ownTemporary(in: folders.systemTemporary) {
             let date = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now

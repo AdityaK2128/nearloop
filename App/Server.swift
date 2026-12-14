@@ -778,6 +778,13 @@ final class ServerController: ObservableObject {
             if phase == .starting, await Self.healthy(enginePort, readiness: driver.readiness) {
                 phase = .ready
                 served = true
+                if record.engine == .splash {
+                    // Which of Splash's prompt cache folders is this model's, so it isn't trimmed as it loads next time.
+                    let model = record.modelPath, root = Caches.Folders.current.splashCache
+                    Task.detached(priority: .utility) {
+                        if let folder = Caches.heldFolder(in: root) { Prefs.rememberSplashCache(folder, for: model) }
+                    }
+                }
                 // An engine that doesn't log its context and memory says them once it's ready. The context asked
                 // for stays as the context; what memory lets a conversation have is the usable one.
                 let status = await driver.servedStatus(port: enginePort, apiKey: apiKey, logStart: record.logStart)
