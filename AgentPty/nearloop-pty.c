@@ -131,16 +131,30 @@ static int open_socket(const char *folder, const char *label) {
     return listener;
 }
 
-/// Whether input holds more than the terminal's focus reports (ESC [ I and ESC [ O): a key the person pressed.
-static int has_keys(const char *bytes, size_t length) {
+#define PRESSED_KEY 1
+#define CAME_IN 2
+
+/// What input says about the person: PRESSED_KEY when it holds anything but the terminal's focus reports, CAME_IN
+/// when it holds the report of their coming into the window (ESC [ I). Their leaving it (ESC [ O) says neither: it
+/// arrives as they go to another window, perhaps another agent's, and must not make this one the latest.
+static int presence(const char *bytes, size_t length) {
+    int seen = 0;
     for (size_t i = 0; i < length; i++) {
         if (bytes[i] == 0x1b && i + 2 < length && bytes[i + 1] == '[' && (bytes[i + 2] == 'I' || bytes[i + 2] == 'O')) {
+            if (bytes[i + 2] == 'I') seen |= CAME_IN;
             i += 2;
             continue;
         }
-        return 1;
+        seen |= PRESSED_KEY;
     }
-    return 0;
+    return seen;
+}
+
+/// Milliseconds on the wall clock, for spacing out the file-time updates of a burst of keys.
+static long long now_ms(void) {
+    struct timeval now;
+    gettimeofday(&now, NULL);
+    return (long long)now.tv_sec * 1000 + now.tv_usec / 1000;
 }
 
 int main(int argc, char **argv) {
@@ -192,7 +206,7 @@ int main(int argc, char **argv) {
     int clients[MAX_CLIENTS];
     for (int i = 0; i < MAX_CLIENTS; i++) clients[i] = -1;
     int input_open = 1;
-    time_t last_touch = 0, last_key = 0;
+    long long last_touch = 0, last_key = 0;
     char buffer[8192];
     int status = 0;
     int child_done = 0;
@@ -237,9 +251,15 @@ int main(int argc, char **argv) {
                 input_open = 0;
             } else {
                 write_all(master, buffer, (size_t)count);
-                time_t now = time(NULL);
-                if (info_path[0] && now != last_touch) { utimes(info_path, NULL); last_touch = now; }
-                if (typed_path[0] && now != last_key && has_keys(buffer, (size_t)count)) { utimes(typed_path, NULL); last_key = now; }
+                // Coming into the window always counts at once, so the window clicked into last is the latest even
+                // within the same moment; keys count at most every 100 ms.
+                long long now = now_ms();
+                int seen = presence(buffer, (size_t)count);
+                if (info_path[0] && ((seen & CAME_IN) || ((seen & PRESSED_KEY) && now - last_touch >= 100))) {
+                    utimes(info_path, NULL);
+                    last_touch = now;
+                }
+                if (typed_path[0] && (seen & PRESSED_KEY) && now - last_key >= 100) { utimes(typed_path, NULL); last_key = now; }
             }
         }
         if (listener >= 0 && FD_ISSET(listener, &readable)) {

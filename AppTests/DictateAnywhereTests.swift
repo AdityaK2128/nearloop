@@ -122,21 +122,10 @@ enum DictateAnywhereTests {
             try expectEqual(LiveText.safe("run it\nnow\u{1B}[A\tok"), "run it now [A ok")
         },
         Test(name: "dictate anywhere: nearloop-pty runs a command unchanged and dictation types into it", timeout: 60) {
-            let clang = URL(fileURLWithPath: "/usr/bin/clang")
-            let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("AgentPty/nearloop-pty.c")
-            guard FileManager.default.isExecutableFile(atPath: clang.path), FileManager.default.fileExists(atPath: source.path) else {
-                print("    (skipped: no clang or no AgentPty source)"); return
-            }
             let work = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-pty-\(UUID().uuidString.prefix(8))")
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: work) }
-            let helper = work.appendingPathComponent("nearloop-pty")
-            let build = Process()
-            build.executableURL = clang
-            build.arguments = ["-O2", "-mmacosx-version-min=14.0", source.path, "-o", helper.path]
-            try build.run(); build.waitUntilExit()
-            try expectEqual(build.terminationStatus, 0, "helper builds")
+            guard let helper = try buildHelper(in: work) else { return }
 
             let run = Process()
             run.executableURL = helper
@@ -167,5 +156,64 @@ enum DictateAnywhereTests {
             try expect(text.contains("GOT:hello world"), "the command got the corrected words: \(text.debugDescription)")
             try expect(!FileManager.default.fileExists(atPath: session.socket.path), "the socket is gone")
         },
+        Test(name: "dictate anywhere: leaving an agent's window doesn't make it the latest; coming in and typing do", timeout: 60) {
+            let work = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-pty-\(UUID().uuidString.prefix(8))")
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: work) }
+            guard let helper = try buildHelper(in: work) else { return }
+            let run = Process()
+            run.executableURL = helper
+            run.arguments = ["--", "/bin/sleep", "30"]
+            let output = Pipe(), input = Pipe()
+            run.standardOutput = output
+            run.standardInput = input
+            output.fileHandleForReading.readabilityHandler = { _ = $0.availableData }  // the echo is read, so nothing waits on it
+            try run.run()
+            defer {
+                output.fileHandleForReading.readabilityHandler = nil
+                if run.isRunning { run.terminate() }
+            }
+            var session: AgentPtySession?
+            for _ in 0..<50 where session == nil {
+                session = AgentSessions.all().first { $0.pid == run.processIdentifier }
+                if session == nil { try await Task.sleep(nanoseconds: 100_000_000) }
+            }
+            guard let session else { throw TestFailure(description: "the session never appeared") }
+            let info = session.socket.deletingPathExtension().appendingPathExtension("json")
+            let typed = session.socket.deletingPathExtension().appendingPathExtension("typed")
+            func modified(_ url: URL) throws -> Date {
+                try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date ?? .distantPast
+            }
+            func send(_ text: String) async throws {
+                try await Task.sleep(nanoseconds: 200_000_000)
+                input.fileHandleForWriting.write(Data(text.utf8))
+                try await Task.sleep(nanoseconds: 400_000_000)
+            }
+            let (active, keyed) = (try modified(info), try modified(typed))
+            try await send("\u{1B}[O")
+            try expectEqual(try modified(info), active, "leaving the window isn't being in it")
+            try await send("\u{1B}[I")
+            try expect(try modified(info) > active, "coming into the window is")
+            try expectEqual(try modified(typed), keyed, "but isn't typing")
+            try await send("x")
+            try expect(try modified(typed) > keyed, "a key is typing")
+        },
     ]
+
+    /// Builds nearloop-pty from its source into `work`; nil, and the test skipped, without clang or the source.
+    static func buildHelper(in work: URL) throws -> URL? {
+        let clang = URL(fileURLWithPath: "/usr/bin/clang")
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("AgentPty/nearloop-pty.c")
+        guard FileManager.default.isExecutableFile(atPath: clang.path), FileManager.default.fileExists(atPath: source.path) else {
+            print("    (skipped: no clang or no AgentPty source)"); return nil
+        }
+        let helper = work.appendingPathComponent("nearloop-pty")
+        let build = Process()
+        build.executableURL = clang
+        build.arguments = ["-O2", "-Wall", "-Werror", "-mmacosx-version-min=14.0", source.path, "-o", helper.path]
+        try build.run(); build.waitUntilExit()
+        try expectEqual(build.terminationStatus, 0, "helper builds without warnings")
+        return helper
+    }
 }
