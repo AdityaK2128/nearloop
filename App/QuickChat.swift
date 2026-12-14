@@ -63,8 +63,9 @@ final class GlobalHotKey: ObservableObject {
     static let quickChat = GlobalHotKey(number: 1, title: "Quick Chat", prefix: "quickChat", standard: .standard) {
         QuickChatWindow.shared.toggle()
     }
-    static let dictation = GlobalHotKey(number: 2, title: "Dictation", prefix: "dictateAnywhere", standard: .dictation) {
-        DictateAnywhere.shared.toggle()
+    static let dictation = GlobalHotKey(number: 2, title: "Dictation", prefix: "dictateAnywhere", standard: .dictation,
+                                        released: { DictateAnywhere.shared.released() }) {
+        DictateAnywhere.shared.pressed()
     }
     static var all: [GlobalHotKey] { [quickChat, dictation] }
 
@@ -78,12 +79,16 @@ final class GlobalHotKey: ObservableObject {
     private let number: UInt32
     private let prefix: String
     private let action: @MainActor () -> Void
+    /// When the shortcut is let go, for those that act on it (dictation's Hold to Talk).
+    private let released: (@MainActor () -> Void)?
     private var hotKey: EventHotKeyRef?
     private static var handler: EventHandlerRef?
     /// Shortcuts registered for a while by others (dictation's Esc), by their number.
     private static var extra: [UInt32: @MainActor () -> Void] = [:]
 
-    private init(number: UInt32, title: String, prefix: String, standard: Shortcut, action: @escaping @MainActor () -> Void) {
+    private init(number: UInt32, title: String, prefix: String, standard: Shortcut,
+                 released: (@MainActor () -> Void)? = nil, action: @escaping @MainActor () -> Void) {
+        self.released = released
         self.number = number
         self.title = title
         self.prefix = prefix
@@ -135,16 +140,19 @@ final class GlobalHotKey: ObservableObject {
 
     private static func register(_ keyCode: UInt32, _ modifiers: UInt32, number: UInt32) -> (ref: EventHotKeyRef?, status: OSStatus) {
         if handler == nil {
-            var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            // Pressed, and let go: macOS reports both for a registered shortcut, with no other permission.
+            var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+                         EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
             InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
                 var id = EventHotKeyID()
                 let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                                nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
                 guard status == noErr else { return OSStatus(eventNotHandledErr) }
                 let number = id.id
-                Task { @MainActor in GlobalHotKey.pressed(number) }
+                let down = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+                Task { @MainActor in down ? GlobalHotKey.pressed(number) : GlobalHotKey.letGo(number) }
                 return noErr
-            }, 1, &type, nil, &handler)
+            }, types.count, &types, nil, &handler)
         }
         var ref: EventHotKeyRef?
         let id = EventHotKeyID(signature: OSType(0x4E524C50), id: number)  // "NRLP"
@@ -154,6 +162,10 @@ final class GlobalHotKey: ObservableObject {
 
     private static func pressed(_ number: UInt32) {
         if let key = all.first(where: { $0.number == number }) { key.action() } else { extra[number]?() }
+    }
+
+    private static func letGo(_ number: UInt32) {
+        all.first { $0.number == number }?.released?()
     }
 }
 

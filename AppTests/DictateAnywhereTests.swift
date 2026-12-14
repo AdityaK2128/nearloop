@@ -38,6 +38,13 @@ enum DictateAnywhereTests {
         Test(name: "dictate anywhere: the shortcut is named as this Mac's keyboard prints it") {
             try expect(!Shortcut.dictation.display.isEmpty && Shortcut.dictation.display.hasPrefix("⌥"), "⌥ and a key")
         },
+        Test(name: "dictate anywhere: Press to Start and Stop unless Hold to Talk is chosen; letting go does nothing when idle") {
+            defer { Prefs.defaults.removeObject(forKey: "dictationHold") }
+            try expect(!Prefs.dictationHold, "press is the default")
+            Prefs.dictationHold = true
+            DictateAnywhere.shared.released()
+            try expectEqual(DictateAnywhere.shared.stage, .idle)
+        },
         Test(name: "dictate anywhere: the dictation shortcut can't be Quick Chat's") {
             let keys = ["dictateAnywhereShortcut", "dictateAnywhereEnabled"]
             defer {

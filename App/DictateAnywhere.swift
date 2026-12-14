@@ -38,13 +38,20 @@ import SwiftUI
     private var escape: EventHotKeyRef?
     private var work: Task<Void, Never>?
 
-    /// The shortcut: starts listening, or finishes when listening already.
-    func toggle() {
+    /// The shortcut went down. Hold to Talk starts listening; Press to Start and Stop starts, or finishes when
+    /// listening already. A key held down repeats its press, which changes nothing while listening.
+    func pressed() {
         switch stage {
-        case .listening: Dictation.shared.finish(Self.owner)
+        case .listening: if !Prefs.dictationHold { Dictation.shared.finish(Self.owner) }
         case .tidying: return
         default: start()
         }
+    }
+
+    /// The shortcut was let go: Hold to Talk finishes.
+    func released() {
+        guard Prefs.dictationHold, stage == .listening else { return }
+        Dictation.shared.finish(Self.owner)
     }
 
     private func start() {
@@ -541,7 +548,8 @@ struct DictationBarView: View {
     private var detail: String? {
         switch anywhere.stage {
         case .listening:
-            let finish = "\(hotKey.shortcut.display) finishes · Esc cancels"
+            let finish = Prefs.dictationHold ? "Let go of \(hotKey.shortcut.display) to finish · Esc cancels"
+                : "\(hotKey.shortcut.display) finishes · Esc cancels"
             return anywhere.destination.map { "Typing into \($0) · \(finish)" } ?? "Will be copied · \(finish)"
         case .copied: return "No agent session from Nearloop is open, and typing into other apps needs Accessibility."
         case .noModel: return "Apple’s is built in; others download once."
@@ -569,6 +577,12 @@ enum DictationInto: String, CaseIterable {
 }
 
 extension Prefs {
+    /// Settings › Dictation: hold the shortcut while speaking, instead of pressing it to start and again to finish.
+    static var dictationHold: Bool {
+        get { defaults.bool(forKey: "dictationHold") }
+        set { defaults.set(newValue, forKey: "dictationHold") }
+    }
+
     static var dictationInto: DictationInto {
         get { defaults.string(forKey: "dictationInto").flatMap(DictationInto.init(rawValue:)) ?? .agent }
         set { defaults.set(newValue.rawValue, forKey: "dictationInto") }
@@ -588,6 +602,7 @@ struct DictationSettings: View {
     @ObservedObject private var catalog = SpeechCatalog.shared
     @AppStorage("dictationTidyUp") private var tidyUp = false
     @AppStorage("dictationInto") private var into = DictationInto.agent.rawValue
+    @AppStorage("dictationHold") private var hold = false
     @State private var allowed = Paster.allowed
     @State private var choosing = false
     private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
@@ -601,8 +616,15 @@ struct DictationSettings: View {
                     Label(problem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                Picker("Listen", selection: $hold) {
+                    Text("Press to Start, Press Again to Finish").tag(false)
+                    Text("While Holding the Shortcut").tag(true)
+                }
+                .disabled(!hotKey.enabled)
             } footer: {
-                Text("Press the shortcut and speak; press it again to finish. Your words are typed as you say them, without pressing Return, so you can check them before sending. Esc cancels and takes them back.")
+                Text((hold ? "Hold \(hotKey.shortcut.display) while you speak, and let go to finish."
+                      : "Press \(hotKey.shortcut.display) and speak; press it again to finish.")
+                     + " Your words are typed as you say them, without pressing Return, so you can check them before sending. Esc cancels and takes them back.")
             }
             Section {
                 Picker("Type Into", selection: $into) {
