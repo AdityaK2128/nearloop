@@ -495,6 +495,7 @@ final class ServerController: ObservableObject {
                               persistentCache: keepsCache)
         save()
         if keepsCache, let note = Splash.coldCacheNote(model, settings) { AppStore.shared.notice = note }
+        if let note = launch.note { AppStore.shared.notice = note }
         gatewayKey = settings.apiKey
         phase = .starting
         served = false
@@ -679,6 +680,7 @@ final class ServerController: ObservableObject {
                 }
                 // A moment for macOS to take back what the engine held.
                 try await Task.sleep(nanoseconds: 1_000_000_000)
+                await model.engine.driver.prepare()
                 try self.start(model, context: ended.context, port: port, remember: false, restarting: ended)
                 try await self.waitUntilReady(model.name)
                 AppStore.shared.notice = "\(ended.modelName) \(why), so Nearloop restarted it. Apps using it carry on."
@@ -1200,6 +1202,7 @@ extension ServerController {
         for _ in 0..<Int((grace + 10) * 10) where record != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
         guard record == nil else { throw Kapitsa.Failure(errorDescription: "\(old.modelName) didn’t stop, so \(model.name) wasn’t loaded.") }
         do {
+            await model.engine.driver.prepare()
             try start(model, context: Prefs.context(for: model), port: gateway.port)
             try await waitUntilReady(model.name)
             return record?.apiId ?? Self.apiId(for: model)

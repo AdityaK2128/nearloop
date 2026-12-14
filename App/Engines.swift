@@ -112,6 +112,8 @@ struct ServeLaunch {
     let dashboard: Bool
     /// The engine's Fast or Precise profile, for the record; nil for an engine without one.
     var fast: Bool? = nil
+    /// What the person should know about this load, said on Home: a setting it goes without, say.
+    var note: String? = nil
 }
 
 /// What a running server says of itself once it is ready, for an engine that doesn't log it.
@@ -156,6 +158,8 @@ protocol EngineDriver {
 
     // Serving
     func launch(_ model: LocalModel, _ settings: ServeSettings) throws -> ServeLaunch
+    /// Finds out, off the main thread, what `launch` needs to know of the engine and would otherwise ask it there.
+    func prepare() async
     /// The address that answers once the model is ready to serve, and the status it then reports.
     var readiness: (path: String, status: String) { get }
     /// What the ready server reports of itself; empty for an engine whose log says it. `logStart` is where this
@@ -181,6 +185,7 @@ protocol EngineDriver {
 }
 
 extension EngineDriver {
+    func prepare() async {}
     func installedModels() -> [LocalModel] { [] }
     var library: (path: String, title: String)? { nil }
     func modelPage(_ model: LocalModel) -> URL? { nil }

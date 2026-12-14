@@ -531,6 +531,7 @@ final class AppStore: ObservableObject {
     func startServer(_ model: LocalModel, context: String, wanted: Int? = nil) async throws -> Bool {
         guard server.canLoad else { throw Kapitsa.Failure(errorDescription: "A model is already running. Stop it before loading another.") }
         guard let port = try await server.choosePort(for: model.name, wanted: wanted) else { return false }
+        await model.engine.driver.prepare()
         try server.start(model, context: context, port: port)
         return true
     }

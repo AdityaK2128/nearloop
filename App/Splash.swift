@@ -353,11 +353,19 @@ struct SplashEngine: EngineDriver {
     /// Splash prints its log; Nearloop keeps it in a log of its own, which it reads as it reads Kapitsa's.
     func launch(_ model: LocalModel, _ settings: ServeSettings) throws -> ServeLaunch {
         let runtime = try runtime()
+        let options = Splash.serveOptions(of: runtime)
         return ServeLaunch(executable: runtime.python,
-                           arguments: ["-u", runtime.launcher.path] + Splash.serveArguments(model, settings, options: Splash.serveOptions(of: runtime)),
+                           arguments: ["-u", runtime.launcher.path] + Splash.serveArguments(model, settings, options: options),
                            environment: Splash.environment(),
                            log: AppPaths.folder("logs").appendingPathComponent("splash-\(settings.port).log"),
-                           writesOwnLog: false, dashboard: false)
+                           writesOwnLog: false, dashboard: false, note: Splash.unreadOptionsNote(settings, options: options))
+    }
+
+    /// The options this Splash's serve takes, asked of it (a Python start) away from the main thread: `launch` then
+    /// finds them known.
+    func prepare() async {
+        guard let runtime = try? runtime() else { return }
+        _ = await Task.detached(priority: .userInitiated) { Splash.serveOptions(of: runtime) }.value
     }
 
     func servedStatus(port: Int, apiKey: String, logStart: UInt64?) async -> ServedStatus {

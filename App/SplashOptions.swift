@@ -159,6 +159,19 @@ extension Splash {
             .joined(separator: ", ")
     }
 
+    /// The settings a load goes without because this Splash's options couldn't be read (`options` empty), said so it
+    /// isn't a silent loss; nil when it loses none.
+    static func unreadOptionsNote(_ settings: ServeSettings, options: Set<String>) -> String? {
+        guard options.isEmpty else { return nil }
+        var lost: [String] = []
+        if settings.gpuShare < 100 { lost.append("Energy Mode") }
+        if settings.lora != nil { lost.append("its LoRA") }
+        if settings.lighterWeights { lost.append("Lighter 16-bit Weights") }
+        if settings.persistentCache { lost.append("Keep Prompt Cache Across Restarts") }
+        guard !lost.isEmpty else { return nil }
+        return "Splash’s options couldn’t be read, so this load goes without \(ListFormatter.localizedString(byJoining: lost)). Load it again to retry."
+    }
+
     /// `cacheSettings` as a person reads them: a LoRA by its folder's name. (The weights come first, and never hold
     /// a comma.)
     static func readable(_ cacheSettings: String) -> String {

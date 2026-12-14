@@ -63,6 +63,20 @@ enum SplashOptionsTests {
                 try expect(!note.contains(folder.deletingLastPathComponent().path), "no folder path: \(note)")
             }
         },
+        Test(name: "splash options: a load that goes without settings because Splash's options couldn't be read says which") {
+            try withPrefs {
+                let model = splashModel("Qwen4")
+                Prefs.splashLighterWeights = true
+                let settings = ServeSettings(model: model, context: "max", port: 8123, apiId: "qwen4", memoryBudgetGB: nil)
+                let note = Splash.unreadOptionsNote(settings, options: []) ?? ""
+                try expect(note.contains("Lighter 16-bit Weights") && note.contains("Keep Prompt Cache Across Restarts"), note)
+                try expectEqual(Splash.unreadOptionsNote(settings, options: ["--weights"]), nil, "read: nothing to say")
+                Prefs.splashLighterWeights = false
+                Prefs.splashKeepCache = false
+                let plain = ServeSettings(model: model, context: "max", port: 8123, apiId: "qwen4", memoryBudgetGB: nil)
+                try expectEqual(Splash.unreadOptionsNote(plain, options: []), nil, "nothing asked for, nothing lost")
+            }
+        },
         Test(name: "splash options: a Splash keeping its cache gets one stop signal and time to save it") {
             var record = ServerRecord(pid: 1, executable: "", modelPath: "", modelName: "", apiId: "", context: "", port: 0, log: "")
             try expectEqual(ServerController.stopGrace(record).signal, SIGINT, "Kapitsa as before")
