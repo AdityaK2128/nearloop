@@ -12,7 +12,8 @@ enum SplashOptionsTests {
 
     /// Runs `body` with Experimental on and Splash's options at their defaults, then puts them back.
     static func withPrefs(_ body: () throws -> Void) rethrows {
-        let keys = ["splashEnergy", "splashLighterWeights", "loraByModel", "recentLoras", Page.experimentalKey]
+        let keys = ["splashEnergy", "splashLighterWeights", "loraByModel", "recentLoras", Page.experimentalKey,
+                    "splashKeepCache", "splashCacheSettings", "diskCache"]
         defer { keys.forEach { Prefs.defaults.removeObject(forKey: $0) } }
         Prefs.defaults.set(true, forKey: Page.experimentalKey)
         try body()
@@ -27,6 +28,42 @@ enum SplashOptionsTests {
     }
 
     static let all: [Test] = [
+        Test(name: "splash options: the prompt cache is kept across restarts when Splash takes it, and not when the cache is off") {
+            try withPrefs {
+                let model = splashModel("Qwen4")
+                let on = ServeSettings(model: model, context: "max", port: 8123, apiId: "qwen4", memoryBudgetGB: nil)
+                try expect(on.persistentCache, "on by default")
+                try expect(Splash.serveArguments(model, on, options: ["--persistent-cache"]).contains("--persistent-cache"), "passed")
+                try expect(!Splash.serveArguments(model, on, options: []).contains("--persistent-cache"), "not to a Splash without it")
+                Prefs.defaults.set("0", forKey: "diskCache")
+                try expect(!ServeSettings(model: model, context: "max", port: 8123, apiId: "q", memoryBudgetGB: nil).persistentCache, "cache off")
+                Prefs.defaults.removeObject(forKey: "diskCache")
+                Prefs.splashKeepCache = false
+                try expect(!ServeSettings(model: model, context: "max", port: 8123, apiId: "q", memoryBudgetGB: nil).persistentCache, "turned off")
+                try expect(!ServeSettings(model: testModel("Kapitsa one"), context: "max", port: 8123, apiId: "k", memoryBudgetGB: nil).persistentCache,
+                           "Kapitsa keeps its own always")
+            }
+        },
+        Test(name: "splash options: a load with other weights or LoRA than the saved cache says it starts cold, once") {
+            try withPrefs {
+                let model = splashModel("Qwen4")
+                let plain = ServeSettings(model: model, context: "max", port: 8123, apiId: "qwen4", memoryBudgetGB: nil)
+                try expectEqual(Splash.coldCacheNote(model, plain), nil, "first load: nothing saved yet")
+                try expectEqual(Splash.coldCacheNote(model, plain), nil, "same settings: warm")
+                Prefs.splashLighterWeights = true
+                let lighter = ServeSettings(model: model, context: "max", port: 8123, apiId: "qwen4", memoryBudgetGB: nil)
+                try expect(Splash.coldCacheNote(model, lighter)?.contains("starts cold") == true, "changed: cold")
+                try expectEqual(Splash.coldCacheNote(model, lighter), nil, "the next load with them is warm again")
+            }
+        },
+        Test(name: "splash options: a Splash keeping its cache gets one stop signal and time to save it") {
+            var record = ServerRecord(pid: 1, executable: "", modelPath: "", modelName: "", apiId: "", context: "", port: 0, log: "")
+            try expectEqual(ServerController.stopGrace(record).signal, SIGINT, "Kapitsa as before")
+            record.engine = .splash
+            record.persistentCache = true
+            try expectEqual(ServerController.stopGrace(record).signal, SIGTERM)
+            try expect(ServerController.stopGrace(record).seconds >= 6, "longer than its saving takes")
+        },
         Test(name: "splash options: Energy Mode, a LoRA and lighter weights reach splash serve when it takes them") {
             try withPrefs {
                 let folder = try loraFolder()

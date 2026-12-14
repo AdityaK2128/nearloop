@@ -919,6 +919,7 @@ struct SplashEngineSection: View {
     @State private var engineBytes: Int64 = 0
     @AppStorage("splashEnergy") private var energy = SplashEnergy.high.rawValue
     @AppStorage("splashLighterWeights") private var lighterWeights = false
+    @AppStorage("splashKeepCache") private var keepCache = true
     @State private var energyNote: String?
 
     var body: some View {
@@ -968,6 +969,13 @@ struct SplashEngineSection: View {
                     }
                     Text(energyNote ?? (SplashEnergy(rawValue: energy) ?? .high).detail + " Changes a loaded model at once.")
                         .font(.caption).foregroundStyle(energyNote == nil ? Color.secondary : Color.orange)
+                }
+                if updater.options.contains("--persistent-cache") {
+                    Toggle("Keep Prompt Cache Across Restarts", isOn: $keepCache)
+                    Text(Prefs.diskCache == "0"
+                         ? "The prompt cache is off in Settings › Storage, so there is nothing to keep."
+                         : "Splash keeps the prompt cache on the SSD when the model stops or Nearloop quits, so a conversation you pick up later, such as a coding agent’s tomorrow, reads only what is new instead of everything again. It is saved as the model stops, which takes a few seconds, and serves the same model with the same settings. Takes effect at the next load.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if updater.options.contains("--weights") {
                     Toggle("Lighter 16-bit Weights", isOn: $lighterWeights)

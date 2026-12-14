@@ -86,6 +86,20 @@ extension Prefs {
         set { defaults.set(newValue, forKey: "splashLighterWeights") }
     }
 
+    /// Settings › Engine › Splash: Splash keeps its prompt cache on the SSD across restarts, so a conversation picked
+    /// up tomorrow reads only what is new. On unless turned off.
+    static var splashKeepCache: Bool {
+        get { defaults.object(forKey: "splashKeepCache") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "splashKeepCache") }
+    }
+
+    /// The settings a Splash model's saved prompt cache was made with, by model: it serves a later load only when
+    /// they are the same.
+    static var splashCacheSettings: [String: String] {
+        get { defaults.dictionary(forKey: "splashCacheSettings") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "splashCacheSettings") }
+    }
+
     /// The LoRA adapter a Splash model loads with (Home › LoRA, with Experimental on); nil for none.
     static func lora(for model: LocalModel) -> LoraAdapter? {
         guard model.engine == .splash, defaults.bool(forKey: Page.experimentalKey),
@@ -121,5 +135,27 @@ extension Splash {
               let status = (response as? HTTPURLResponse)?.statusCode else { return false }
         // 202: the engine takes it once the long step it's in ends.
         return status == 200 || status == 202
+    }
+}
+
+extension Splash {
+    /// What a saved prompt cache depends on besides the model: the weights it loads (lighter or not) and its LoRA.
+    /// Splash's KV and cached-state formats would too; Nearloop leaves them at Splash's defaults.
+    static func cacheSettings(_ settings: ServeSettings) -> String {
+        [settings.lighterWeights ? "8-bit weights" : "original weights", settings.lora.map { "LoRA " + $0 } ?? "no LoRA"]
+            .joined(separator: ", ")
+    }
+
+    /// Notes a load whose saved cache can't serve it, because the model's cache was saved with other settings, and
+    /// remembers these. Nil when the cache is warm, or was never saved.
+    static func coldCacheNote(_ model: LocalModel, _ settings: ServeSettings) -> String? {
+        guard settings.persistentCache else { return nil }
+        let now = cacheSettings(settings)
+        var saved = Prefs.splashCacheSettings
+        let before = saved[model.path]
+        saved[model.path] = now
+        Prefs.splashCacheSettings = saved
+        guard let before, before != now else { return nil }
+        return "\(model.name)’s saved prompt cache was made with \(before), so this load with \(now) starts cold."
     }
 }

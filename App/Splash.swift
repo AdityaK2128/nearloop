@@ -236,6 +236,7 @@ enum Splash {
         if settings.gpuShare < 100, options.contains("--gpu-share") { arguments += ["--gpu-share", String(settings.gpuShare)] }
         if let lora = settings.lora, options.contains("--lora") { arguments += ["--lora", lora] }
         if settings.lighterWeights, options.contains("--weights") { arguments += ["--weights", "auto"] }
+        if settings.persistentCache, options.contains("--persistent-cache") { arguments.append("--persistent-cache") }
         return arguments
     }
 

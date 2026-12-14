@@ -66,6 +66,8 @@ struct ServeSettings {
     let lora: String?
     /// Splash loads 16-bit weights as 8-bit (`--weights auto`).
     let lighterWeights: Bool
+    /// Splash keeps its SSD prompt cache across restarts (`--persistent-cache`), as Kapitsa's always is.
+    let persistentCache: Bool
 
     init(model: LocalModel, context: String, port: Int, apiId: String, memoryBudgetGB: Double?) {
         self.port = port
@@ -81,6 +83,7 @@ struct ServeSettings {
         gpuShare = model.engine == .splash ? Prefs.splashEnergy.percent : 100
         lora = Prefs.lora(for: model)?.folder
         lighterWeights = model.engine == .splash && Prefs.splashLighterWeights
+        persistentCache = model.engine == .splash && Prefs.splashKeepCache && Prefs.diskCache != "0"
     }
 
     /// What the model loads with besides itself, for the memory it measures: a loop's label, a LoRA, lighter weights.

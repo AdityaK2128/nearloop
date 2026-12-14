@@ -268,6 +268,8 @@ struct ServerRecord: Codable {
     var variant: String?
     /// The LoRA adapter's name when a Splash model loaded with one.
     var lora: String?
+    /// Whether Splash keeps its prompt cache across restarts, which it saves as it stops: it is given time to.
+    var persistentCache: Bool?
 
     /// What the memory measured for this load is kept under.
     var measuredAs: String? { variant ?? loop }
@@ -487,8 +489,10 @@ final class ServerController: ObservableObject {
                               logStart: existing, apiKey: settings.apiKey, fast: launch.fast, engine: engine,
                               enginePort: enginePort, shared: settings.shareOnNetwork,
                               loop: settings.loopAdapter.flatMap { LoopAdapter.read($0)?.label },
-                              variant: settings.variant, lora: settings.lora.map { ($0 as NSString).lastPathComponent })
+                              variant: settings.variant, lora: settings.lora.map { ($0 as NSString).lastPathComponent },
+                              persistentCache: settings.persistentCache)
         save()
+        if engine == .splash, let note = Splash.coldCacheNote(model, settings) { AppStore.shared.notice = note }
         gatewayKey = settings.apiKey
         phase = .starting
         served = false
@@ -516,13 +520,33 @@ final class ServerController: ObservableObject {
         return budget
     }
 
+    /// How long a stopping engine is given before it is forced: Splash saving its prompt cache to keep takes up to
+    /// about 6 seconds, and a forced stop would lose it.
+    static func stopGrace(_ record: ServerRecord) -> (signal: Int32, seconds: Double) {
+        record.engine == .splash ? (SIGTERM, record.persistentCache == true ? 30 : 10) : (SIGINT, 5)
+    }
+
     func stop() {
         // Between a crash and the restart there is no engine to stop, only the restart to call off.
         if record == nil, let recovering { recovering.cancel(); return }
         guard let record, owned else { return }
         phase = .stopping
-        kill(record.pid, SIGINT)
         let pid = record.pid
+        let grace = Self.stopGrace(record)
+        if record.engine == .splash {
+            // One stop signal, and time to finish: a second one, or a kill, would cut its cache's saving short.
+            kill(pid, grace.signal)
+            Task {
+                for _ in 0..<Int(grace.seconds * 10) {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    if kill(pid, 0) != 0 { return }
+                }
+                for child in Self.children(of: pid) { kill(child, SIGKILL) }
+                kill(pid, SIGKILL)
+            }
+            return
+        }
+        kill(record.pid, SIGINT)
         Task {
             for _ in 0..<50 {
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -535,9 +559,22 @@ final class ServerController: ObservableObject {
     /// Stops an owned server and waits briefly; used when the app quits.
     func stopAndWait() {
         guard let record, owned else { return }
-        kill(record.pid, SIGINT)
-        for _ in 0..<60 where kill(record.pid, 0) == 0 { usleep(100_000) }
-        if kill(record.pid, 0) == 0 { kill(record.pid, SIGTERM); usleep(300_000) }
+        if record.engine == .splash {
+            // Splash saves the prompt cache it keeps as it stops; quitting waits for that, a little longer than it
+            // takes, before forcing it.
+            let grace = record.persistentCache == true ? 15.0 : 6.0
+            kill(record.pid, SIGTERM)
+            for _ in 0..<Int(grace * 10) where kill(record.pid, 0) == 0 { usleep(100_000) }
+            if kill(record.pid, 0) == 0 {
+                for child in Self.children(of: record.pid) { kill(child, SIGKILL) }
+                kill(record.pid, SIGKILL)
+                usleep(200_000)
+            }
+        } else {
+            kill(record.pid, SIGINT)
+            for _ in 0..<60 where kill(record.pid, 0) == 0 { usleep(100_000) }
+            if kill(record.pid, 0) == 0 { kill(record.pid, SIGTERM); usleep(300_000) }
+        }
         // The main thread was blocked above, so the exit handler hasn't read the last requests: read them
         // now, or the next load starts after them and they never reach Usage.
         readLog(record.log)
@@ -1148,9 +1185,10 @@ extension ServerController {
         let previous = AppStore.shared.model(at: old.modelPath)
         keepGateway = true
         defer { keepGateway = false }
+        let grace = Self.stopGrace(old).seconds
         stop()
-        // stop() asks the engine to quit, and forces it after 5 seconds.
-        for _ in 0..<150 where record != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+        // stop() asks the engine to quit, and forces it after its grace (Splash saving its cache takes longer).
+        for _ in 0..<Int((grace + 10) * 10) where record != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
         guard record == nil else { throw Kapitsa.Failure(errorDescription: "\(old.modelName) didn’t stop, so \(model.name) wasn’t loaded.") }
         do {
             try start(model, context: Prefs.context(for: model), port: gateway.port)
