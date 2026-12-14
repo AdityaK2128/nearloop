@@ -169,13 +169,8 @@ enum SplashUpdate {
         let image = folder.appendingPathComponent("Splash.dmg")
         try FileManager.default.moveItem(at: downloaded, to: image)
 
-        if let sums = release.sums {
-            step("Checking the download…")
-            let (data, _) = try await URLSession.shared.data(from: sums)
-            if let expected = checksum(in: String(decoding: data, as: UTF8.self), for: dmg.lastPathComponent), try sha256(of: image) != expected {
-                throw Kapitsa.Failure(errorDescription: "The download doesn’t match the release’s checksum, so it wasn’t installed.")
-            }
-        }
+        step("Checking the download…")
+        try await verifyChecksum(of: image, named: dmg.lastPathComponent, in: release)
 
         step("Checking the app…")
         let staged = try stage(image, in: folder, beside: app, team: team, newerThan: version(of: app))
@@ -209,6 +204,23 @@ enum SplashUpdate {
     }
 
     /// The file's SHA-256 as a SHA256SUMS list gives it (`<hex>  <name>`, or `<hex> *<name>` for binary mode).
+    /// Checks a download against the checksums its release publishes: they must be there, list it by `name`, and match.
+    /// Anything less refuses it: a download that can't be checked can't be taken for what Splash published.
+    static func verifyChecksum(of file: URL, named name: String, in release: Release) async throws {
+        guard let sums = release.sums else {
+            throw Kapitsa.Failure(errorDescription: "Splash \(release.version) publishes no checksums, so its download wasn’t installed.")
+        }
+        let (data, response) = try await URLSession.shared.data(from: sums)
+        // A web address must have answered; a file (the tests') has no status to read.
+        guard (response as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? true,
+              let expected = checksum(in: String(decoding: data, as: UTF8.self), for: name) else {
+            throw Kapitsa.Failure(errorDescription: "Splash’s published checksum for the download couldn’t be read, so it wasn’t installed. Try again later.")
+        }
+        guard try sha256(of: file) == expected else {
+            throw Kapitsa.Failure(errorDescription: "The download doesn’t match Splash’s published checksum, so it wasn’t installed.")
+        }
+    }
+
     static func checksum(in sums: String, for name: String) -> String? {
         for line in sums.split(whereSeparator: \.isNewline) {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
@@ -280,6 +292,13 @@ enum SplashUpdate {
             throw Kapitsa.Failure(errorDescription: "Gatekeeper doesn’t accept the download, so it wasn’t installed.")
         }
         return signer
+    }
+
+    /// The developer of a Splash app already on this Mac, when that app is validly signed as Splash: Nearloop's first
+    /// install of the engine must come from the same one, as an update of the app must.
+    static func installedAppTeam() -> String? {
+        NSWorkspace.shared.urlsForApplications(withBundleIdentifier: appIdentifier).lazy
+            .compactMap { developerTeam(of: $0, identifier: appIdentifier, team: nil) }.first
     }
 
     /// The team whose Developer ID signed `code` (an app, with all it holds, or one program), when it is validly so

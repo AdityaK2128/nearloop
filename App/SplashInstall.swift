@@ -68,12 +68,15 @@ enum SplashInstall {
         var program: (URL, String) -> Bool
         /// The team that signed a program, if any.
         var team: (URL) -> String?
+        /// The team that signed the Splash app on this Mac, if one is there and validly signed.
+        var appTeam: () -> String?
     }
 
     static let developerID = Signatures(
         app: { try SplashUpdate.signedBySplash($0, team: $1) },
         program: { SplashUpdate.developerTeam(of: $0, identifier: nil, team: $1) != nil },
-        team: { Updater.signingTeam(of: $0) })
+        team: { Updater.signingTeam(of: $0) },
+        appTeam: { SplashUpdate.installedAppTeam() })
     #if NEARLOOP_TESTS
     nonisolated(unsafe) static var signatures = developerID
     #else
@@ -109,14 +112,7 @@ enum SplashInstall {
         try Task.checkCancellation()
 
         step("Checking the download…", nil)
-        if let sums = release.sums {
-            let (data, response) = try await URLSession.shared.data(from: sums)
-            if (response as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? true,
-               let expected = SplashUpdate.checksum(in: String(decoding: data, as: UTF8.self), for: image.name),
-               try SplashUpdate.sha256(of: file) != expected {
-                throw Kapitsa.Failure(errorDescription: "The download doesn’t match Splash’s published checksum, so it wasn’t installed.")
-            }
-        }
+        try await SplashUpdate.verifyChecksum(of: file, named: image.name, in: release)
         try Task.checkCancellation()
 
         step("Checking Splash’s signature…", nil)
@@ -143,7 +139,10 @@ enum SplashInstall {
         guard version == release.version else {
             throw Kapitsa.Failure(errorDescription: "The download is Splash \(version), not \(release.version), so it wasn’t installed.")
         }
-        let signer = try signatures.app(app, team)
+        // An update must come from the installed engine's developer, and a first install from the developer of the
+        // Splash app on this Mac when there is one. With neither, it must still be Splash, signed with a Developer ID,
+        // notarized by Apple, and the download Splash published (its checksum).
+        let signer = try signatures.app(app, team ?? signatures.appTeam())
         try Task.checkCancellation()
 
         step("Copying the engine…", nil)

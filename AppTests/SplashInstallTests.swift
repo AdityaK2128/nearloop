@@ -34,7 +34,17 @@ enum SplashInstallTests {
             return signer
         },
         program: { program, team in teamFile(program) == team },
-        team: { teamFile($0) })
+        team: { teamFile($0) },
+        appTeam: { appTeam })
+
+    /// Who signed the Splash app on this Mac, as the tests' signature check reads it: none unless a test says.
+    nonisolated(unsafe) static var appTeam: String?
+
+    /// `release` publishing other checksums: `sums`, or none.
+    static func release(_ release: SplashUpdate.Release, sums: URL?) -> SplashUpdate.Release {
+        SplashUpdate.Release(version: release.version, published: release.published, notes: release.notes, page: release.page,
+                             dmg: release.dmg, sums: sums, image: release.image, appcast: release.appcast)
+    }
 
     static func teamFile(_ program: URL) -> String? {
         try? String(contentsOf: program.deletingLastPathComponent().appendingPathComponent(".test-team"), encoding: .utf8)
@@ -187,6 +197,28 @@ enum SplashInstallTests {
                 try expectEqual(leftovers(), ["current", "splash-1.8.0"], "nothing half-installed is left, and nothing stays mounted")
                 let mounts = try Kapitsa.runSync("/sbin/mount", [], timeout: 10).output
                 try expect(!mounts.contains(SplashInstall.folder.path), "every disk image was detached")
+            }
+        },
+        Test(name: "splash install: a first install comes from the Splash app's developer, and only with Splash's checksum for it", timeout: 60) {
+            try await withFakes { served in
+                defer { appTeam = nil }
+                func refused(_ candidate: SplashUpdate.Release, _ words: String) async throws {
+                    var installed = false
+                    do { _ = try await SplashInstall.install(candidate) { _, _ in }; installed = true }
+                    catch { try expect(words.isEmpty || error.localizedDescription.contains(words), error.localizedDescription) }
+                    try expect(!installed && SplashInstall.installed == nil, "refused for: \(words.isEmpty ? "no checksum file" : words)")
+                }
+                appTeam = "TEAMB"
+                try await refused(try release("1.8.0", in: served), "isn’t signed by Splash’s developer")
+                appTeam = "TEAMA"
+                let good = try release("1.8.1", in: served)
+                let other = served.appendingPathComponent("SHA256SUMS-other")
+                try Data("\(String(repeating: "a", count: 64))  Splash-other.dmg\n".utf8).write(to: other)
+                try await refused(release(good, sums: other), "couldn’t be read")
+                try await refused(release(good, sums: served.appendingPathComponent("missing")), "")
+                try await refused(release(good, sums: nil), "publishes no checksums")
+                _ = try await SplashInstall.install(good) { _, _ in }
+                try expectEqual(SplashInstall.installed?.lastPathComponent, "splash-1.8.1", "from the app's developer, with its checksum")
             }
         },
         Test(name: "splash install: cancelling leaves nothing behind", timeout: 60) {
