@@ -211,6 +211,8 @@ final class QuickChatWindow: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        // Going away stops dictating into it; what was said stays in the box for when it opens again.
+        Dictation.shared.finish("quickChat")
         panel?.orderOut(nil)
     }
 
