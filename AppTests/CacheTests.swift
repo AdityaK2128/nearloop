@@ -6,11 +6,12 @@ enum CacheTests {
     static func makeFolders() throws -> (Caches.Folders, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-cachetest-\(UUID().uuidString)")
         let folders = Caches.Folders(promptCache: root.appendingPathComponent("prefix-cache"),
+                                     splashCache: root.appendingPathComponent("splash-cache"),
                                      offloadCache: root.appendingPathComponent("offload-cache"),
                                      logs: [root.appendingPathComponent("logs")],
                                      temporary: [root.appendingPathComponent("tmp")],
                                      systemTemporary: root.appendingPathComponent("system-tmp"))
-        for url in [folders.promptCache, folders.offloadCache, folders.logs[0], folders.temporary[0], folders.systemTemporary] {
+        for url in [folders.promptCache, folders.splashCache, folders.offloadCache, folders.logs[0], folders.temporary[0], folders.systemTemporary] {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         }
         return (folders, root)
@@ -29,7 +30,39 @@ enum CacheTests {
         return folder
     }
 
+    /// A Splash prompt cache folder as Splash writes one: named by a hash, no model named, a lock file dated `used`.
+    @discardableResult
+    static func splashCache(_ name: String, bytes: Int, used: Date, in folders: Caches.Folders) throws -> URL {
+        let folder = folders.splashCache.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(count: bytes).write(to: folder.appendingPathComponent("kv.slots"))
+        let lock = folder.appendingPathComponent("lock")
+        FileManager.default.createFile(atPath: lock.path, contents: nil)
+        try FileManager.default.setAttributes([.modificationDate: used], ofItemAtPath: lock.path)
+        return folder
+    }
+
     static let all: [Test] = [
+        Test(name: "caches: Splash's prompt cache is measured, kept within the limit oldest first, and cleared unless in use") {
+            let (folders, root) = try makeFolders()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let now = Date()
+            try splashCache("old", bytes: 600_000, used: now.addingTimeInterval(-3 * 86400), in: folders)
+            try splashCache("new", bytes: 600_000, used: now.addingTimeInterval(-60), in: folders)
+            try expect((Caches.sizes(folders)[.splashCache] ?? 0) >= 1_200_000, "measured")
+            Caches.maintain(folders, setting: "auto", now: now)
+            try expectEqual(Caches.children(folders.splashCache).count, 2, "automatic: Splash keeps its own within it")
+            Caches.maintain(folders, setting: "1M", now: now)
+            try expectEqual(Caches.children(folders.splashCache).map(\.lastPathComponent), ["new"], "over the limit: the oldest goes")
+            let busy = try splashCache("busy", bytes: 1000, used: now, in: folders)
+            let fd = open(busy.appendingPathComponent("lock").path, O_RDONLY)
+            defer { close(fd) }
+            try expect(flock(fd, LOCK_EX | LOCK_NB) == 0, "held as Splash holds it")
+            Caches.clear([.splashCache], serving: true, folders)
+            try expectEqual(Caches.children(folders.splashCache).count, 2, "a model loaded: kept")
+            Caches.clear([.splashCache], serving: false, folders)
+            try expectEqual(Caches.children(folders.splashCache).map(\.lastPathComponent), ["busy"], "only the one Splash holds stays")
+        },
         Test(name: "caches: the limit setting reads as bytes") {
             try expectEqual(Caches.limitBytes("5G"), 5 * 1_073_741_824)
             try expectEqual(Caches.limitBytes("512M"), 512 * 1_048_576)

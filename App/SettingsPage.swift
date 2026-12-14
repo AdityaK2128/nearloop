@@ -264,7 +264,7 @@ private struct CachesSection: View {
                 ForEach(["2G", "5G", "8G", "16G", "32G"], id: \.self) { Text("\($0.dropLast()) GB").tag($0) }
                 Text("Off").tag("0")
             }
-            ForEach(Caches.Kind.allCases.filter { $0 != .offloadCache || (sizes[$0] ?? 0) > 0 }) { kind in
+            ForEach(Caches.Kind.allCases.filter { ($0 != .offloadCache && $0 != .splashCache) || (sizes[$0] ?? 0) > 0 }) { kind in
                 LabeledContent {
                     Text(measuring ? "…" : ByteCountFormatter.string(fromByteCount: sizes[kind] ?? 0, countStyle: .file))
                         .monospacedDigit().foregroundStyle(.secondary)

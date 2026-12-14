@@ -10,12 +10,13 @@ import Foundation
 /// the sizes and clears them on demand (`clear`).
 enum Caches {
     enum Kind: String, CaseIterable, Identifiable {
-        case promptCache, offloadCache, logs, temporary
+        case promptCache, splashCache, offloadCache, logs, temporary
         var id: String { rawValue }
 
         var title: String {
             switch self {
             case .promptCache: return "Prompt Cache"
+            case .splashCache: return "Splash Prompt Cache"
             case .offloadCache: return "iPhone Offload Cache"
             case .logs: return "Engine Logs"
             case .temporary: return "Temporary Files"
@@ -25,6 +26,7 @@ enum Caches {
         var detail: String {
             switch self {
             case .promptCache: return "Agents’ and apps’ conversations, kept so a long prompt isn’t read again after a reload."
+            case .splashCache: return "The same, for models loaded with Splash, which keeps it across restarts. The Splash app shares it."
             case .offloadCache: return "The same, for iPhone Offload."
             case .logs: return "What the engines printed while serving."
             case .temporary: return "Files left from attachments, downloads and updates."
@@ -32,11 +34,14 @@ enum Caches {
         }
 
         /// Whether the loaded model uses it, so clearing waits until no model is loaded.
-        var inUseWhileServing: Bool { self == .promptCache || self == .offloadCache || self == .logs }
+        var inUseWhileServing: Bool { self != .temporary }
     }
 
     struct Folders {
         var promptCache: URL
+        /// Splash's own prompt cache (its default `--cache-dir`): one folder per model and settings, named by a hash,
+        /// with a lock file Splash holds while it serves from it, as Kapitsa does.
+        var splashCache: URL
         var offloadCache: URL
         var logs: [URL]
         var temporary: [URL]
@@ -47,10 +52,12 @@ enum Caches {
             #if NEARLOOP_TESTS
             // The tests never touch this Mac's caches: theirs live in the run's own folder.
             let home = AppPaths.support.appendingPathComponent("kapitsa-home")
+            let splash = AppPaths.support.appendingPathComponent("splash-cache")
             #else
             let home = Kapitsa.home
+            let splash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/Splash/prefix-cache")
             #endif
-            return Folders(promptCache: home.appendingPathComponent("prefix-cache"),
+            return Folders(promptCache: home.appendingPathComponent("prefix-cache"), splashCache: splash,
                            offloadCache: AppPaths.support.appendingPathComponent("offload/omlx-home/cache"),
                            logs: [AppPaths.support.appendingPathComponent("logs"), home.appendingPathComponent("logs"),
                                   AppPaths.support.appendingPathComponent("offload/engine.log")],
@@ -84,6 +91,7 @@ enum Caches {
     static func sizes(_ folders: Folders = .current) -> [Kind: Int64] {
         var out: [Kind: Int64] = [:]
         out[.promptCache] = size(of: folders.promptCache)
+        out[.splashCache] = size(of: folders.splashCache)
         out[.offloadCache] = size(of: folders.offloadCache)
         out[.logs] = folders.logs.reduce(0) { $0 + size(of: $1) }
         out[.temporary] = folders.temporary.reduce(0) { $0 + size(of: $1) } + ownTemporary(in: folders.systemTemporary).reduce(0) { $0 + size(of: $1) }
@@ -209,6 +217,10 @@ enum Caches {
         let fm = FileManager.default
         let doomed = excess(modelCaches(in: folders.promptCache), limit: limitBytes(setting), keeping: keeping, exists: modelPresent)
         for cache in doomed where (try? fm.removeItem(at: cache.folder)) != nil { freed += cache.bytes }
+        // Splash's folders don't name their model, so they go only by the limit, least recently used first; Splash keeps
+        // the one it serves within it, as Kapitsa does.
+        let splash = excess(modelCaches(in: folders.splashCache), limit: limitBytes(setting), keeping: nil, exists: { _ in true })
+        for cache in splash where (try? fm.removeItem(at: cache.folder)) != nil { freed += cache.bytes }
         for log in logFiles(folders) { freed += trim(log, over: logLimit, keeping: logKeep) }
         for item in folders.temporary.flatMap(children) + ownTemporary(in: folders.systemTemporary) {
             let date = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now
@@ -231,6 +243,7 @@ enum Caches {
         for kind in kinds where !(serving && kind.inUseWhileServing) {
             switch kind {
             case .promptCache: children(folders.promptCache).filter { !locked($0.appendingPathComponent("lock")) }.forEach(remove)
+            case .splashCache: children(folders.splashCache).filter { !locked($0.appendingPathComponent("lock")) }.forEach(remove)
             case .offloadCache: children(folders.offloadCache).forEach(remove)
             case .logs: logFiles(folders).forEach(remove)
             case .temporary: (folders.temporary.flatMap(children) + ownTemporary(in: folders.systemTemporary)).forEach(remove)
