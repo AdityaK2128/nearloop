@@ -19,6 +19,14 @@ enum LogicTests {
     }
 
     static let all: [Test] = [
+        Test(name: "library: changing the data location keeps the old models listed, and going back lists none twice") {
+            let a = "/Users/me/.cache/kapitsa/models", b = "/Volumes/Fast/kapitsa/models", extra = "/Users/me/Models"
+            let away = AppStore.libraries([extra], downloads: b, left: a, leftHolds: true)
+            try expectEqual(away, [extra, a], "the old downloads folder stays listed")
+            let back = AppStore.libraries(away, downloads: a, left: b, leftHolds: true)
+            try expectEqual(back, [extra, b], "back: the downloads folder isn't listed again; the one left is")
+            try expectEqual(AppStore.libraries([extra], downloads: b, left: a, leftHolds: false), [extra], "an empty folder isn't listed")
+        },
         Test(name: "route: the loaded model's names, and none, go on as they are") {
             try expectEqual(route(""), "forward", "no model named")
             try expectEqual(route("Loaded-abc123"), "forward", "its API name")

@@ -194,7 +194,7 @@ final class AppStore: ObservableObject {
         if path == downloadsPath { return "Downloaded" }
         return Engine.allCases.lazy.compactMap(\.driver.library).first { $0.path == path }?.title ?? URL(fileURLWithPath: path).lastPathComponent
     }
-    var allLibraries: [String] { [downloadsPath] + libraries }
+    var allLibraries: [String] { [downloadsPath] + libraries.filter { $0 != downloadsPath } }
     /// A Library section an engine keeps itself, which can't be removed from the Library.
     func isEngineLibrary(_ path: String) -> Bool { Engine.allCases.contains { $0.driver.library?.path == path } }
     /// The Library's sections: the folders, then each engine's own installations when it has any.
@@ -360,7 +360,7 @@ final class AppStore: ObservableObject {
         panel.prompt = "Add Folder"
         panel.message = "Choose folders containing models. Subfolders are scanned for MLX models and GGUF files."
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls where !libraries.contains(url.path) { libraries.append(url.path) }
+        for url in panel.urls where !libraries.contains(url.path) && url.path != downloadsPath { libraries.append(url.path) }
         Prefs.libraries = libraries
         if show { page = .models }
         Task { await scan() }
@@ -369,10 +369,19 @@ final class AppStore: ObservableObject {
     /// Keeps the models Kapitsa downloaded to a data location being left listed in the Library, where they are: the
     /// old location's models folder becomes a model folder when it holds anything.
     func keepListed(downloadsLeft folder: URL) {
-        let items = (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.filter { !$0.hasPrefix(".") } ?? []
-        guard !items.isEmpty, folder.path != downloadsPath, !libraries.contains(folder.path) else { return }
-        libraries.append(folder.path)
-        Prefs.libraries = libraries
+        let holds = (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.contains { !$0.hasPrefix(".") } ?? false
+        let listed = Self.libraries(libraries, downloads: downloadsPath, left: folder.path, leftHolds: holds)
+        guard listed != libraries else { return }
+        libraries = listed
+        Prefs.libraries = listed
+    }
+
+    /// The model folders once the downloads folder moves from `left` to `downloads`: the one left stays listed while
+    /// it holds anything (`leftHolds`), and the new one, the downloads folder now, isn't listed a second time.
+    nonisolated static func libraries(_ libraries: [String], downloads: String, left: String, leftHolds: Bool) -> [String] {
+        var listed = libraries.filter { $0 != downloads }
+        if leftHolds, left != downloads, !listed.contains(left) { listed.append(left) }
+        return listed
     }
 
     func removeLibrary(_ path: String) {
