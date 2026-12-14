@@ -351,7 +351,8 @@ final class AppStore: ObservableObject {
         context = model.largestPreset
     }
 
-    func addLibrary() {
+    /// Asks for folders of models and lists them in the Library; `show` opens the Library after.
+    func addLibrary(show: Bool = true) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -361,8 +362,17 @@ final class AppStore: ObservableObject {
         guard panel.runModal() == .OK else { return }
         for url in panel.urls where !libraries.contains(url.path) { libraries.append(url.path) }
         Prefs.libraries = libraries
-        page = .models
+        if show { page = .models }
         Task { await scan() }
+    }
+
+    /// Keeps the models Kapitsa downloaded to a data location being left listed in the Library, where they are: the
+    /// old location's models folder becomes a model folder when it holds anything.
+    func keepListed(downloadsLeft folder: URL) {
+        let items = (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.filter { !$0.hasPrefix(".") } ?? []
+        guard !items.isEmpty, folder.path != downloadsPath, !libraries.contains(folder.path) else { return }
+        libraries.append(folder.path)
+        Prefs.libraries = libraries
     }
 
     func removeLibrary(_ path: String) {

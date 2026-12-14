@@ -215,37 +215,70 @@ struct MemorySettings: View {
 }
 
 struct StorageSettings: View {
-    @AppStorage("runtimeFolder") private var runtime = ""
-
     var body: some View {
         Form {
-            LabeledContent("Data Location") {
-                HStack {
-                    Text(runtime.isEmpty ? "~/.cache/kapitsa (default)" : runtime).lineLimit(1).truncationMode(.middle)
-                    Button("Choose…") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseDirectories = true
-                        panel.canChooseFiles = false
-                        panel.canCreateDirectories = true
-                        if panel.runModal() == .OK, let url = panel.url { runtime = url.path; Task { await AppStore.shared.scan() } }
-                    }
-                    if !runtime.isEmpty { Button("Reset") { runtime = ""; Task { await AppStore.shared.scan() } } }
-                }
-            }
-            Text("Stores downloads, converted models, prompt caches and temporary files. An external drive saves internal storage.")
-                .font(.caption).foregroundStyle(.secondary)
             LabeledContent("Chats") {
                 Button("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([AppPaths.support.appendingPathComponent("Chats")])
                 }
             }
-            CachesSection()
+            KapitsaStorageSection()
             if splashInstalled { SplashStorageSection() }
+            CachesSection()
         }.formStyle(.grouped)
         .task { splashInstalled = await Task.detached { Splash.findRuntime() != nil }.value }
     }
 
     @State private var splashInstalled = false
+}
+
+/// Where Kapitsa keeps what it downloads and makes (its data location), and the folders of models it reads from.
+private struct KapitsaStorageSection: View {
+    @AppStorage("runtimeFolder") private var runtime = ""
+    @ObservedObject private var store = AppStore.shared
+
+    var body: some View {
+        Section("Kapitsa") {
+            LabeledContent("Data Location") {
+                HStack {
+                    Text(runtime.isEmpty ? "~/.cache/kapitsa (default)" : (runtime as NSString).abbreviatingWithTildeInPath)
+                        .lineLimit(1).truncationMode(.middle).help(Kapitsa.home.path)
+                    Button("Choose…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = true
+                        panel.canChooseFiles = false
+                        panel.canCreateDirectories = true
+                        if panel.runModal() == .OK, let url = panel.url { change(to: url.path) }
+                    }
+                    if !runtime.isEmpty { Button("Reset") { change(to: "") } }
+                }
+            }
+            Text("Where Kapitsa saves the models you download (in its models folder), the models it converts, its prompt cache, logs and temporary files. An external drive saves internal storage. Models already downloaded stay where they are, and stay in the Library.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            LabeledContent("Model Folders") {
+                Button("Add Folder…") { store.addLibrary(show: false) }
+            }
+            ForEach(store.libraries, id: \.self) { folder in
+                HStack {
+                    Image(systemName: "folder").foregroundStyle(.secondary)
+                    Text((folder as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle).help(folder)
+                    Spacer()
+                    Button { store.removeLibrary(folder) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless).foregroundStyle(.secondary).help("Remove from the Library. The files stay.")
+                }
+            }
+            Text("Folders of models you already have, such as on an external drive. Their MLX models and GGUF files are listed in the Library and load from where they are; removing a folder here leaves its files.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// A new data location: what Kapitsa downloaded to the old one stays listed, where it is.
+    private func change(to path: String) {
+        let left = Kapitsa.downloads
+        runtime = path
+        store.keepListed(downloadsLeft: left)
+        Task { await store.scan() }
+    }
 }
 
 /// What builds up on disk and can go: sizes, the prompt cache's limit, and Clear Caches (`Caches`).
