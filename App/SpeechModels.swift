@@ -385,6 +385,7 @@ final class ModelDictation: DictationEngine {
         // The microphone's audio, as 16 kHz mono samples, goes to the helper as it comes.
         let target = self.target
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+            VoiceLevel.shared.report(buffer)
             if let data = Self.samples(buffer, converter: converter, to: target) { helper.send(data) }
         }
         tapped = true

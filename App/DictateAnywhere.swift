@@ -1,5 +1,7 @@
+import Accelerate
 import AppKit
 import ApplicationServices
+import AVFoundation
 import Carbon.HIToolbox
 import Combine
 import NaturalLanguage
@@ -445,6 +447,103 @@ enum KeyLayout {
     }
 }
 
+// MARK: - The voice's level
+
+/// How loud the microphone is right now, from 0 (silence) to 1 (speaking up), for the dictation bar's animation.
+/// The audio thread reports each buffer; the bar reads it every frame. A level not reported for a moment is silence.
+final class VoiceLevel: @unchecked Sendable {
+    static let shared = VoiceLevel()
+    private let lock = NSLock()
+    private var value: Float = 0
+    private var updated = Date.distantPast
+
+    var current: Float {
+        lock.lock(); defer { lock.unlock() }
+        return Date().timeIntervalSince(updated) > 0.3 ? 0 : value
+    }
+
+    func report(_ buffer: AVAudioPCMBuffer) {
+        guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+        var rms: Float = 0
+        vDSP_rmsqv(channels[0], 1, &rms, vDSP_Length(buffer.frameLength))
+        let level = Self.level(rms: rms)
+        lock.lock()
+        value = level
+        updated = Date()
+        lock.unlock()
+    }
+
+    /// Loudness on the scale people hear: -55 dB and below is 0, -10 dB and above is 1.
+    static func level(rms: Float) -> Float {
+        let decibels = 20 * log10(max(rms, 1e-7))
+        return min(max((decibels + 55) / 45, 0), 1)
+    }
+}
+
+/// Bars that rise and fall with the voice, a little out of step with each other so they move like a wave; flat dots in
+/// silence. With Reduce Motion on, they only follow the level.
+struct VoiceWave: View {
+    var color: Color = .red
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var smoother = Smoother()
+    private let bars = 9
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 60)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            let level = CGFloat(smoother.step(to: VoiceLevel.shared.current, at: time))
+            Canvas { canvas, size in
+                let width: CGFloat = 3, gap: CGFloat = 3
+                let total = CGFloat(bars) * width + CGFloat(bars - 1) * gap
+                var x = (size.width - total) / 2
+                let middle = CGFloat(bars - 1) / 2
+                for index in 0..<bars {
+                    let distance = abs(CGFloat(index) - middle) / middle
+                    let envelope = 1 - 0.55 * distance * distance
+                    let wave = reduceMotion ? 1 : 0.55 + 0.45 * sin(time * 7.5 + Double(index) * 0.85)
+                    let height = max(width, size.height * level * envelope * CGFloat(wave))
+                    let rect = CGRect(x: x, y: (size.height - height) / 2, width: width, height: height)
+                    canvas.fill(Capsule().path(in: rect), with: .color(color.opacity(0.45 + 0.55 * Double(level))))
+                    x += width + gap
+                }
+            }
+        }
+        .frame(width: 60, height: 26)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A soft glow behind the mic that swells with the voice.
+struct VoiceGlow: View {
+    var color: Color = .red
+    @State private var smoother = Smoother()
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 60)) { context in
+            let level = CGFloat(smoother.step(to: VoiceLevel.shared.current, at: context.date.timeIntervalSinceReferenceDate))
+            Circle().fill(color.opacity(0.12 + 0.3 * level))
+                .frame(width: 22, height: 22)
+                .scaleEffect(1 + 0.7 * level)
+                .blur(radius: 3 + 3 * level)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Eases the shown level toward the voice's: up quickly, down gently, so it neither lags speech nor flickers.
+final class Smoother {
+    private var level: Float = 0
+    private var last: TimeInterval = 0
+
+    func step(to target: Float, at time: TimeInterval) -> Float {
+        let elapsed = Float(min(max(time - last, 0), 0.1))
+        last = time
+        let rate: Float = target > level ? 20 : 6
+        level += (target - level) * min(1, rate * elapsed)
+        return level
+    }
+}
+
 // MARK: - The bar
 
 /// A small bar at the top of the screen while dictating, where it covers no agent's input line: what is heard and
@@ -523,7 +622,11 @@ struct DictationBarView: View {
     @ViewBuilder private var icon: some View {
         switch anywhere.stage {
         case .listening:
-            Image(systemName: "mic.fill").foregroundStyle(dictation.starting ? Color.orange : Color.red).symbolEffect(.pulse)
+            let tint = dictation.starting ? Color.orange : Color.red
+            ZStack {
+                VoiceGlow(color: tint)
+                Image(systemName: "mic.fill").foregroundStyle(tint)
+            }
         case .tidying: ProgressView().controlSize(.small)
         case .typed: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         case .copied: Image(systemName: "doc.on.clipboard").foregroundStyle(.orange)
@@ -562,8 +665,11 @@ struct DictationBarView: View {
         case .copied: Button("Allow…") { Paster.askForAccess(); DictationBar.shared.hide() }.controlSize(.small)
         case .noModel: Button("Choose…") { DictateAnywhere.openSettings() }.controlSize(.small)
         case .listening:
-            Button { DictateAnywhere.shared.cancel() } label: { Image(systemName: "xmark.circle.fill") }
-                .buttonStyle(.borderless).foregroundStyle(.secondary).help("Cancel (Esc)")
+            HStack(spacing: 10) {
+                VoiceWave(color: dictation.starting ? .orange : .red)
+                Button { DictateAnywhere.shared.cancel() } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.borderless).foregroundStyle(.secondary).help("Cancel (Esc)")
+            }
         default: EmptyView()
         }
     }

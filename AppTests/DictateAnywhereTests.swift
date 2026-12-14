@@ -45,6 +45,20 @@ enum DictateAnywhereTests {
             DictateAnywhere.shared.released()
             try expectEqual(DictateAnywhere.shared.stage, .idle)
         },
+        Test(name: "dictate anywhere: the voice level is 0 in silence, rises with loudness, and eases rather than jumps") {
+            try expectEqual(VoiceLevel.level(rms: 0), 0)
+            try expect(VoiceLevel.level(rms: 0.01) > 0.2 && VoiceLevel.level(rms: 0.01) < 0.6, "speech is mid-scale")
+            try expectEqual(VoiceLevel.level(rms: 1), 1)
+            let smoother = Smoother()
+            _ = smoother.step(to: 0, at: 100)
+            let up = smoother.step(to: 1, at: 100.016)
+            try expect(up > 0.2 && up < 1, "rises quickly but not at once: \(up)")
+            var level = up
+            for frame in 1...120 { level = smoother.step(to: 1, at: 100.016 + Double(frame) / 60) }
+            try expect(level > 0.99, "reaches the voice")
+            let down = smoother.step(to: 0, at: 100.016 + 121.0 / 60)
+            try expect(down > 0.8, "falls gently: \(down)")
+        },
         Test(name: "dictate anywhere: the dictation shortcut can't be Quick Chat's") {
             let keys = ["dictateAnywhereShortcut", "dictateAnywhereEnabled"]
             defer {
