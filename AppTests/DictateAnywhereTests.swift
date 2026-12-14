@@ -21,6 +21,13 @@ enum DictateAnywhereTests {
                         "Open src/um/main.rs", "Call uh.init() first"]
             for text in kept { try expectEqual(Fillers.removed(from: text, english: true), text, text) }
         },
+        Test(name: "dictate anywhere: units after a number and acronyms in capitals stay; the same sounds elsewhere go") {
+            let kept = ["Set the margin to 10 mm", "Take him to the ER now", "The film is 5 um thick", "HM Treasury published it",
+                        "Make the gap 2.5 mm wider", "Use 12mm here"]
+            for text in kept { try expectEqual(Fillers.removed(from: text, english: true), text, text) }
+            try expectEqual(Fillers.removed(from: "Use 2 mm, um, no, 3 mm", english: true), "Use 2 mm, no, 3 mm", "the filler between goes")
+            try expectEqual(Fillers.removed(from: "Mm, okay, ship it", english: true), "Okay, ship it", "a sound at the start goes")
+        },
         Test(name: "dictate anywhere: in German, \"um\" is a word and stays") {
             let german = "Ich möchte um acht Uhr die Tests im Projekt laufen lassen und danach um neun die Änderungen prüfen."
             try expectEqual(Fillers.removed(from: german), german)

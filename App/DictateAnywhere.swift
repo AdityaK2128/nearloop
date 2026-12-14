@@ -336,7 +336,11 @@ enum Fillers {
         guard english ?? isEnglish(trimmed) else { return trimmed }
         let result = NSMutableString(string: trimmed)
         for match in pattern.matches(in: trimmed, range: NSRange(location: 0, length: result.length)).reversed() {
-            let capital = result.substring(with: match.range(at: 1)).first?.isUppercase == true
+            let word = result.substring(with: match.range(at: 1))
+            // Capitals are an acronym ("the ER", "HM"), and after a number a unit ("10 mm", "5 um"): words, not sounds.
+            if word.count > 1, word == word.uppercased() { continue }
+            if afterNumber(result, match.range(at: 1).location) { continue }
+            let capital = word.first?.isUppercase == true
             result.replaceCharacters(in: match.range, with: "")
             // "Fine. Um, next" becomes "Fine. Next": a capital filler began a sentence, so its next word does now.
             guard capital else { continue }
@@ -354,6 +358,14 @@ enum Fillers {
         out = out.replacingOccurrences(of: #"[ \t]{2,}"#, with: " ", options: .regularExpression)
         out = out.replacingOccurrences(of: #"^[\s,.;:…]+"#, with: "", options: .regularExpression)
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Whether a number stands just before `index`, with only spaces between.
+    private static func afterNumber(_ text: NSString, _ index: Int) -> Bool {
+        var before = index - 1
+        while before >= 0, [0x20, 0x09].contains(text.character(at: before)) { before -= 1 }
+        guard before >= 0, let scalar = UnicodeScalar(text.character(at: before)) else { return false }
+        return CharacterSet.decimalDigits.contains(scalar)
     }
 
     /// Whether the text reads as English; when it is too short to tell, whether the Mac's language is.
