@@ -347,9 +347,9 @@ struct SplashSection: View {
     /// Any model Splash can serve, by its Hugging Face ID.
     private var byID: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "Another Model", detail: "Any GGUF or MLX model of a family Splash serves, by its Hugging Face ID")
+            SectionHeader(title: "Another Model", detail: "Any model of a family Splash serves, by its Hugging Face ID, in a format this Splash loads; it checks before downloading")
             HStack(spacing: 10) {
-                TextField("owner/repo:VARIANT for GGUF, owner/repo for MLX", text: $other)
+                TextField("owner/repo:VARIANT for a GGUF, owner/repo for MLX and other formats", text: $other)
                     .textFieldStyle(.roundedBorder).font(.callout.monospaced())
                     .onSubmit(download)
                 Button("Download", action: download).disabled(!valid)

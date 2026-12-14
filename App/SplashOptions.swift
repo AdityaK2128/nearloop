@@ -1,0 +1,125 @@
+import Foundation
+
+/// Splash's Energy Mode (`--gpu-share`, `POST /v1/gpu-share`): the share of GPU time Splash keeps busy, which trades
+/// speed for power and fan noise. Named and sized as Splash's own app offers it. One setting for every Splash model.
+enum SplashEnergy: String, CaseIterable {
+    case high, balanced, saver
+
+    /// The share of GPU time, as Splash takes it: a whole percent from 50 to 100.
+    var percent: Int {
+        switch self {
+        case .high: return 100
+        case .balanced: return 75
+        case .saver: return 50
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .high: return "High Performance"
+        case .balanced: return "Balanced"
+        case .saver: return "Power Saver"
+        }
+    }
+
+    /// Makes `mode` the Energy Mode, and changes a loaded Splash model to it at once. False when that model
+    /// couldn't take it now, so it applies at its next load.
+    @MainActor
+    static func choose(_ mode: SplashEnergy) async -> Bool {
+        Prefs.splashEnergy = mode
+        let server = ServerController.shared
+        guard server.owned, let record = server.record, record.engine == .splash else { return true }
+        return await Splash.setGpuShare(mode.percent, port: record.enginePort ?? record.port, apiKey: server.apiKey)
+    }
+
+    var detail: String {
+        switch self {
+        case .high: return "Full speed."
+        case .balanced: return "About three quarters of the speed, with less power and quieter fans."
+        case .saver: return "About half the speed, with the least power and the quietest fans."
+        }
+    }
+}
+
+/// A PEFT LoRA adapter for a Splash model (`--lora DIR`): a folder holding adapter_config.json and
+/// adapter_model.safetensors, applied as the model loads without changing its weights.
+struct LoraAdapter: Equatable {
+    let folder: String
+    /// The model it was trained on, as its config names it.
+    let base: String?
+
+    var name: String { (folder as NSString).lastPathComponent }
+
+    static let config = "adapter_config.json"
+    static let weights = "adapter_model.safetensors"
+
+    static func read(_ folder: String) -> LoraAdapter? {
+        let root = URL(fileURLWithPath: folder)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: root.appendingPathComponent(weights).path),
+              let data = try? Data(contentsOf: root.appendingPathComponent(config)),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return LoraAdapter(folder: folder, base: json["base_model_name_or_path"] as? String)
+    }
+
+    /// Hugging Face's LoRA adapters for a model, most downloaded first.
+    static func searchURL(for model: LocalModel) -> URL? {
+        let repo = model.engineModel.split(separator: ":").first.map(String.init) ?? model.name
+        let base = repo.split(separator: "/").last.map(String.init) ?? repo
+        var parts = URLComponents(string: "https://huggingface.co/models")
+        parts?.queryItems = [URLQueryItem(name: "other", value: "lora"), URLQueryItem(name: "search", value: base), URLQueryItem(name: "sort", value: "downloads")]
+        return parts?.url
+    }
+}
+
+extension Prefs {
+    /// Settings › Engine › Splash and Home: Splash's Energy Mode, for every Splash model. High Performance unless changed.
+    static var splashEnergy: SplashEnergy {
+        get { defaults.string(forKey: "splashEnergy").flatMap(SplashEnergy.init(rawValue:)) ?? .high }
+        set { defaults.set(newValue.rawValue, forKey: "splashEnergy") }
+    }
+
+    /// Settings › Engine › Splash: a model's 16-bit weights load as 8-bit (`--weights auto`), in about half their
+    /// memory. Off unless turned on.
+    static var splashLighterWeights: Bool {
+        get { defaults.bool(forKey: "splashLighterWeights") }
+        set { defaults.set(newValue, forKey: "splashLighterWeights") }
+    }
+
+    /// The LoRA adapter a Splash model loads with (Home › LoRA, with Experimental on); nil for none.
+    static func lora(for model: LocalModel) -> LoraAdapter? {
+        guard model.engine == .splash, defaults.bool(forKey: Page.experimentalKey),
+              let folder = (defaults.dictionary(forKey: "loraByModel") as? [String: String])?[model.path] else { return nil }
+        return LoraAdapter.read(folder)
+    }
+
+    static func setLora(_ folder: String?, for model: LocalModel) {
+        var byModel = defaults.dictionary(forKey: "loraByModel") as? [String: String] ?? [:]
+        byModel[model.path] = folder
+        defaults.set(byModel, forKey: "loraByModel")
+        if let folder { recentLoras = [folder] + recentLoras.filter { $0 != folder } }
+    }
+
+    /// LoRA folders chosen before, newest first.
+    static var recentLoras: [String] {
+        get { Array((defaults.stringArray(forKey: "recentLoras") ?? []).prefix(5)) }
+        set { defaults.set(Array(newValue.prefix(5)), forKey: "recentLoras") }
+    }
+}
+
+extension Splash {
+    /// Changes a running Splash server's Energy Mode at once. True when it took it; false when the server can't
+    /// (an older Splash, or one busy restarting), and the mode then applies at the next load.
+    static func setGpuShare(_ percent: Int, port: Int, apiKey: String) async -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/v1/gpu-share") else { return false }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["percent": percent])
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let status = (response as? HTTPURLResponse)?.statusCode else { return false }
+        // 202: the engine takes it once the long step it's in ends.
+        return status == 200 || status == 202
+    }
+}

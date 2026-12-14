@@ -263,6 +263,14 @@ struct ServerRecord: Codable {
     var shared: Bool?
     /// The loop adapter's passes ("3 passes") when the model loaded with one (Home › Loop).
     var loop: String?
+    /// All the model loaded with besides itself (a loop, a LoRA, lighter weights; `ServeSettings.variant`), which
+    /// its memory is measured under; nil for none, and in records from before it, where `loop` stands for it.
+    var variant: String?
+    /// The LoRA adapter's name when a Splash model loaded with one.
+    var lora: String?
+
+    /// What the memory measured for this load is kept under.
+    var measuredAs: String? { variant ?? loop }
 }
 
 /// What Nearloop does with a request naming a model (`ServerController.route`).
@@ -478,7 +486,8 @@ final class ServerController: ObservableObject {
                               modelName: model.name, apiId: apiId, context: context, port: port, log: launch.log.path,
                               logStart: existing, apiKey: settings.apiKey, fast: launch.fast, engine: engine,
                               enginePort: enginePort, shared: settings.shareOnNetwork,
-                              loop: settings.loopAdapter.flatMap { LoopAdapter.read($0)?.label })
+                              loop: settings.loopAdapter.flatMap { LoopAdapter.read($0)?.label },
+                              variant: settings.variant, lora: settings.lora.map { ($0 as NSString).lastPathComponent })
         save()
         gatewayKey = settings.apiKey
         phase = .starting
@@ -743,10 +752,10 @@ final class ServerController: ObservableObject {
                 // What the engine really holds for this model replaces the estimate for it from now on.
                 if let bytes = status.allocatedBytes, bytes > 0 {
                     if let model = AppStore.shared.model(at: record.modelPath) {
-                        SystemMemory.rememberAllocated(bytes, resident: status.residentTokens, for: model, loop: record.loop)
+                        SystemMemory.rememberAllocated(bytes, resident: status.residentTokens, for: model, loop: record.measuredAs)
                     } else {
                         SystemMemory.remember(bytes, resident: status.residentTokens,
-                                              key: SystemMemory.measureKey(record.modelPath, loop: record.loop))
+                                              key: SystemMemory.measureKey(record.modelPath, loop: record.measuredAs))
                     }
                 }
             }

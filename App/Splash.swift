@@ -221,8 +221,9 @@ enum Splash {
     }
 
     /// The arguments of `splash serve` for a model, after the launcher. "max" context leaves it to Splash: the
-    /// model's native window when memory holds it.
-    static func serveArguments(_ model: LocalModel, _ settings: ServeSettings) -> [String] {
+    /// model's native window when memory holds it. `options`: what this Splash's serve takes (`serveOptions`); an
+    /// option it lacks is left out, so an older Splash still starts.
+    static func serveArguments(_ model: LocalModel, _ settings: ServeSettings, options: Set<String>) -> [String] {
         var arguments = ["serve", "--model", model.engineModel, "--offline", "--port", String(settings.port),
                          "--served-model-name", settings.apiId, "--served-model-name", ServeSettings.anyModel,
                          "--announce-served-name", "--no-webui",
@@ -232,6 +233,9 @@ enum Splash {
         if let concurrent = settings.concurrent { arguments += ["--max-concurrent-requests", String(concurrent)] }
         if !settings.apiKey.isEmpty { arguments += ["--api-key", settings.apiKey] }
         if let adapter = settings.loopAdapter { arguments += ["--loop-adapter", adapter] }
+        if settings.gpuShare < 100, options.contains("--gpu-share") { arguments += ["--gpu-share", String(settings.gpuShare)] }
+        if let lora = settings.lora, options.contains("--lora") { arguments += ["--lora", lora] }
+        if settings.lighterWeights, options.contains("--weights") { arguments += ["--weights", "auto"] }
         return arguments
     }
 
@@ -349,7 +353,7 @@ struct SplashEngine: EngineDriver {
     func launch(_ model: LocalModel, _ settings: ServeSettings) throws -> ServeLaunch {
         let runtime = try runtime()
         return ServeLaunch(executable: runtime.python,
-                           arguments: ["-u", runtime.launcher.path] + Splash.serveArguments(model, settings),
+                           arguments: ["-u", runtime.launcher.path] + Splash.serveArguments(model, settings, options: Splash.serveOptions(of: runtime)),
                            environment: Splash.environment(),
                            log: AppPaths.folder("logs").appendingPathComponent("splash-\(settings.port).log"),
                            writesOwnLog: false, dashboard: false)

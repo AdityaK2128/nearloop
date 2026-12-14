@@ -914,6 +914,9 @@ struct SplashEngineSection: View {
     @State private var busy: String?
     @State private var confirmRemove = false
     @State private var engineBytes: Int64 = 0
+    @AppStorage("splashEnergy") private var energy = SplashEnergy.high.rawValue
+    @AppStorage("splashLighterWeights") private var lighterWeights = false
+    @State private var energyNote: String?
 
     var body: some View {
         Section {
@@ -951,6 +954,22 @@ struct SplashEngineSection: View {
                         Text("Installs by itself when Splash is idle; right now \(busy).")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                }
+                if updater.options.contains("--gpu-share") {
+                    Picker("Energy Mode", selection: Binding(get: { SplashEnergy(rawValue: energy) ?? .high }, set: { mode in
+                        energy = mode.rawValue
+                        energyNote = nil
+                        Task { if await !SplashEnergy.choose(mode) { energyNote = "The loaded model couldn’t change now; it takes \(mode.title) at its next load." } }
+                    })) {
+                        ForEach(SplashEnergy.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    Text(energyNote ?? (SplashEnergy(rawValue: energy) ?? .high).detail + " Changes a loaded model at once.")
+                        .font(.caption).foregroundStyle(energyNote == nil ? Color.secondary : Color.orange)
+                }
+                if updater.options.contains("--weights") {
+                    Toggle("Lighter 16-bit Weights", isOn: $lighterWeights)
+                    Text("Splash loads the parts of a model stored in 16 bits in 8 bits instead (Q8_0): about half their memory, and often faster. It saves most on 16-bit and 8-bit models; a 4-bit model is mostly smaller already. Takes effect at the next load.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if SplashUpdate.install(of: runtime) == .nearloop {
                     LabeledContent("On Disk", value: engineBytes > 0 ? ByteCountFormatter.string(fromByteCount: engineBytes, countStyle: .file) : "…")

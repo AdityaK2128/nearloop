@@ -121,6 +121,13 @@ private struct SplashUpdateCard: View {
 private struct ServerCard: View {
     @ObservedObject var store: AppStore
     @ObservedObject var server: ServerController
+    @ObservedObject private var splash = SplashUpdater.shared
+    /// Splash's Energy Mode (Prefs.splashEnergy), observed so a change in Settings shows here.
+    @AppStorage("splashEnergy") private var energy = SplashEnergy.high.rawValue
+    /// Said when the running Splash couldn't take a new Energy Mode at once.
+    @State private var energyNote: String?
+    /// Bumped when a LoRA adapter is picked here.
+    @State private var loraPicks = 0
     @AppStorage("fastProfile") private var fastProfile = false
     /// The model Load starts (Prefs.lastModel), observed so choosing one here updates the card.
     @AppStorage("lastModelPath") private var nextPath = ""
@@ -242,6 +249,78 @@ private struct ServerCard: View {
         loopPicks += 1
     }
 
+    /// Splash's Energy Mode, for a Splash model loaded or about to load, when this Splash takes it. A running model
+    /// changes at once; one Splash can't change while running takes it at its next load.
+    @ViewBuilder private func energyPicker(running: Bool) -> some View {
+        if splash.options.contains("--gpu-share") {
+            let current = SplashEnergy(rawValue: energy) ?? .high
+            Menu("Energy: " + current.title + (energyNote.map { " (\($0))" } ?? "")) {
+                ForEach(SplashEnergy.allCases, id: \.self) { mode in
+                    Button { choose(mode, running: running) } label: {
+                        if mode == current { Label(mode.title, systemImage: "checkmark") } else { Text(mode.title) }
+                    }
+                }
+            }
+            .fixedSize()
+            .help("Splash’s Energy Mode: the share of the GPU’s time Splash keeps busy. High Performance runs at full speed; Balanced at about three quarters, with less power and quieter fans; Power Saver at about half, with the least. Changes a loaded model at once, and applies to every Splash model.")
+        }
+    }
+
+    private func choose(_ mode: SplashEnergy, running: Bool) {
+        energy = mode.rawValue
+        energyNote = nil
+        Task { if await !SplashEnergy.choose(mode) { energyNote = "at next load" } }
+    }
+
+    /// The LoRA adapter a Splash model loads with, when this Splash takes one (Experimental): Off, one chosen
+    /// before, or another folder. Remembered for that model; takes effect at the next load.
+    @ViewBuilder private func loraPicker(_ model: LocalModel) -> some View {
+        if model.engine == .splash, experimental, splash.options.contains("--lora") {
+            let _ = loraPicks
+            let current = Prefs.lora(for: model)
+            Menu(current.map { "LoRA: " + $0.name } ?? "LoRA: Off") {
+                Button { Prefs.setLora(nil, for: model); loraPicks += 1 } label: {
+                    if current == nil { Label("Off", systemImage: "checkmark") } else { Text("Off") }
+                }
+                let recent = Prefs.recentLoras.compactMap(LoraAdapter.read)
+                if !recent.isEmpty {
+                    Section("Adapters") {
+                        ForEach(recent, id: \.folder) { adapter in
+                            Button { Prefs.setLora(adapter.folder, for: model); loraPicks += 1 } label: {
+                                let title = adapter.name + (adapter.base.map { "  ·  for " + $0 } ?? "")
+                                if adapter.folder == current?.folder { Label(title, systemImage: "checkmark") } else { Text(title) }
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button("Choose Adapter Folder…") { chooseLora(for: model) }
+                if let search = LoraAdapter.searchURL(for: model) {
+                    Button("Find LoRAs on Hugging Face") { NSWorkspace.shared.open(search) }
+                }
+            }
+            .fixedSize()
+            .help("A LoRA adapter changes how the model writes, such as a style or a task it was trained for, without changing its weights. Use one trained for this model. Choose the folder holding \(LoraAdapter.config) and \(LoraAdapter.weights). Takes effect at the next load.")
+        }
+    }
+
+    private func chooseLora(for model: LocalModel) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "Choose the folder holding the LoRA adapter (\(LoraAdapter.config) and \(LoraAdapter.weights))."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard LoraAdapter.read(url.path) != nil else {
+            let alert = NSAlert()
+            alert.messageText = "That folder holds no LoRA adapter"
+            alert.informativeText = "A LoRA adapter’s folder holds \(LoraAdapter.config) and \(LoraAdapter.weights), as its Hugging Face repository has them."
+            alert.runModal()
+            return
+        }
+        Prefs.setLora(url.path, for: model)
+        loraPicks += 1
+    }
+
     /// Every model ready to load, by engine, to pick the next one without leaving Home.
     private var modelMenu: some View {
         Menu("Choose Model") {
@@ -309,7 +388,7 @@ private struct ServerCard: View {
 
     @ViewBuilder private var subtitle: some View {
         if let record = server.record {
-            Text(([(record.engine ?? .kapitsa).name, contextSummary(record), record.loop.map { "Looped, " + $0 }, profileLabel(record),
+            Text(([(record.engine ?? .kapitsa).name, contextSummary(record), record.loop.map { "Looped, " + $0 }, record.lora.map { "LoRA " + $0 }, profileLabel(record),
                    record.shared == true ? (ServerController.networkHost ?? "Network") + ":\(String(record.port))" : "127.0.0.1:\(String(record.port))",
                    record.apiId]
                   .compactMap { $0 }).joined(separator: "  ·  "))
@@ -357,6 +436,7 @@ private struct ServerCard: View {
         FlowLayout(spacing: 10) {
             if server.owned {
                 if let record = server.record, let model = store.model(at: record.modelPath) { thinkingPicker(model) }
+                if server.record?.engine == .splash { energyPicker(running: true) }
                 Button("Logs") { store.showLog = true }
                 Button("Stop", role: .destructive) { server.stop() }.disabled(server.phase == .stopping)
             } else if server.phase == .external, Offload.shared.serving {
@@ -377,6 +457,8 @@ private struct ServerCard: View {
                     if !model.contexts.isEmpty { contextPicker(model) }
                     thinkingPicker(model)
                     loopPicker(model)
+                    loraPicker(model)
+                    if model.engine == .splash, !server.owned { energyPicker(running: false) }
                     Button("Load with \(model.engine.name)") { store.load(model, context: Prefs.context(for: model)) }
                         .buttonStyle(.borderedProminent).fixedSize()
                 }

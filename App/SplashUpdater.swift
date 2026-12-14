@@ -14,6 +14,8 @@ final class SplashUpdater: ObservableObject {
     /// The Splash this Mac uses; nil when it has none (then nothing is checked or shown).
     @Published private(set) var runtime: Splash.Runtime?
     @Published private(set) var families: [(name: String, context: Int)] = []
+    /// The options this Splash's serve takes (`Splash.serveOptions`), so a control is offered only when it works.
+    @Published private(set) var options: Set<String> = []
     /// Whether the first look for Splash has finished.
     @Published private(set) var looked = false
     @Published private(set) var check: SplashUpdate.Check?
@@ -72,13 +74,14 @@ final class SplashUpdater: ObservableObject {
 
     /// Finds the Splash in use and the families it serves, off the main thread.
     func look() async {
-        let (found, served) = await Task.detached { () -> (Splash.Runtime?, [(name: String, context: Int)]) in
-            guard let runtime = Splash.findRuntime() else { return (nil, []) }
+        let (found, served, takes) = await Task.detached { () -> (Splash.Runtime?, [(name: String, context: Int)], Set<String>) in
+            guard let runtime = Splash.findRuntime() else { return (nil, [], []) }
             let served = Splash.families(of: runtime).map { (name: $0.key, context: $0.value.contextTokens) }
-            return (runtime, served.sorted { $0.name < $1.name })
+            return (runtime, served.sorted { $0.name < $1.name }, Splash.serveOptions(of: runtime))
         }.value
         runtime = found
         families = served
+        options = takes
         looked = true
         if found == nil { check = nil }
     }

@@ -108,9 +108,11 @@ enum SystemMemory {
     static func measureKey(_ path: String, loop: String?) -> String {
         loop.map { path + " | loop: " + $0 } ?? path
     }
-    /// The key for the loop the model loads with next.
+    /// The key for what the model loads with next: its loop, LoRA and lighter weights (`ServeSettings.variant`).
     static func measureKey(_ model: LocalModel) -> String {
-        measureKey(model.path, loop: Prefs.loopAdapter(for: model)?.label)
+        measureKey(model.path, loop: ServeSettings.variant(loop: Prefs.loopAdapter(for: model)?.label,
+                                                           lora: Prefs.lora(for: model)?.name,
+                                                           lighterWeights: model.engine == .splash && Prefs.splashLighterWeights))
     }
 
     /// Remembers what the engine allocated for a model, for it and for other builds of the same model; a load with a

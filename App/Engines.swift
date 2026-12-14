@@ -60,6 +60,12 @@ struct ServeSettings {
     var apiKey: String
     /// The loop adapter's folder the model loads with (Home › Loop); nil for none.
     let loopAdapter: String?
+    /// Splash's Energy Mode, its share of GPU time (100: full speed).
+    let gpuShare: Int
+    /// A Splash model's LoRA adapter folder (Home › LoRA); nil for none.
+    let lora: String?
+    /// Splash loads 16-bit weights as 8-bit (`--weights auto`).
+    let lighterWeights: Bool
 
     init(model: LocalModel, context: String, port: Int, apiId: String, memoryBudgetGB: Double?) {
         self.port = port
@@ -72,6 +78,21 @@ struct ServeSettings {
         shareOnNetwork = Prefs.shareOnNetwork
         apiKey = Prefs.apiKey
         loopAdapter = Prefs.loopAdapter(for: model)?.folder
+        gpuShare = model.engine == .splash ? Prefs.splashEnergy.percent : 100
+        lora = Prefs.lora(for: model)?.folder
+        lighterWeights = model.engine == .splash && Prefs.splashLighterWeights
+    }
+
+    /// What the model loads with besides itself, for the memory it measures: a loop's label, a LoRA, lighter weights.
+    var variant: String? {
+        Self.variant(loop: loopAdapter.flatMap { LoopAdapter.read($0)?.label }, lora: lora.map { ($0 as NSString).lastPathComponent },
+                     lighterWeights: lighterWeights)
+    }
+
+    /// A loop alone keeps its label as the key, as measurements made before LoRAs and lighter weights have it.
+    static func variant(loop: String?, lora: String?, lighterWeights: Bool) -> String? {
+        let parts = [loop, lora.map { "LoRA " + $0 }, lighterWeights ? "8-bit weights" : nil].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
