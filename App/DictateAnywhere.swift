@@ -270,6 +270,10 @@ final class SessionWriter: LiveTarget {
         }
         var on: Int32 = 1
         setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        // Text goes out from the main thread: a session that stops reading it (its agent stuck, its terminal paused)
+        // must not hold Nearloop up. After this long a send gives up, and the rest of the dictation is copied.
+        var patience = timeval(tv_sec: 0, tv_usec: Int32(Self.patience * 1_000_000))
+        setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
         let connected = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
@@ -278,6 +282,9 @@ final class SessionWriter: LiveTarget {
     }
 
     deinit { close(descriptor) }
+
+    /// How long one send may wait for the session to read, in seconds.
+    static let patience = 0.5
 
     func send(erase: Int, text: String) -> Bool {
         let bytes = [UInt8](repeating: 0x7F, count: erase) + Array(text.utf8)

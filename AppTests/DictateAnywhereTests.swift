@@ -156,6 +156,29 @@ enum DictateAnywhereTests {
             try expect(text.contains("GOT:hello world"), "the command got the corrected words: \(text.debugDescription)")
             try expect(!FileManager.default.fileExists(atPath: session.socket.path), "the socket is gone")
         },
+        Test(name: "dictate anywhere: a session that stops reading makes a send give up rather than wait", timeout: 30) {
+            // A listener that takes the connection and never reads, as a stuck agent's helper would.
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("nl-\(UUID().uuidString.prefix(6)).sock").path
+            let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+            defer { close(listener); unlink(path) }
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            withUnsafeMutableBytes(of: &address.sun_path) { raw in
+                raw.copyBytes(from: Array(path.utf8))
+                raw[path.utf8.count] = 0
+            }
+            let bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            }
+            try expect(bound == 0 && listen(listener, 1) == 0, "listening")
+            let session = AgentPtySession(pid: 0, label: "Stuck", socket: URL(fileURLWithPath: path), lastActive: Date())
+            guard let writer = SessionWriter(session) else { throw TestFailure(description: "can't connect") }
+            let start = Date()
+            var sent = true
+            for _ in 0..<64 where sent { sent = writer.send(erase: 0, text: String(repeating: "word ", count: 400)) }
+            try expect(!sent, "a send gave up once the session's buffer was full")
+            try expect(Date().timeIntervalSince(start) < 5, "within moments: \(Date().timeIntervalSince(start)) s")
+        },
         Test(name: "dictate anywhere: leaving an agent's window doesn't make it the latest; coming in and typing do", timeout: 60) {
             let work = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-pty-\(UUID().uuidString.prefix(8))")
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
