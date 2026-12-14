@@ -484,15 +484,17 @@ final class ServerController: ObservableObject {
         try? output?.close()
         self.process = process
         self.terminal = terminal
+        // Whether this Splash keeps its prompt cache across restarts: asked for, and a Splash that can (its arguments).
+        let keepsCache = engine == .splash && launch.arguments.contains("--persistent-cache")
         record = ServerRecord(pid: process.processIdentifier, executable: launch.executable.path, modelPath: model.path,
                               modelName: model.name, apiId: apiId, context: context, port: port, log: launch.log.path,
                               logStart: existing, apiKey: settings.apiKey, fast: launch.fast, engine: engine,
                               enginePort: enginePort, shared: settings.shareOnNetwork,
                               loop: settings.loopAdapter.flatMap { LoopAdapter.read($0)?.label },
                               variant: settings.variant, lora: settings.lora.map { ($0 as NSString).lastPathComponent },
-                              persistentCache: settings.persistentCache)
+                              persistentCache: keepsCache)
         save()
-        if engine == .splash, let note = Splash.coldCacheNote(model, settings) { AppStore.shared.notice = note }
+        if keepsCache, let note = Splash.coldCacheNote(model, settings) { AppStore.shared.notice = note }
         gatewayKey = settings.apiKey
         phase = .starting
         served = false
