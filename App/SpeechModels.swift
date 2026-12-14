@@ -71,7 +71,7 @@ struct SpeechModel: Codable, Identifiable, Equatable {
         }
     }
 
-    /// The one to suggest: the most downloaded that runs here and hears the Mac's language.
+    /// The one marked Recommended: the most downloaded that runs here and hears the Mac's language.
     var suggested: String? {
         ordered.first { $0.runsHere && $0.covers(Self.language) == true }?.id
     }
@@ -554,9 +554,10 @@ struct SpeechModelChooser: View {
                 HStack(spacing: 6) {
                     if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize().help(help) }
                     if suggested {
-                        Text("Suggested").font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 1)
+                        Text("Recommended").font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Capsule().fill(Color.accentColor.opacity(0.15))).foregroundStyle(Color.accentColor)
                             .fixedSize()
+                            .help("The most downloaded speech model on Hugging Face that runs on this Mac and hears \(languageName).")
                     }
                 }
                 if let note { Text(note).font(.caption).foregroundStyle(.orange) }
