@@ -865,7 +865,7 @@ struct ImagesSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                LabeledContent("Command") {
+                LabeledContent {
                     HStack(spacing: 8) {
                         switch toolState {
                         case "installed": Label(short(ImageSidecar.toolURL), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
@@ -878,20 +878,35 @@ struct ImagesSettings: View {
                             refresh()
                         }.controlSize(.small).disabled(toolState == "foreign")
                     }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "image_tool Command")
+                        Text("Describes an image file in words. The agents below run it.").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 ForEach(ImageSidecar.instructionFiles) { file in
                     // Read from the file itself each time: the switch is the file's state, not a copy of it.
                     Toggle(isOn: Binding(get: { ImageSidecar.hasInstruction(file.url) }, set: { tell(file, $0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(file.agent)
-                            Text(file.installed ? short(file.url) : "Not installed (no \(short(file.home)))").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            Text(verbatim: file.installed ? "Instructions file: \(short(file.url))" : "Not installed (no \(short(file.home)))")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         }
                     }
                     .disabled(!on || !file.installed)
                 }
+            } header: {
+                Text("Coding Agents")
             } footer: {
-                Text("image_tool <file> \"<question>\" \"<context>\" prints what the vision model sees. Each switch adds one line (marked \(ImageSidecar.marker)) to that agent’s global instruction file, telling it to run the command for an image it can’t see, and takes exactly that line out again; nothing else in the file is touched, and a file Nearloop made itself goes with the line. Turning the sidecar off clears every agent. The agents start the vision server themselves, so Nearloop needn’t be open.")
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    // Why the switches are greyed out, while they are.
+                    if !on {
+                        Text(downloaded ? "Turn on the sidecar at the top to choose agents here."
+                             : "Download the vision model above, then turn on the sidecar at the top, to choose agents here.")
+                    }
+                    Text("Each switch adds one line to that agent’s instructions file, telling it to run `image_tool` when it’s given an image it can’t see. Switching it off takes out just that line, and turning the sidecar off takes it out of every agent. The agents start the vision model on their own, so Nearloop needn’t be open. To use it yourself: `image_tool <image> \"<question>\"`.")
+                }
+                .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
