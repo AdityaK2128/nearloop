@@ -458,11 +458,10 @@ private struct HuggingFaceRow: View {
         return details.bytes + (withDrafter && details.drafter != nil ? details.drafterBytes : 0)
     }
 
+    /// The room where downloads go; nothing read counts as room enough, so a drive that reports none can't block one.
     private var freeBytes: Int64 {
-        var folder = Kapitsa.downloads
-        while !FileManager.default.fileExists(atPath: folder.path), folder.pathComponents.count > 1 { folder.deleteLastPathComponent() }
-        return (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
-            .volumeAvailableCapacityForImportantUsage ?? .max
+        let free = SplashStorage.freeBytes(Kapitsa.downloads)
+        return free > 0 ? free : .max
     }
 
     private var spaceProblem: String? {

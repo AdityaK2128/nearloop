@@ -208,9 +208,7 @@ struct SplashOQhSection: View {
         }
     }
 
-    private var freeBytes: Int64? {
-        try? SplashStorage.current.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
-    }
+    private var freeBytes: Int64? { let free = SplashStorage.freeBytes(SplashStorage.current); return free > 0 ? free : nil }
 
     private var free: String? { freeBytes.map { String(format: "%.0f GB", Double($0) / 1e9) } }
 
