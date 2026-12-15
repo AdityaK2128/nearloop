@@ -200,33 +200,38 @@ private struct UncensoredOnHub: View {
     }
 }
 
-/// New Qwen uploads trending on Hugging Face: Kapitsa runs a Qwen from any repository, so a model released this week
-/// is downloadable before Kapitsa's catalog lists it. Read from the Hub's trending MLX list, so it follows the Hub.
+/// New Qwen models trending on Hugging Face: Kapitsa runs a Qwen from any repository, so a model released this week
+/// is downloadable before Kapitsa's catalog lists it. Each model shows once, by its most trending MLX build that fits
+/// this Mac, read from the Hub's trending Qwen uploads, so it follows the Hub.
 private struct NewOnHub: View {
     let models: [HuggingFace.Model]
-    /// How recent an upload counts as new, and how many are shown.
+    /// How recent an upload counts as new, how many are shown, and how many of the Hub's trending uploads are read
+    /// for them: a new model's builds crowd the top, so the next model can be well down the list.
     static let days = 30
     static let limit = 6
+    static let read = 100
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SectionHeader(title: "New on Hugging Face", detail: "Qwen models trending this month · Kapitsa runs them from any repository")
+            SectionHeader(title: "New on Hugging Face", detail: "Qwen models trending this month that fit this Mac, each by its most popular build that does · Kapitsa runs them from any repository")
             LazyVStack(spacing: 10) {
                 ForEach(models) { HuggingFaceRow(model: $0) }
             }
         }
     }
 
-    /// The Hub's trending MLX models that are a Qwen Kapitsa runs and were first uploaded within `days`. Empty when
-    /// the Hub can't be reached: the catalog shows as before.
+    /// Empty when the Hub can't be reached: the catalog shows as before. A build counts as fitting when its files
+    /// do; the listing's estimate rules out the plainly too large without reading them.
     static func load() async -> [HuggingFace.Model] {
-        guard let found = try? await HuggingFace.search("", sort: .trending) else { return [] }
-        let since = Date().addingTimeInterval(-Double(days) * 86_400)
-        return Array(found.filter { model in
-            guard let type = model.config?.modelType, ModelScanner.isQwen(type), let created = model.created else { return false }
-            return created > since
-        }.prefix(limit))
+        guard let found = try? await HuggingFace.search("qwen", sort: .trending, limit: read) else { return [] }
+        return await HuggingFace.newModels(found, since: Date().addingTimeInterval(-Double(days) * 86_400), limit: limit) { model in
+            if let estimate = model.estimatedBytes, !fits(estimate) { return false }
+            guard let bytes = await HuggingFace.files(model.id)?.bytes else { return false }
+            return fits(bytes)
+        }
     }
+
+    private static func fits(_ bytes: Int64) -> Bool { Kapitsa.fitLabel(gigabytes: Double(bytes) / 1e9) != "Exceeds memory" }
 }
 
 extension CatalogSection {

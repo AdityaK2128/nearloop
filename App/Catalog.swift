@@ -242,6 +242,12 @@ enum HuggingFace {
         /// The chat template has a thinking switch (Qwen's enable_thinking) or a thinking block.
         var handlesThinking: Bool { config?.chatTemplate.map { $0.contains("enable_thinking") || $0.contains("<think>") } ?? false }
         var baseModel: String? { baseModels?.models?.first?.id }
+        /// The model this upload is a build of: the model it was quantized from, as its card names it; else itself
+        /// (an original, or a fine-tune, which is a model of its own).
+        var model: String {
+            guard baseModels?.relation?.lowercased() == "quantized", let base = baseModel else { return id }
+            return base
+        }
         var updated: Date? { lastModified.flatMap { Model.dates.date(from: $0) ?? Model.plainDates.date(from: $0) } }
         var created: Date? { createdAt.flatMap { Model.dates.date(from: $0) ?? Model.plainDates.date(from: $0) } }
         private static let dates: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
@@ -281,16 +287,32 @@ enum HuggingFace {
 
     /// One request lists the models with their config, parameter counts, dates and base models (the `expand`
     /// fields), so each row can show its size, bits and template features without a request of its own.
-    static func search(_ query: String, sort: Sort = .downloads) async throws -> [Model] {
+    static func search(_ query: String, sort: Sort = .downloads, limit: Int = 50) async throws -> [Model] {
         var components = URLComponents(string: "https://huggingface.co/api/models")!
         components.queryItems = [URLQueryItem(name: "search", value: query), URLQueryItem(name: "filter", value: "mlx"),
                                  URLQueryItem(name: "sort", value: sort.hubField), URLQueryItem(name: "direction", value: "-1"),
-                                 URLQueryItem(name: "limit", value: "50")]
+                                 URLQueryItem(name: "limit", value: String(limit))]
             + ["config", "safetensors", "lastModified", "createdAt", "downloads", "likes", "tags", "trendingScore", "baseModels"]
                 .map { URLQueryItem(name: "expand[]", value: $0) }
         let (data, response) = try await URLSession.shared.data(from: components.url!)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Kapitsa.Failure(errorDescription: "Unable to reach Hugging Face. Check your internet connection.") }
         return try JSONDecoder().decode([Model].self, from: data)
+    }
+
+    /// New models among `found` (most trending first): uploads of a Qwen Kapitsa runs first pushed after `since`,
+    /// each model once, by its most trending build that `fits`, so one model's many sizes, or one uploader's, can't
+    /// fill the list, and a model shows only when this Mac can hold a build of it. Uncensored builds are left to
+    /// their own list.
+    static func newModels(_ found: [Model], since: Date, limit: Int, fits: (Model) async -> Bool) async -> [Model] {
+        var seen = Set<String>(), picked: [Model] = []
+        for model in found where picked.count < limit {
+            guard let type = model.config?.modelType, ModelScanner.isQwen(type), let created = model.created, created > since,
+                  !Uncensored.terms.contains(where: { model.id.lowercased().contains($0) }),
+                  !seen.contains(model.model.lowercased()), await fits(model) else { continue }
+            seen.insert(model.model.lowercased())
+            picked.append(model)
+        }
+        return picked
     }
 
     /// One repository by name, with the same fields as a search row: for a pasted org/name or address, which the
