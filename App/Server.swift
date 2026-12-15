@@ -251,7 +251,7 @@ struct ServerRecord: Codable {
     var logStart: UInt64?
     /// The key the server was started with; it stays in force until the next load.
     var apiKey: String?
-    /// The profile the server was started with (Settings › Engine › Mode); a change there waits for the next load.
+    /// The profile the server was started with (Settings › Engine › Kapitsa Mode); a change there waits for the next load.
     var fast: Bool?
     /// The engine serving; nil in records from before Splash, which were all Kapitsa.
     var engine: Engine?

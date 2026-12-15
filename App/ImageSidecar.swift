@@ -238,7 +238,7 @@ final class ImageSidecarDownload: ObservableObject {
 
     func start() {
         guard !busy else { return }
-        job = Downloads.Job(id: "image-sidecar", title: "\(ImageSidecar.modelName) vision helper", expected: ImageSidecar.totalBytes)
+        job = Downloads.Job(id: "image-sidecar", title: "\(ImageSidecar.modelName) vision model", expected: ImageSidecar.totalBytes)
         job?.folder = ImageSidecar.folder
         Task { await fetch() }
     }

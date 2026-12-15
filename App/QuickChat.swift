@@ -493,8 +493,6 @@ struct QuickChatSettings: View {
                 LabeledContent("Right Now") {
                     Text(current).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing)
                 }
-            } header: {
-                Text("Model")
             } footer: {
                 Text("When a model is already loaded, Quick Chat answers with it, so nothing reloads. When none is, it loads this one. Choose a small, fast model if you mostly ask quick questions.")
             }

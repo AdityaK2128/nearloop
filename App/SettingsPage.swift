@@ -126,12 +126,16 @@ struct GeneralSettings: View {
                     loginItem = SMAppService.mainApp.status == .enabled
                 }))
                 Toggle("Load Last Model at Launch", isOn: $autoStart)
-                Picker("Terminal Application", selection: $terminal) {
+            } footer: {
+                Text("Nearloop keeps running in the menu bar when its window is closed, so the server and its keyboard shortcuts keep working.")
+            }
+            Section {
+                Picker("Open Coding Agents In", selection: $terminal) {
                     Text("Terminal").tag("terminal")
                     Text(Agents.ghostty == nil ? "Ghostty (Not Installed)" : "Ghostty").tag("ghostty")
                 }
             } footer: {
-                Text("Nearloop keeps running in the menu bar when its window is closed, so the server and the Quick Chat shortcut stay available.")
+                Text("The terminal app a coding agent opens in when you launch it from Nearloop.")
             }
             Section {
                 Toggle("Show Experimental Features", isOn: Binding(get: { experimental }, set: { on in
@@ -160,41 +164,53 @@ struct ServerSettings: View {
 
     var body: some View {
         Form {
-            TextField("Port", value: $port, format: .number.grouping(.never))
-            if server.phase == .external, server.externalPort == port, !server.externalHolder.isEmpty {
-                Text("\(server.externalHolder) is using port \(String(port)). Loading a model offers the next free port, for that time or from then on.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else if let record = server.record, record.port != port {
-                Text("The loaded model runs on port \(String(record.port)); port \(String(port)) applies from the next load.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Section {
+                TextField("Port", value: $port, format: .number.grouping(.never))
+                if server.phase == .external, server.externalPort == port, !server.externalHolder.isEmpty {
+                    Text("\(server.externalHolder) is using port \(String(port)). Loading a model offers the next free port, for that time or from then on.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if let record = server.record, record.port != port {
+                    Text("The loaded model runs on port \(String(record.port)); port \(String(port)) applies from the next load.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Toggle("Allow Network Access", isOn: $share)
+                SecureField("API Key", text: $apiKey, prompt: Text("Optional"))
+                Text(share && apiKey.isEmpty ? "The server is reachable on your local network without authentication. Set an API key to require one."
+                     : "Agents and Chat use the key automatically. Changes take effect at the next model load.")
+                    .font(.caption).foregroundStyle(share && apiKey.isEmpty ? .orange : .secondary)
+            } header: {
+                Text("Connection")
             }
-            Picker("Concurrent Requests", selection: $slots) {
-                Text("Automatic (up to 4)").tag(0)
-                ForEach(1...4, id: \.self) { Text("\($0)").tag($0) }
+            Section {
+                Picker("Concurrent Requests", selection: $slots) {
+                    Text("Automatic (up to 4)").tag(0)
+                    ForEach(1...4, id: \.self) { Text("\($0)").tag($0) }
+                }
+                Text("Requests beyond this wait their turn. Each one in flight keeps its own conversation in memory, so more of them means less context each. Choose 2 or more to let two agents or apps work at the same time.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Toggle("Load the Model an App Asks For", isOn: $loadOnRequest)
+                Text("Apps see every model in the Library at /v1/models. A request naming another one loads it in place of the loaded model once the requests in progress finish, with the memory check and the context it last used. From another computer this needs the API key. The model ID \(ServeSettings.anyModel), or any name not in the Library, means the loaded model.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Toggle("Repair Tool Calls", isOn: $repairToolCalls)
+                Text("Small local models sometimes get a tool call slightly wrong: a missing bracket, a number in quotes, the tool’s name spelled differently, or the call written into the reply instead of made. Nearloop mends these on their way to the agent, against the tools it offered, so the agent doesn’t fail the call and retry. Usage shows how often each model needed it.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } header: {
+                Text("Requests")
             }
-            Text("Requests beyond this wait their turn. Each one in flight keeps its own conversation in memory, so more of them means less context each. Choose 2 or more to let two agents or apps work at the same time.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Toggle("Allow Network Access", isOn: $share)
-            SecureField("API Key", text: $apiKey, prompt: Text("Optional"))
-            Text(share && apiKey.isEmpty ? "The server is reachable on your local network without authentication. Set an API key to require one."
-                 : "Agents and Chat use the key automatically. Changes take effect on next model load.")
-                .font(.caption).foregroundStyle(share && apiKey.isEmpty ? .orange : .secondary)
-            Toggle("Load the Model an App Asks For", isOn: $loadOnRequest)
-            Text("Apps see every model in the Library at /v1/models. A request naming another one loads it in place of the model loaded, once the requests in progress finish, with the memory check and the context it last used. From another computer this needs the API key. The model ID \(ServeSettings.anyModel), or any name not in the Library, means the model loaded.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Toggle("Restart the Model If It Stops Unexpectedly", isOn: $restartEngine)
-            Text("If the engine crashes, or stops responding for a while with nothing happening, Nearloop loads the same model again on the same port, with the memory check. Apps’ requests wait for it, and one the engine dropped before answering goes to the new one, so agents carry on. After \(RecoveryPolicy.limit) restarts in \(Int(RecoveryPolicy.window / 60)) minutes it stops trying.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Toggle("Repair Tool Calls", isOn: $repairToolCalls)
-            Text("Small local models sometimes get a tool call slightly wrong: a missing bracket, a trailing comma, a number in quotes, an object sent as text, the tool’s name spelled differently, or the call written into the reply instead of made. Nearloop mends these on their way to the agent, against the tools it offered, so the agent doesn’t fail the call and retry. Usage shows how often each model needed it.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Toggle("Keep This Mac Awake While Serving", isOn: Binding(get: { _ = awakeChanges; return Prefs.keepAwake }, set: { on in
-                UserDefaults.standard.set(on, forKey: "keepAwake")
-                awakeChanges += 1
-                server.updateAwake()
-            }))
-            Text("While a model is loaded, the Mac doesn’t go to sleep when idle, so apps on other computers can reach it. The display still turns off. A MacBook with its lid closed sleeps unless it’s on power with a display connected.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Section {
+                Toggle("Restart the Model If It Stops Unexpectedly", isOn: $restartEngine)
+                Text("If the engine crashes, or stops responding for a while with nothing happening, Nearloop loads the same model again on the same port, with the memory check. Apps’ requests wait for it, and one the engine dropped before answering goes to the new one, so agents carry on. After \(RecoveryPolicy.limit) restarts in \(Int(RecoveryPolicy.window / 60)) minutes it stops trying.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Toggle("Keep This Mac Awake While Serving", isOn: Binding(get: { _ = awakeChanges; return Prefs.keepAwake }, set: { on in
+                    UserDefaults.standard.set(on, forKey: "keepAwake")
+                    awakeChanges += 1
+                    server.updateAwake()
+                }))
+                Text("While a model is loaded, the Mac doesn’t go to sleep when idle, so apps on other computers can reach it. The display still turns off. A MacBook with its lid closed sleeps unless it’s on power with a display connected.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } header: {
+                Text("Reliability")
+            }
         }.formStyle(.grouped)
     }
 }
@@ -205,11 +221,15 @@ struct MemorySettings: View {
 
     var body: some View {
         Form {
-            Toggle("Memory Protection", isOn: $protect)
-            Slider(value: $margin, in: 1...8, step: 0.5) { Text("Reserved for Other Apps: \(margin, specifier: "%.1f") GB") }.disabled(!protect)
-            Text("Sizes Kapitsa’s memory budget around what your other apps are using, keeping this reserve free, so a model never drives macOS into heavy swapping. Models that don’t fit are declined with an explanation.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            LabeledContent("System Memory", value: String(format: "%.0f GB total · %.0f GB available", SystemMemory.totalGB, SystemMemory.availableGB()))
+            Section {
+                Toggle("Memory Protection", isOn: $protect)
+                Slider(value: $margin, in: 1...8, step: 0.5) { Text("Reserved for Other Apps: \(margin, specifier: "%.1f") GB") }.disabled(!protect)
+            } footer: {
+                Text("Before a model loads, Nearloop checks that it fits beside what your other apps are using, keeping this reserve free, and holds the engine to that budget, so a model never drives macOS into heavy swapping. Models that don’t fit are declined with an explanation. Applies to Kapitsa and Splash alike.")
+            }
+            Section {
+                LabeledContent("System Memory", value: String(format: "%.0f GB total · %.0f GB available", SystemMemory.totalGB, SystemMemory.availableGB()))
+            }
         }.formStyle(.grouped)
     }
 }
@@ -314,7 +334,7 @@ private struct CachesSection: View {
         } header: {
             Text("Caches")
         } footer: {
-            Text("Nothing here is needed later: chats, models and settings are kept elsewhere and never cleared. Nearloop keeps caches in check by itself, at launch and every model load: the prompt cache stays within its limit by dropping the least recently used models’ caches first, and a model’s cache goes when the model is deleted; logs over 20 MB keep their last 2 MB; temporary files go after a day. A smaller limit means agents re-read long prompts more often after a reload. While a model is loaded, its prompt cache and the logs stay until it is unloaded.")
+            Text("Nothing here is needed later: chats, models and settings are kept elsewhere and never cleared. Nearloop trims these by itself at launch and at every model load: the prompt cache keeps within its limit by dropping the least recently used models’ caches first, logs over 20 MB keep their last 2 MB, and temporary files go after a day. A smaller limit means agents re-read long prompts more often after a reload.")
                 .foregroundStyle(.secondary)
         }
         .task { await measure() }
@@ -377,7 +397,7 @@ private struct SplashStorageSection: View {
                     if !chosen.isEmpty { Button("Reset") { offer(nil) }.disabled(mover.busy) }
                 }
             }
-            Text("Where the Splash models you download keep their files, such as a folder on an external drive to save internal storage. A model loads more slowly from an external drive, and Splash reads parts of large models from the disk while it writes, so replies can be slower too, most over USB. The Splash app keeps downloading to its own place.")
+            Text("Where the Splash models you download keep their files, such as a folder on an external drive to save internal storage. A model loads more slowly from an external drive, and Splash reads parts of large models from the disk as it answers, so replies can be slower too, most over USB. The Splash app keeps downloading to its own place.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             status
         }
@@ -431,27 +451,42 @@ private struct SplashStorageSection: View {
 /// Nearloop's version and credits.
 struct AboutSettings: View {
     @State private var engine = "…"
+    @ObservedObject private var splash = SplashUpdater.shared
 
     var body: some View {
         Form {
             LabeledContent("Nearloop", value: "\(Updater.currentVersion) (\(Updater.currentBuild))")
-            LabeledContent("Engine") {
+            LabeledContent("Kapitsa") {
                 HStack(spacing: 8) {
                     Text(engine).foregroundStyle(.secondary)
                     Button("Change…") { UserDefaults.standard.set(SettingsPage.Category.engine.rawValue, forKey: "settingsCategory") }
                         .controlSize(.small)
                 }
             }
-            Text("Powered by Kapitsa, the open-source inference engine for Apple silicon by Nace AI, licensed under the Apache License 2.0. License and notices are included in the app bundle. This app is independent of the Kapitsa project. Chat’s web search follows the design of oMLX’s, also under the Apache License 2.0.")
+            if let runtime = splash.runtime {
+                LabeledContent("Splash") {
+                    HStack(spacing: 8) {
+                        Text("\(runtime.version) · \(SplashEngineSection.installName(runtime))").foregroundStyle(.secondary)
+                        if let notices = SplashEngineSection.notices(runtime) {
+                            Button("Show Licence") { NSWorkspace.shared.activateFileViewerSelecting(notices) }.controlSize(.small)
+                        }
+                    }
+                }
+            }
+            Text("Powered by Kapitsa, the open-source inference engine for Apple silicon by Nace AI, licensed under the Apache License 2.0. License and notices are included in the app bundle. This app is independent of the Kapitsa project. Splash, the optional second engine, is open source under the Apache License 2.0 too. Chat’s web search follows the design of oMLX’s, also under the Apache License 2.0.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 16) {
                 Link("Kapitsa on GitHub", destination: URL(string: "https://github.com/nace-ai/kapitsa")!)
                 Link("Published Benchmarks", destination: URL(string: "https://github.com/nace-ai/kapitsa#benchmarks")!)
+                Link("Splash on GitHub", destination: URL(string: "https://github.com/\(SplashUpdate.repository)")!)
                 Link("Nearloop on GitHub", destination: Updater.releasesPage.deletingLastPathComponent())
             }.font(.callout)
         }
         .formStyle(.grouped)
-        .task { engine = await Task.detached { Kapitsa.version() }.value }
+        .task {
+            engine = await Task.detached { Kapitsa.version() }.value
+            if !splash.looked { await splash.look() }
+        }
     }
 }
 
@@ -531,11 +566,11 @@ struct EngineSettings: View {
                 }
                 // A source engine not built yet shows what it will be, not the bundled copy standing in for it.
                 if case .source(let checkout, built: false) = kind {
-                    LabeledContent("Engine Path", value: checkout.binary.path)
+                    LabeledContent("Engine Path", value: short(checkout.binary.path))
                 } else {
                     // The picker names the chosen engine; the version shows only when another one stands in for it.
                     if chosenMissing { LabeledContent("Engine in Use", value: version) }
-                    LabeledContent("Engine Path", value: Kapitsa.binary?.path ?? "Not Found")
+                    LabeledContent("Engine Path", value: Kapitsa.binary.map { short($0.path) } ?? "Not Found")
                 }
                 LabeledContent("Engine Update") {
                     HStack(spacing: 8) {
@@ -567,18 +602,20 @@ struct EngineSettings: View {
                         Button(updating ? "Building…" : "Build") { build(checkout) }.disabled(updating || (built && !updateAvailable))
                     }
                 }
+            } header: {
+                Text("Kapitsa")
             } footer: {
                 Text(footer).foregroundStyle(chosenMissing ? .orange : .secondary)
             }
             Section {
-                Picker("Mode", selection: $fastProfile) {
+                Picker("Kapitsa Mode", selection: $fastProfile) {
                     Text("Precise").tag(false)
                     Text("Fast").tag(true)
                 }
             } footer: {
                 Text(fastProfile
-                     ? "Kapitsa's fast profile: on top of the exact path, the speedups Kapitsa found to change the output no more than the fastest other engine does for that model on that kind of Mac, such as 8-bit weights for Inkling 2's 16-bit layers. Each speedup applies only to the Macs and models it was measured on; elsewhere Fast runs as Precise. Takes effect when a model is next loaded."
-                     : "Kapitsa's default: every output matches the model's reference within its measured noise. Fast adds the speedups Kapitsa found to change the output no more than the fastest other engine does, for the Macs and models each was measured on. Takes effect when a model is next loaded.")
+                     ? "Adds the speedups Kapitsa measured to change the output no more than the fastest other engine does for that model on that kind of Mac, such as 8-bit weights for 16-bit layers. Each applies only to the Macs and models it was measured on; elsewhere Fast runs as Precise. Takes effect at the next model load."
+                     : "Every output matches the model’s reference within its measured noise. Fast adds the speedups Kapitsa measured to change the output no more than the fastest other engine does, on the Macs and models each was measured on. Takes effect at the next model load.")
                     .foregroundStyle(.secondary)
             }
             SplashEngineSection()
@@ -612,12 +649,12 @@ struct EngineSettings: View {
         case .bundled where !engine.isEmpty:
             return "The kapitsa inside \(short(engine)). It changes only with that app, so there is nothing to update here."
         case .bundled:
-            return "The engine that ships inside Nearloop. It changes only with the app. A Kapitsa installed with Homebrew, one you built yourself, or Kapitsa built here from source takes its place for the server, downloads, imports, benchmarks and the coding agents, from the next model load on; a running model keeps the engine it started with."
+            return "The engine that comes with Nearloop; it updates with the app. Another Kapitsa, installed with Homebrew, built by you, or built here from source, can take its place for the server, downloads, benchmarks and the coding agents, from the next model load on."
         case .installed:
-            return "An installed Kapitsa, used in the bundled copy's place. Check for Updates asks for the latest release and shows its notes; Update runs brew upgrade for a Homebrew install and kapitsa update (its signed download from GitHub) otherwise. A running model keeps the engine it started with until it is reloaded."
+            return "An installed Kapitsa, used in place of the one that comes with Nearloop. Check for Updates looks for its latest release and shows its notes; Update runs brew upgrade for a Homebrew install, and kapitsa update (its signed download from GitHub) otherwise. A loaded model keeps its engine until it is reloaded."
         case .source(let checkout, let built):
             return built
-                ? "Built from source in \(short(checkout.source.path)). Check for Updates fetches main, counts the commits this checkout is behind and lists the newest of them; Build pulls main and rebuilds the kapitsa and systemone targets in Release, with git and CMake from the login shell's PATH. A running model keeps the engine it started with until it is reloaded."
+                ? "Built from source in \(short(checkout.source.path)). Check for Updates fetches main and lists the newest commits this checkout is missing; Build pulls main and rebuilds it in Release, with git and CMake from the login shell’s PATH. A loaded model keeps its engine until it is reloaded."
                 : "Build clones nace-ai/kapitsa into \(short(checkout.source.path)), compiles the latest commit of main in Release (git and CMake from the login shell's PATH; minutes the first time) and runs it as the engine. Until then the bundled engine stands in."
         }
     }
@@ -817,7 +854,7 @@ struct ImagesSettings: View {
             } footer: {
                 Text(downloaded || on
                      ? "When the loaded model drops an attached image (Kapitsa says so in its log), Chat has \(ImageSidecar.modelName) describe it, with your question and what the conversation is about, and sends the model the description in the image’s place; a note under the reply shows what the sidecar saw. The coding agents get the same through the image_tool command. Everything runs on this Mac."
-                     : "Download the vision helper below to turn this on. Models that read images themselves, such as Inkling 2 on an engine with its vision tower, are left alone.")
+                     : "Download the vision model below to turn this on. Models that read images themselves are left alone.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -971,99 +1008,105 @@ struct SplashEngineSection: View {
     @State private var energyNote: String?
 
     var body: some View {
-        Section {
-            if !updater.looked {
-                HStack { ProgressView().controlSize(.small); Text("Looking for Splash…").foregroundStyle(.secondary) }
-            } else if let runtime = updater.runtime {
-                LabeledContent("Splash", value: "\(runtime.version) · " + installName(runtime))
-                LabeledContent("Runtime Path", value: (runtime.root.path as NSString).abbreviatingWithTildeInPath)
-                LabeledContent("Splash Update") {
-                    HStack(spacing: 8) {
-                        if updater.updating || updater.checking || (updater.check == nil && updater.result == nil) { ProgressView().controlSize(.small) }
-                        Text(status(runtime)).foregroundStyle(statusColor)
-                    }
-                }
-                if let release = updater.available, !release.notes.isEmpty, !updater.updating {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("What's New").foregroundStyle(.secondary)
-                        ForEach(Array(release.notes.enumerated()), id: \.offset) { _, line in
-                            Text("•  " + line).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        Group {
+            Section {
+                if !updater.looked {
+                    HStack { ProgressView().controlSize(.small); Text("Looking for Splash…").foregroundStyle(.secondary) }
+                } else if let runtime = updater.runtime {
+                    LabeledContent("Version", value: "\(runtime.version) · " + Self.installName(runtime))
+                    LabeledContent("Engine Path", value: (runtime.root.path as NSString).abbreviatingWithTildeInPath)
+                    LabeledContent("Splash Update") {
+                        HStack(spacing: 8) {
+                            if updater.updating || updater.checking || (updater.check == nil && updater.result == nil) { ProgressView().controlSize(.small) }
+                            Text(status(runtime)).foregroundStyle(statusColor)
                         }
                     }
-                }
-                HStack {
-                    if let release = updater.available {
-                        Link("Release Notes", destination: release.page).font(.callout)
+                    if let release = updater.available, !release.notes.isEmpty, !updater.updating {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("What's New").foregroundStyle(.secondary)
+                            ForEach(Array(release.notes.enumerated()), id: \.offset) { _, line in
+                                Text("•  " + line).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
-                    Spacer()
-                    Button("Check for Updates") { updater.recheck() }.disabled(updater.updating || updater.checking)
-                    Button(updater.updating ? "Updating…" : "Update") { updater.update() }
-                        .disabled(updater.updating || updater.available == nil)
-                }
-                if SplashUpdate.install(of: runtime) != .other {
-                    Toggle("Keep Splash Up to Date", isOn: $keepUpdated)
-                    if keepUpdated, updater.available != nil, !updater.updating, let busy {
-                        Text("Installs by itself when Splash is idle; right now \(busy).")
+                    HStack {
+                        if let release = updater.available {
+                            Link("Release Notes", destination: release.page).font(.callout)
+                        }
+                        Spacer()
+                        Button("Check for Updates") { updater.recheck() }.disabled(updater.updating || updater.checking)
+                        Button(updater.updating ? "Updating…" : "Update") { updater.update() }
+                            .disabled(updater.updating || updater.available == nil)
+                    }
+                    if SplashUpdate.install(of: runtime) != .other {
+                        Toggle("Keep Splash Up to Date", isOn: $keepUpdated)
+                        if keepUpdated, updater.available != nil, !updater.updating, let busy {
+                            Text("Installs by itself when Splash is idle; right now \(busy).")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if updater.options.contains("--gpu-share") {
+                        Picker("Energy Mode", selection: Binding(get: { SplashEnergy(rawValue: energy) ?? .high }, set: { mode in
+                            energy = mode.rawValue
+                            energyNote = nil
+                            Task { if await !SplashEnergy.choose(mode) { energyNote = "The loaded model couldn’t change now; it takes \(mode.title) at its next load." } }
+                        })) {
+                            ForEach(SplashEnergy.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        Text(energyNote ?? (SplashEnergy(rawValue: energy) ?? .high).detail + " Changes a loaded model at once.")
+                            .font(.caption).foregroundStyle(energyNote == nil ? Color.secondary : Color.orange)
+                    }
+                    if updater.options.contains("--persistent-cache") {
+                        Toggle("Keep Prompt Cache Across Restarts", isOn: $keepCache)
+                        Text(Prefs.diskCache == "0"
+                             ? "The prompt cache is off in Settings › Storage, so there is nothing to keep."
+                             : "Splash keeps the prompt cache on the SSD when the model stops or Nearloop quits, so a conversation you pick up later, such as a coding agent’s tomorrow, reads only what is new instead of everything again. It is saved as the model stops, which takes a few seconds, and serves the same model with the same settings. Takes effect at the next load.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                }
-                if updater.options.contains("--gpu-share") {
-                    Picker("Energy Mode", selection: Binding(get: { SplashEnergy(rawValue: energy) ?? .high }, set: { mode in
-                        energy = mode.rawValue
-                        energyNote = nil
-                        Task { if await !SplashEnergy.choose(mode) { energyNote = "The loaded model couldn’t change now; it takes \(mode.title) at its next load." } }
-                    })) {
-                        ForEach(SplashEnergy.allCases, id: \.self) { Text($0.title).tag($0) }
+                    if updater.options.contains("--weights") {
+                        Toggle("Lighter 16-bit Weights", isOn: $lighterWeights)
+                        Text("Splash loads the parts of a model stored in 16 bits in 8 bits instead (Q8_0): about half their memory, and often faster. It saves most on 16-bit and 8-bit models; a 4-bit model is mostly smaller already. Takes effect at the next load.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(energyNote ?? (SplashEnergy(rawValue: energy) ?? .high).detail + " Changes a loaded model at once.")
-                        .font(.caption).foregroundStyle(energyNote == nil ? Color.secondary : Color.orange)
-                }
-                if updater.options.contains("--persistent-cache") {
-                    Toggle("Keep Prompt Cache Across Restarts", isOn: $keepCache)
-                    Text(Prefs.diskCache == "0"
-                         ? "The prompt cache is off in Settings › Storage, so there is nothing to keep."
-                         : "Splash keeps the prompt cache on the SSD when the model stops or Nearloop quits, so a conversation you pick up later, such as a coding agent’s tomorrow, reads only what is new instead of everything again. It is saved as the model stops, which takes a few seconds, and serves the same model with the same settings. Takes effect at the next load.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if updater.options.contains("--weights") {
-                    Toggle("Lighter 16-bit Weights", isOn: $lighterWeights)
-                    Text("Splash loads the parts of a model stored in 16 bits in 8 bits instead (Q8_0): about half their memory, and often faster. It saves most on 16-bit and 8-bit models; a 4-bit model is mostly smaller already. Takes effect at the next load.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if SplashUpdate.install(of: runtime) == .nearloop {
-                    LabeledContent("On Disk", value: engineBytes > 0 ? ByteCountFormatter.string(fromByteCount: engineBytes, countStyle: .file) : "…")
-                    HStack {
-                        if installer.working, installer.step == "Removing…" { ProgressView().controlSize(.small); Text("Removing…").foregroundStyle(.secondary) }
-                        if let problem = installer.problem, !installer.working { Text(problem).foregroundStyle(.orange) }
-                        Spacer()
-                        Button("Remove Splash Engine…") { confirmRemove = true }.disabled(installer.working || updater.updating)
+                    if SplashUpdate.install(of: runtime) == .nearloop {
+                        LabeledContent("On Disk", value: engineBytes > 0 ? ByteCountFormatter.string(fromByteCount: engineBytes, countStyle: .file) : "…")
+                        HStack {
+                            if installer.working, installer.step == "Removing…" { ProgressView().controlSize(.small); Text("Removing…").foregroundStyle(.secondary) }
+                            if let problem = installer.problem, !installer.working { Text(problem).foregroundStyle(.orange) }
+                            Spacer()
+                            Button("Remove Splash Engine…") { confirmRemove = true }.disabled(installer.working || updater.updating)
+                        }
                     }
-                }
-                if let notices = notices(runtime) {
-                    HStack {
-                        Text("Splash is open source under the Apache 2.0 licence.").foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Show Licence") { NSWorkspace.shared.activateFileViewerSelecting(notices) }
-                    }
-                }
-                if updater.families.isEmpty {
-                    Text("This Splash doesn’t run on this Mac, so its models aren’t offered.").foregroundStyle(.orange)
                 } else {
-                    ForEach(updater.families, id: \.name) { family in
-                        LabeledContent(family.name, value: shortTokens(family.context) + " context")
+                    LabeledContent("Splash", value: "Not installed")
+                    SplashInstallControls()
+                }
+            } header: {
+                Text("Splash")
+            } footer: {
+                Text(updater.runtime == nil
+                     ? "Splash is an optional second engine (github.com/\(SplashUpdate.repository)). Nearloop can install it for you from Splash’s own app download, signed by Splash’s developer and notarized by Apple, keeping only the engine, in Nearloop’s own folder. The Splash app or Homebrew’s splash work too, if you have one."
+                     : "Nearloop checks for a newer Splash when it opens and once a day. With Keep Splash Up to Date on, it installs by itself once no Splash model is loaded and the Splash app is closed, and Home says so; otherwise Home offers it. Update installs it the way this Splash was installed: the Splash app or Nearloop’s own engine from Splash’s release download, signed by its developer and checked against its published checksum; Homebrew’s with brew upgrade.")
+                    .foregroundStyle(.secondary)
+            }
+            if updater.runtime != nil {
+                Section {
+                    if updater.families.isEmpty {
+                        Text("This Splash doesn’t run on this Mac, so its models aren’t offered.").foregroundStyle(.orange)
+                    } else {
+                        ForEach(updater.families, id: \.name) { family in
+                            LabeledContent(family.name, value: shortTokens(family.context) + " context")
+                        }
+                    }
+                } header: {
+                    Text("Models Splash Runs")
+                } footer: {
+                    if !updater.families.isEmpty {
+                        Text("Download them in Discover › Splash; models installed with the Splash app or splash serve show in the Library too.")
+                            .foregroundStyle(.secondary)
                     }
                 }
-            } else {
-                LabeledContent("Splash", value: "Not installed")
-                SplashInstallControls()
             }
-        } header: {
-            Text("Splash")
-        } footer: {
-            Text(updater.runtime == nil
-                 ? "Splash is an optional second engine (github.com/incoai/splash). Nearloop can install its engine: it takes it from Splash's own app download, signed by Splash's developer and notarized by Apple, and keeps only the engine, in Nearloop's own folder. The Splash app or Homebrew's splash work too, if you have one."
-                 : "Models of these families run with Splash. Download them in Discover › Splash; ones installed with the Splash app or splash serve appear in the Library too. Nearloop asks GitHub for Splash's latest release when it opens and once a day. With Keep Splash Up to Date on, a newer Splash installs by itself when no Splash model is loaded, nothing else is running Splash and the Splash app is closed; Home says when it has. Otherwise Home offers it. Update installs it the way this Splash was installed: for the engine Nearloop installed, the engine in the release's app download, which must be signed by the same developer and notarized, switched to only once it starts (the older one is deleted, your models stay); for the app, the release's disk image, checked against the release's checksums and installed only if it is Splash, newer and signed by the same developer (the old copy goes to the Trash; a running Splash is quit and opened again); for Homebrew, brew upgrade.")
-                .foregroundStyle(.secondary)
         }
         .task {
             if !updater.looked { await updater.look() }
@@ -1079,7 +1122,7 @@ struct SplashEngineSection: View {
         }
     }
 
-    private func installName(_ runtime: Splash.Runtime) -> String {
+    static func installName(_ runtime: Splash.Runtime) -> String {
         switch SplashUpdate.install(of: runtime) {
         case .app: return "Splash app"
         case .homebrew: return "Homebrew"
@@ -1089,7 +1132,7 @@ struct SplashEngineSection: View {
     }
 
     /// Splash's licence and third-party notices, as the runtime ships them.
-    private func notices(_ runtime: Splash.Runtime) -> [URL]? {
+    static func notices(_ runtime: Splash.Runtime) -> [URL]? {
         let files = ["LICENSE", "THIRD_PARTY_NOTICES"].map { runtime.root.appendingPathComponent($0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
         return files.isEmpty ? nil : files

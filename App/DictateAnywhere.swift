@@ -840,10 +840,18 @@ struct DictationSettings: View {
                     Text("Your Coding Agent").tag(DictationInto.agent.rawValue)
                     Text("The App in Front").tag(DictationInto.front.rawValue)
                 }
+                LabeledContent("Accessibility Access") {
+                    if allowed {
+                        Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    } else {
+                        Button("Allow…") { Paster.askForAccess() }
+                    }
+                }
             } footer: {
-                Text(into == DictationInto.agent.rawValue
-                     ? "Into the coding agent you last typed in, of those started from Nearloop, even when its window is behind others. With none open, into the app in front."
-                     : "Into whichever app is in front when you press the shortcut, where its cursor is.")
+                Text((into == DictationInto.agent.rawValue
+                      ? "Into the coding agent you last typed in, of those started from Nearloop, even when its window is behind others; with none open, into the app in front."
+                      : "Into whichever app is in front when you press the shortcut, where its cursor is.")
+                     + " Coding agents started from Nearloop need no access. Other apps, such as a terminal you opened yourself, need Accessibility access (Privacy & Security › Accessibility); until it’s allowed, the words are copied for you to paste.")
             }
             Section {
                 LabeledContent("Speech Model") {
@@ -853,24 +861,9 @@ struct DictationSettings: View {
                             .popover(isPresented: $choosing, arrowEdge: .bottom) { SpeechModelChooser() }
                     }
                 }
-            } footer: {
-                Text("The same speech model as the mic button in Chat. Nothing you say leaves this Mac.")
-            }
-            Section {
-                LabeledContent("Type into Other Apps") {
-                    if allowed {
-                        Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    } else {
-                        Button("Allow…") { Paster.askForAccess() }
-                    }
-                }
-            } footer: {
-                Text("Coding agents started from Nearloop need nothing here. Typing into other apps, such as a terminal you opened yourself, is allowed by macOS only for apps you turn on in Privacy & Security › Accessibility; until then, the text is copied for you to paste.")
-            }
-            Section {
                 Toggle("Tidy Up with the Loaded Model", isOn: $tidyUp)
             } footer: {
-                Text("Filler words such as “um” and “uh” are always taken out of English. With Tidy Up, the model you have loaded also fixes misheard words and punctuation when you finish. It takes a moment longer, and is skipped when no model is loaded.")
+                Text("The same speech model as the mic button in Chat; nothing you say leaves this Mac. Filler words such as “um” and “uh” are always taken out of English. With Tidy Up, the loaded model also fixes misheard words and punctuation when you finish, which takes a moment longer; it’s skipped when no model is loaded.")
             }
         }
         .formStyle(.grouped)

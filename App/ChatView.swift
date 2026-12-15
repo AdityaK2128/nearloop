@@ -1264,45 +1264,59 @@ struct ChatSettings: View {
 
     var body: some View {
         Form {
-            Picker("Web Search", selection: $provider) {
-                ForEach(WebSearch.Provider.allCases) { Text($0.title).tag($0.rawValue) }
+            Section {
+                Picker("Search Engine", selection: $provider) {
+                    ForEach(WebSearch.Provider.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                switch WebSearch.Provider(rawValue: provider) ?? .duckduckgo {
+                case .duckduckgo:
+                    EmptyView()
+                case .brave:
+                    SecureField("API Key", text: $braveKey, prompt: Text("From api-dashboard.search.brave.com"))
+                        .onChange(of: braveKey) { _, key in Keychain.write("braveSearchKey", key.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                case .searxng:
+                    TextField("Server Address", text: $searxng, prompt: Text("http://localhost:8888"))
+                }
+            } footer: {
+                Text(providerNote)
             }
-            switch WebSearch.Provider(rawValue: provider) ?? .duckduckgo {
-            case .duckduckgo:
-                Text("Free, with no key: DuckDuckGo first; when it refuses, Wikipedia, then the open Mwmbl index. Pictures come from DuckDuckGo or Wikimedia Commons. An engine that refuses is skipped for 30 minutes. For the steadiest results, use Brave Search (its API has a free tier) or your own SearXNG.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            case .brave:
-                SecureField("API Key", text: $braveKey, prompt: Text("From api-dashboard.search.brave.com"))
-                    .onChange(of: braveKey) { _, key in Keychain.write("braveSearchKey", key.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                Text("Kept in your login keychain.").font(.caption).foregroundStyle(.secondary)
-            case .searxng:
-                TextField("Server Address", text: $searxng, prompt: Text("http://localhost:8888"))
-                Text("A SearXNG server with the JSON format turned on in its settings.yml.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Stepper("Results per Search: \(results)", value: $results, in: 1...10)
-            Picker("Page Length the Model Reads", selection: $pageCharacters) {
-                Text("Short (6,000 characters)").tag(6_000)
-                Text("Medium (12,000 characters)").tag(12_000)
-                Text("Long (24,000 characters)").tag(24_000)
-            }
-            HStack {
-                Button(testing ? "Searching…" : "Test Search") {
-                    testing = true
-                    Task {
-                        switch await WebSearch.search("Apple silicon") {
-                        case .success(let found): testResult = found.isEmpty ? "No results came back." : "Works: \(found.count) results."
-                        case .failure(let failure): testResult = failure.message
+            Section {
+                Stepper("Results per Search: \(results)", value: $results, in: 1...10)
+                Picker("Page Length the Model Reads", selection: $pageCharacters) {
+                    Text("Short (6,000 characters)").tag(6_000)
+                    Text("Medium (12,000 characters)").tag(12_000)
+                    Text("Long (24,000 characters)").tag(24_000)
+                }
+                HStack {
+                    Button(testing ? "Searching…" : "Test Search") {
+                        testing = true
+                        Task {
+                            switch await WebSearch.search("Apple silicon") {
+                            case .success(let found): testResult = found.isEmpty ? "No results came back." : "Works: \(found.count) results."
+                            case .failure(let failure): testResult = failure.message
+                            }
+                            testing = false
                         }
-                        testing = false
-                    }
-                }.disabled(testing)
-                Text(testResult).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }.disabled(testing)
+                    Text(testResult).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            } footer: {
+                Text("Searches and pages are fetched by Nearloop, not the model; only the search words leave this Mac. Pages on this Mac or a private network are never read. The web search design follows oMLX’s, under the Apache License 2.0.")
             }
-            Text("Searches and pages are fetched by Nearloop, not the model; only the search words leave this Mac. Pages on this Mac or a private network are never read. The web search design follows oMLX’s, under the Apache License 2.0.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .formStyle(.grouped)
+    }
+
+    /// What the chosen search engine is, or what it needs.
+    private var providerNote: String {
+        switch WebSearch.Provider(rawValue: provider) ?? .duckduckgo {
+        case .duckduckgo:
+            return "Free, with no key: DuckDuckGo first; when it refuses, Wikipedia, then the open Mwmbl index. Pictures come from DuckDuckGo or Wikimedia Commons. An engine that refuses is skipped for 30 minutes. For the steadiest results, use Brave Search (its API has a free tier) or your own SearXNG."
+        case .brave:
+            return "Brave Search’s API key is kept in your login keychain."
+        case .searxng:
+            return "A SearXNG server with the JSON format turned on in its settings.yml."
+        }
     }
 }
 

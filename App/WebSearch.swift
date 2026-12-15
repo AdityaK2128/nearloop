@@ -12,7 +12,7 @@ enum WebSearch {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .duckduckgo: return "No Key Needed"
+            case .duckduckgo: return "DuckDuckGo · No Key"
             case .brave: return "Brave Search"
             case .searxng: return "SearXNG"
             }
