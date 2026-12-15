@@ -225,6 +225,9 @@ struct SplashSection: View {
     /// Trending uncensored builds of the models Splash suggests (`Uncensored.splash`).
     @State private var uncensored: [(name: String, variants: [Splash.Suggestion])] = []
     @State private var lookingForUncensored = false
+    /// The oQh builds this Splash runs (`SplashOQh`), and what its engine reads of oQh.
+    @State private var oqh: [SplashOQh.Build] = []
+    @State private var oqhSupport: SplashOQh.Support?
 
     /// Names in the order Splash lists them, each with its variants.
     private var groups: [(name: String, variants: [Splash.Suggestion])] {
@@ -284,6 +287,7 @@ struct SplashSection: View {
                         }
                     }
                 }
+                if let oqhSupport, !oqh.isEmpty { SplashOQhSection(builds: oqh, support: oqhSupport, version: runtime!.version) }
                 byID
                 Text("Splash keeps its models in \((Splash.library as NSString).abbreviatingWithTildeInPath), with their files in \(SplashMover.short(SplashStorage.current)) (Settings › Storage). Downloaded models appear in Library › Splash.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -300,6 +304,11 @@ struct SplashSection: View {
         }.value
         (runtime, runs, suggestions) = found
         checked = true
+        if runs, let runtime, oqh.isEmpty {
+            let (support, served) = await Task.detached { (SplashOQh.support(of: runtime), Array(Splash.families(of: runtime).keys)) }.value
+            oqhSupport = support
+            if let support { oqh = await SplashOQh.builds(support: support, served: served) }
+        }
         if runs, !suggestions.isEmpty, uncensored.isEmpty {
             lookingForUncensored = true
             uncensored = await Uncensored.splash(suggestions)
@@ -324,7 +333,7 @@ struct SplashSection: View {
 
     /// Downloads of models not on Splash's list, started by ID: shown here, since no card shows them.
     private var others: [String] {
-        let listed = Set((suggestions + uncensored.flatMap(\.variants)).map(\.id))
+        let listed = Set((suggestions + uncensored.flatMap(\.variants)).map(\.id) + oqh.map(\.id))
         return downloads.jobs.keys.filter { !listed.contains($0) && downloads.jobs[$0]?.state != .finished }.sorted()
     }
 
@@ -476,7 +485,7 @@ private struct SplashModelCard: View {
 }
 
 /// Download, Pause, Resume or Retry for a Splash model not yet installed.
-private struct SplashDownloadAction: View {
+struct SplashDownloadAction: View {
     let model: String
     let estimateGB: Int
     /// Installed once, with files that have gone since.
@@ -546,7 +555,7 @@ private struct SplashInstalledAction: View {
     }
 }
 
-private struct SplashProgress: View {
+struct SplashProgress: View {
     let job: SplashDownloads.Job
 
     var body: some View {

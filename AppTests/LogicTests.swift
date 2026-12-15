@@ -18,6 +18,19 @@ enum LogicTests {
         }
     }
 
+    /// Reads the installed Splash's engine and the Hub (NEARLOOP_TEST_OQH_LIVE=1): the oQh builds Discover › Splash lists.
+    static let oqhLive: [Test] = ProcessInfo.processInfo.environment["NEARLOOP_TEST_OQH_LIVE"] == "1" ? [
+        Test(name: "splash oQh (live): the installed Splash's engine and the Hub give the builds it runs", timeout: 120) {
+            guard let runtime = Splash.findRuntime() else { throw TestFailure(description: "no Splash installed") }
+            let support = SplashOQh.support(of: runtime)
+            print("    engine \(runtime.version) at \(runtime.root.path): \(String(describing: support))")
+            guard let support else { throw TestFailure(description: "engine reads no oQh") }
+            let builds = await SplashOQh.builds(support: support, served: Array(Splash.families(of: runtime).keys))
+            for build in builds { print(String(format: "    %@  %@  %.1f GB  %d downloads", build.id, build.family, Double(build.bytes) / 1e9, build.downloads)) }
+            try expect(!builds.isEmpty, "some builds")
+        },
+    ] : []
+
     static let all: [Test] = [
         Test(name: "new on Hugging Face: each model once by its most trending build, new Qwens only, uncensored left out") {
             func row(_ id: String, type: String = "qwen4_moe", days: Double = 3, relation: String? = "quantized", base: String? = "Qwen/Big", tags: [String] = ["mlx"]) throws -> HuggingFace.Model {
@@ -46,6 +59,17 @@ enum LogicTests {
             var oqh = plain
             oqh["omlx_oqh"] = ["version": 2, "tensors": ["language_model.model.layers.0.mlp.shared_expert.down_proj": ["code": "t6"]]]
             try expectEqual(ModelScanner.quantizationError(oqh), ModelScanner.oqhProblem, "the oQh manifest is what decides")
+        },
+        Test(name: "splash oQh: the version and models are read from the engine's own messages, and builds matched to a family") {
+            func engine(_ text: String) -> Data { Data(("\0junk\0" + text + "\0more\0").utf8) }
+            try expectEqual(SplashOQh.support(in: engine("unsupported oQh version; Splash reads omlx_oqh version 2\0oQh version 2 requires Qwen4-35B-A3B")),
+                            SplashOQh.Support(version: 2, families: ["Qwen4-35B-A3B"]), "version and model")
+            try expectEqual(SplashOQh.support(in: engine("Splash reads omlx_oqh version 3")), SplashOQh.Support(version: 3, families: []), "no model named: any it serves")
+            try expectEqual(SplashOQh.support(in: engine("no oQh here")), nil, "an engine without oQh")
+            let families = ["Qwen3.6-35B-A3B", "Qwen4-35B-A3B", "Inkling-2-Mini"]
+            try expectEqual(SplashOQh.family(of: "Jundot/Qwen4-35B-A3B-oQ3h-mtp", base: "Qwen/Qwen4-35B-A3B", among: families), "Qwen4-35B-A3B", "by its source model")
+            try expectEqual(SplashOQh.family(of: "someone/Tuned-oQ4h", base: "nokeepai/Qwen4-35B-A3B-Unbound", among: families), "Qwen4-35B-A3B", "a fine-tune by its source's name")
+            try expectEqual(SplashOQh.family(of: "Jundot/GLM-5.3-Flash-oQ4h-mtp", base: "zai-org/GLM-5.3-Flash", among: families), nil, "a model Splash doesn't serve")
         },
         Test(name: "library: changing the data location keeps the old models listed, and going back lists none twice") {
             let a = "/Users/me/.cache/kapitsa/models", b = "/Volumes/Fast/kapitsa/models", extra = "/Users/me/Models"
