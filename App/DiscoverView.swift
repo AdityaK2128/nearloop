@@ -41,6 +41,7 @@ struct DiscoverView: View {
             }
         }
         .task { await store.loadCatalogDetails() }
+        .readsSplashTopPick()
     }
 }
 

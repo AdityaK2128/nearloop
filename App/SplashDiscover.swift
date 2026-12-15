@@ -630,17 +630,28 @@ final class SplashTopPick: ObservableObject {
 struct RecommendedForMac: View {
     @ObservedObject var store = AppStore.shared
     @ObservedObject var splash = SplashTopPick.shared
-    @ObservedObject private var installer = SplashEngineInstaller.shared
 
     var body: some View {
-        Group {
-            if let pick = splash.pick {
-                SplashRecommendedCard(pick: pick)
-            } else if splash.checked, let pick = store.recommended, let family = store.catalog.first(where: { $0.id == pick.family }) {
-                RecommendedCard(family: family, variant: pick)
-            }
+        if let pick = splash.pick {
+            SplashRecommendedCard(pick: pick)
+        } else if splash.checked, let pick = store.recommended, let family = store.catalog.first(where: { $0.id == pick.family }) {
+            RecommendedCard(family: family, variant: pick)
         }
-        .task(id: installer.changes) { await splash.refresh() }
+    }
+}
+
+extension View {
+    /// Reads Splash's top pick for `RecommendedForMac`, again whenever Splash is installed or updated. On the page
+    /// rather than the card, which is empty until it is read (and an empty view runs no task).
+    func readsSplashTopPick() -> some View {
+        modifier(SplashTopPickReader())
+    }
+}
+
+private struct SplashTopPickReader: ViewModifier {
+    @ObservedObject private var installer = SplashEngineInstaller.shared
+    func body(content: Content) -> some View {
+        content.task(id: installer.changes) { await SplashTopPick.shared.refresh() }
     }
 }
 

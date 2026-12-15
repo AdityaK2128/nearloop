@@ -37,6 +37,7 @@ struct HomeView: View {
                 }.fixedSize(horizontal: false, vertical: true)
             }
         }
+        .readsSplashTopPick()
     }
 
     /// The installed agents; until one is, the first four to set up.
