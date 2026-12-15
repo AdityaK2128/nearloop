@@ -100,6 +100,12 @@ extension Prefs {
         set { defaults.set(newValue, forKey: "splashCacheSettings") }
     }
 
+    /// Where the Splash app was last seen (`Splash.apps`), so an update that swaps it doesn't make it disappear.
+    static var splashAppPath: String? {
+        get { defaults.string(forKey: "splashAppPath") }
+        set { defaults.set(newValue, forKey: "splashAppPath") }
+    }
+
     /// The prompt cache folder Splash keeps for each model, by model path, as Nearloop saw Splash hold it while serving
     /// the model: Splash names the folders by a hash. Caches keeps a model's folder while the model loads.
     static var splashCacheFolders: [String: String] {

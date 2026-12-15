@@ -196,6 +196,11 @@ enum SplashUpdate {
             if let trashed = trashed as URL? { try? FileManager.default.moveItem(at: trashed, to: app) }
             throw error
         }
+        // Launch Services' record of the app followed the old copy to the Bin: the new one is made known at once, or
+        // until Splash is next opened it would look as if there were no Splash app (and an older Splash, Homebrew's
+        // say, would be taken for the one in use).
+        LSRegisterURL(app as CFURL, true)
+        Prefs.splashAppPath = app.standardizedFileURL.path
         if !running.isEmpty {
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = false

@@ -59,6 +59,27 @@ enum SplashUpdateTests {
                             .homebrew(brew: brew, formula: "splash"))
             try expectEqual(SplashUpdate.install(of: Splash.Runtime(root: root, version: "1.0")), .other)
         },
+        Test(name: "splash update: the Splash app stays found while Launch Services loses it after an update, never from the Bin") {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-apps-\(UUID().uuidString.prefix(8))")
+            defer {
+                try? FileManager.default.removeItem(at: root)
+                Prefs.defaults.removeObject(forKey: "splashAppPath")
+            }
+            func app(_ path: String, id: String = "ai.inco.splash") throws -> URL {
+                let app = root.appendingPathComponent(path)
+                try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+                try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id], format: .xml, options: 0)
+                    .write(to: app.appendingPathComponent("Contents/Info.plist"))
+                return app
+            }
+            let splash = try app("Applications/Splash.app"), binned = try app(".Trash/Splash.app"), other = try app("Applications/Other.app", id: "com.example.other")
+            try expectEqual(Splash.apps(listed: [splash, other]).map(\.path), [splash.path], "only Splash")
+            try expectEqual(Prefs.splashAppPath, splash.standardizedFileURL.path, "remembered")
+            try expectEqual(Splash.apps(listed: []).map(\.path), [splash.standardizedFileURL.path], "Launch Services lost it: still found")
+            try expectEqual(Splash.apps(listed: [binned], remembered: nil), [], "the old copy in the Bin isn't Splash in use")
+            try FileManager.default.removeItem(at: splash)
+            try expectEqual(Splash.apps(listed: []), [], "an app since deleted isn't found")
+        },
         Test(name: "splash update: an app that isn't Splash, or isn't newer, is refused before its signature is read") {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-splash-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: root) }

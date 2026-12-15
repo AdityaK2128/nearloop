@@ -42,7 +42,7 @@ enum Splash {
     /// The runtime folder inside the app, Homebrew's beside its `splash` command, and the engine Nearloop installed
     /// (`SplashInstall`, by its version folder, so what runs from it is found by that path): each holds python/ and install/.
     private static func runtimeFolders() -> [URL] {
-        var folders = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: appIdentifier)
+        var folders = apps(listed: NSWorkspace.shared.urlsForApplications(withBundleIdentifier: appIdentifier))
             .map { $0.appendingPathComponent(appRuntime) }
         for folder in ["/opt/homebrew/bin", "/usr/local/bin"] + Kapitsa.loginPath.split(separator: ":").map(String.init) {
             let command = URL(fileURLWithPath: folder).appendingPathComponent("splash")
@@ -52,6 +52,26 @@ enum Splash {
         }
         if let own = SplashInstall.installed { folders.append(own) }
         return folders
+    }
+
+    /// The Splash apps on this Mac: those Launch Services lists, and the one Nearloop last saw there, which Launch
+    /// Services can briefly lose track of when an update swaps the app (the old copy's record follows it to the Bin).
+    /// Each one found is remembered for the next look.
+    static func apps(listed: [URL], remembered: String? = Prefs.splashAppPath) -> [URL] {
+        var apps = listed.filter { isSplashApp($0) }
+        if let remembered, !apps.contains(where: { $0.standardizedFileURL.path == remembered }), isSplashApp(URL(fileURLWithPath: remembered)) {
+            apps.append(URL(fileURLWithPath: remembered))
+        }
+        if let first = apps.first, first.standardizedFileURL.path != remembered { Prefs.splashAppPath = first.standardizedFileURL.path }
+        return apps
+    }
+
+    /// Whether `app` is a Splash app, not in the Bin.
+    static func isSplashApp(_ app: URL) -> Bool {
+        let path = app.standardizedFileURL.path
+        guard !path.contains("/.Trash/"),
+              let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any] else { return false }
+        return info["CFBundleIdentifier"] as? String == appIdentifier
     }
 
     static func runtime(at root: URL) -> Runtime? {
