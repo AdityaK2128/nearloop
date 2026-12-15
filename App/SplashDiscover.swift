@@ -599,3 +599,90 @@ extension SplashDownloads.Job {
 extension SplashDownloads.State {
     var isFailure: Bool { if case .failed = self { return true }; return false }
 }
+
+/// Splash's top pick for this Mac, for "Recommended for Your Mac": the first name on the installed Splash's own list,
+/// by its variant meant for this Mac's memory (`Splash.pick`). Nil when Splash isn't installed, can't run here, or
+/// none of that name's variants fits. Read once per Splash install (its family report runs a process).
+@MainActor
+final class SplashTopPick: ObservableObject {
+    static let shared = SplashTopPick()
+    @Published private(set) var pick: Splash.Suggestion?
+    /// Known, so the card doesn't switch from Kapitsa's pick to Splash's under the reader.
+    @Published private(set) var checked = false
+    private var readFor = -1
+
+    func refresh() async {
+        let changes = SplashEngineInstaller.shared.changes
+        guard readFor != changes else { return }
+        readFor = changes
+        pick = await Task.detached { () -> Splash.Suggestion? in
+            guard let runtime = Splash.runtime ?? Splash.findRuntime(), !Splash.families(of: runtime).isEmpty else { return nil }
+            let list = Splash.suggestions(of: runtime)
+            guard let name = list.first?.name else { return nil }
+            return Splash.pick(list.filter { $0.name == name })
+        }.value
+        checked = true
+    }
+}
+
+/// "Recommended for Your Mac": Splash's top pick when Splash is installed and it fits this Mac, else the pick from
+/// Kapitsa's catalog (`AppStore.recommended`).
+struct RecommendedForMac: View {
+    @ObservedObject var store = AppStore.shared
+    @ObservedObject var splash = SplashTopPick.shared
+    @ObservedObject private var installer = SplashEngineInstaller.shared
+
+    var body: some View {
+        Group {
+            if let pick = splash.pick {
+                SplashRecommendedCard(pick: pick)
+            } else if splash.checked, let pick = store.recommended, let family = store.catalog.first(where: { $0.id == pick.family }) {
+                RecommendedCard(family: family, variant: pick)
+            }
+        }
+        .task(id: installer.changes) { await splash.refresh() }
+    }
+}
+
+private struct SplashRecommendedCard: View {
+    let pick: Splash.Suggestion
+    @ObservedObject var store = AppStore.shared
+    @ObservedObject var downloads = SplashDownloads.shared
+
+    /// A build of the pick already here, the pick's own variant first: Load it rather than download another.
+    private var installed: LocalModel? {
+        let builds = store.models.filter { $0.engine == .splash && $0.status != .incomplete && $0.architecture == pick.name }
+        return builds.first { $0.engineModel == pick.id } ?? builds.sorted { $0.engineModel < $1.engineModel }.first
+    }
+
+    var body: some View {
+        let here = installed
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 18) {
+                Image(systemName: "star.fill").font(.title2).foregroundStyle(.yellow)
+                    .frame(width: 48, height: 48).background(Circle().fill(Color.yellow.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Recommended for Your Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(pick.name).font(.title3.weight(.semibold))
+                        if let here {
+                            Text(Splash.Suggestion(id: here.engineModel, name: pick.name, memoryGB: 0, downloadGB: 0, about: "").variant)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("\(pick.variant) · \(pick.downloadGB) GB download").foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Badge(text: "Splash")
+                    }
+                    Text("\(pick.about.isEmpty ? "" : pick.about + " · ")Splash’s top pick, run by Splash").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 16)
+                if let here {
+                    SplashInstalledAction(model: here.engineModel)
+                } else {
+                    SplashDownloadAction(model: pick.id, estimateGB: pick.downloadGB).controlSize(.large)
+                }
+            }
+            if here == nil, let job = downloads.jobs[pick.id] { SplashProgress(job: job) }
+        }.card(padding: 22)
+    }
+}

@@ -305,10 +305,11 @@ enum HuggingFace {
     /// each model once, by its most trending build that `fits`, so one model's many sizes, or one uploader's, can't
     /// fill the list, and a model shows only when this Mac can hold a build of it. Uncensored builds are left to
     /// their own list, and oQh builds out, since Kapitsa can't read them.
-    static func newModels(_ found: [Model], since: Date, limit: Int, fits: (Model) async -> Bool) async -> [Model] {
+    static func newModels(_ found: [Model], since: Date, limit: Int, runs: (String) -> Bool = Kapitsa.runs,
+                          fits: (Model) async -> Bool) async -> [Model] {
         var seen = Set<String>(), picked: [Model] = []
         for model in found where picked.count < limit {
-            guard let type = model.config?.modelType, ModelScanner.isQwen(type), let created = model.created, created > since,
+            guard let type = model.config?.modelType, ModelScanner.isQwen(type), runs(type), let created = model.created, created > since,
                   !Uncensored.terms.contains(where: { model.id.lowercased().contains($0) }), !model.isOQh,
                   !seen.contains(model.model.lowercased()), await fits(model) else { continue }
             seen.insert(model.model.lowercased())

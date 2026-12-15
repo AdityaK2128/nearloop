@@ -303,12 +303,12 @@ final class AppStore: ObservableObject {
         catalogTypes = Set(repos.compactMap { known[$0] }.map(ModelScanner.familyType))
     }
 
-    /// Whether Kapitsa can download a Hugging Face model of this type: an MLX upload of Qwen 3.5 or later from any repository
-    /// (Kapitsa's own check takes them all), another family when the engine's catalog has it (a text-only conversion
-    /// counts with its family). Until the catalog's types are known (first run, offline), only the Qwen family counts.
+    /// Whether Kapitsa can download a Hugging Face model of this type: one of the types the engine says it runs
+    /// (`Kapitsa.runs`), from any repository, or another family when the engine's catalog has it (a text-only
+    /// conversion counts with its family).
     func compatible(_ modelType: String?) -> Bool {
         guard let modelType else { return false }
-        return ModelScanner.isQwen(modelType) || catalogTypes.contains(ModelScanner.familyType(modelType))
+        return Kapitsa.runs(modelType) || catalogTypes.contains(ModelScanner.familyType(modelType))
     }
 
     /// The catalog variant `kapitsa pull <repo>` takes for one of the catalog's repositories: Kapitsa downloads it as

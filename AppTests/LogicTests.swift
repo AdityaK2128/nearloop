@@ -36,6 +36,18 @@ enum LogicTests {
     ] : []
 
     static let all: [Test] = [
+        Test(name: "kapitsa: the model types it runs come from its own message, not from the Qwen version") {
+            let engine = Data(("<div>Ask anything. Kapitsa runs the model on this Mac.</div>\u{0}"
+                + "Kapitsa runs the Qwen3.5 family (Qwen3.5, 3.6 and 3.8: qwen3_5, qwen3_5_moe), Qwen3.8-Flash-Next (qwen4_exp), NVIDIA's Nemotron-H (nemotron_h: Nemotron Nano, Nemotron 3.5), Nemotron Labs Dory (dory), Recursive's Flint (flint), DiffuSpace's Clover (clover_moe) and Thinking Machines' Inkling-2 (inkling2_loop).\u{0}"
+                + "is Qwen3-Next, the model before Qwen3.5; Kapitsa runs the Qwen3.5 family (Qwen3.5, Qwen3.6, Qwen3.8).\u{0}").utf8)
+            try expectEqual(Kapitsa.runnableTypes(in: engine),
+                            ["qwen3_5", "qwen3_5_moe", "qwen4_exp", "nemotron_h", "dory", "flint", "clover_moe", "inkling2_loop"],
+                            "every bracketed type, from whichever place names them")
+            try expectEqual(Kapitsa.runnableTypes(in: Data("Kapitsa runs the model on this Mac.".utf8)), nil, "no types named: no list")
+            if let types = Kapitsa.runnableTypes {
+                try expect(!types.contains("qwen4_moe") && types.contains("qwen3_5_moe"), "the bundled engine: Qwen3.5-family yes, Qwen4-35B-A3B no")
+            }
+        },
         Test(name: "splash oQh: memory from the weights kept in memory, measured against Splash's own MLX build") {
             try expect(SplashOQh.streamed("language_model.model.layers.1.ple.ple_embedding.ngram_embedding.shards.0.weight"), "an MLX build's n-gram table streams")
             try expect(SplashOQh.streamed("per_layer_token_embd.weight"), "a GGUF's streams")
@@ -82,12 +94,12 @@ enum LogicTests {
                          try row("four/Old-4bit", days: 60, base: "four/Old"), try row("five/Other-4bit", type: "llama", base: "five/Other"),
                          try row("six/Fork", relation: "finetune"), try row("seven/Plain", base: nil), try row("eight/More", base: "eight/More-src")]
             let since = Date().addingTimeInterval(-30 * 86_400)
-            var pick = await HuggingFace.newModels(found, since: since, limit: 6) { _ in true }
+            var pick = await HuggingFace.newModels(found, since: since, limit: 6, runs: { _ in true }) { _ in true }
             try expectEqual(pick.map(\.id), ["one/Big-3bit", "one/Tuned-4bit", "six/Fork", "seven/Plain", "eight/More"],
                             "builds of one model (any case) show once; old, other families, uncensored and oQh builds are left out; a fine-tune is its own model")
-            pick = await HuggingFace.newModels(found, since: since, limit: 2) { _ in true }
+            pick = await HuggingFace.newModels(found, since: since, limit: 2, runs: { _ in true }) { _ in true }
             try expectEqual(pick.map(\.id), ["one/Big-3bit", "one/Tuned-4bit"], "stops at the limit")
-            pick = await HuggingFace.newModels(found, since: since, limit: 6) { !["one/Big-3bit", "one/Big-4bit", "one/Tuned-4bit"].contains($0.id) }
+            pick = await HuggingFace.newModels(found, since: since, limit: 6, runs: { _ in true }) { !["one/Big-3bit", "one/Big-4bit", "one/Tuned-4bit"].contains($0.id) }
             try expectEqual(pick.map(\.id), ["two/Big-8bit", "six/Fork", "seven/Plain", "eight/More"],
                             "a model shows by its most trending build that fits; a model with none that fits is left out")
         },

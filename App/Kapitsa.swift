@@ -247,6 +247,58 @@ enum Prefs {
 enum Kapitsa {
     struct Failure: LocalizedError { let errorDescription: String? }
 
+    /// The model types the engine in use says it runs, read from its own message ("Kapitsa runs the Qwen3.5 family
+    /// (Qwen3.5, 3.6 and 3.8: qwen3_5, qwen3_5_moe), Qwen3.8-Flash-Next (qwen4_exp), …"), once per engine file. Nil
+    /// when the engine carries no such message, and then `ModelScanner.isQwen` stands in.
+    static var runnableTypes: Set<String>? {
+        guard let binary else { return nil }
+        let stamp = ((try? binary.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0)
+        let key = "\(binary.path)@\(stamp)"
+        if let known = typesLock.withLock({ knownTypes[key] }) { return known }
+        let found = (try? Data(contentsOf: binary, options: .alwaysMapped)).flatMap(runnableTypes(in:))
+        typesLock.withLock { knownTypes[key] = .some(found) }
+        return found
+    }
+
+    private static let typesLock = NSLock()
+    nonisolated(unsafe) private static var knownTypes: [String: Set<String>?] = [:]
+
+    /// The types in an engine's message: in each bracket, the names written like a model type (lowercase, with
+    /// underscores). The engine says "Kapitsa runs the" in other places too (its chat page, other errors); those name
+    /// no types, so every place is read and what they name is put together.
+    static func runnableTypes(in engine: Data) -> Set<String>? {
+        var types = Set<String>()
+        let marker = Data("Kapitsa runs the ".utf8)
+        var from = engine.startIndex
+        while let start = engine.range(of: marker, in: from..<engine.endIndex) {
+            let end = engine[start.upperBound...].firstIndex { $0 == 0 || $0 == 10 } ?? engine.endIndex
+            types.formUnion(typeNames(in: String(decoding: engine[start.upperBound..<end], as: UTF8.self)))
+            from = start.upperBound
+        }
+        return types.isEmpty ? nil : types
+    }
+
+    private static func typeNames(in sentence: String) -> Set<String> {
+        var types = Set<String>()
+        let bracket = try! NSRegularExpression(pattern: #"\(([^()]*)\)"#)
+        for match in bracket.matches(in: sentence, range: NSRange(sentence.startIndex..., in: sentence)) {
+            let inside = String(sentence[Range(match.range(at: 1), in: sentence)!])
+            // "Qwen3.5, 3.6 and 3.8: qwen3_5, qwen3_5_moe" names the types after the colon; "nemotron_h: Nemotron Nano"
+            // before it. Either way the types are the parts written like one.
+            for part in inside.split(whereSeparator: { ",:".contains($0) }) {
+                let name = part.trimmingCharacters(in: .whitespaces)
+                if name.range(of: #"^[a-z][a-z0-9]*(_[a-z0-9]+)*$"#, options: .regularExpression) != nil { types.insert(name) }
+            }
+        }
+        return types
+    }
+
+    /// Whether the engine in use runs a model of this type (its `_text` form counts as the type).
+    static func runs(_ type: String) -> Bool {
+        guard let types = runnableTypes else { return ModelScanner.isQwen(type) }
+        return types.contains(ModelScanner.familyType(type))
+    }
+
     /// The kapitsa chosen in Settings › Engine (one installed with Homebrew, or built by the user), as long as it is
     /// usable; else the copy bundled in Contents/MacOS; else KAPITSA_BIN or an installed one (development builds).
     static var binary: URL? {

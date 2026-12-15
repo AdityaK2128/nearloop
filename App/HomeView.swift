@@ -631,9 +631,8 @@ private struct GetStarted: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SectionHeader(title: "Get Started", detail: "Download a recommended model or add an existing model folder.")
-            if let pick = store.recommended, let family = store.catalog.first(where: { $0.id == pick.family }) {
-                RecommendedCard(family: family, variant: pick)
-            } else if let error = store.catalogError {
+            RecommendedForMac()
+            if store.recommended == nil, let error = store.catalogError {
                 Text(error).foregroundStyle(.red)
             }
             HStack(spacing: 10) {

@@ -137,9 +137,7 @@ private struct CatalogSection: View {
                 ProgressView("Loading catalog…").frame(maxWidth: .infinity).padding(40)
             }
             if let best = store.bestForAgents { BestForAgentsCard(model: best.model, result: best.result) }
-            if let pick = store.recommended, let family = store.catalog.first(where: { $0.id == pick.family }) {
-                RecommendedCard(family: family, variant: pick)
-            }
+            RecommendedForMac()
             if !newOnHub.isEmpty { NewOnHub(models: newOnHub) }
             if !shownUncensored.isEmpty { UncensoredOnHub(models: shownUncensored) }
             if !store.catalog.isEmpty {
@@ -638,7 +636,9 @@ private struct HuggingFaceRow: View {
                     if details == nil { details = HuggingFace.Details(bytes: 0, problem: "Repository unavailable.") }
                     checking = false
                 }
-            }.disabled(checking || !compatible).help("Checks size and compatibility before downloading")
+            }.disabled(checking || !compatible)
+            .help(compatible ? "Checks size and compatibility before downloading"
+                  : "Kapitsa doesn’t run \(model.modelType ?? "this kind of") models. If Splash serves this model, download it in Discover › Splash › Another Model, which checks it first.")
     }
 }
 
