@@ -25,13 +25,27 @@ enum LogicTests {
             let support = SplashOQh.support(of: runtime)
             print("    engine \(runtime.version) at \(runtime.root.path): \(String(describing: support))")
             guard let support else { throw TestFailure(description: "engine reads no oQh") }
-            let builds = await SplashOQh.builds(support: support, served: Array(Splash.families(of: runtime).keys))
-            for build in builds { print(String(format: "    %@  %@  %.1f GB  %d downloads", build.id, build.family, Double(build.bytes) / 1e9, build.downloads)) }
+            let builds = await SplashOQh.builds(support: support, served: Array(Splash.families(of: runtime).keys), suggestions: Splash.suggestions(of: runtime))
+            for build in builds {
+                print(String(format: "    %@  %@  %.1f GB download  %.1f GB in memory  needs %d GB  %d downloads", build.id, build.family,
+                             Double(build.bytes) / 1e9, Double(build.resident) / 1e9, build.memoryGB, build.downloads))
+            }
             try expect(!builds.isEmpty, "some builds")
+            try expect(builds.allSatisfy { $0.memoryGB > 0 && $0.resident > 0 && $0.resident < $0.bytes }, "each build's memory read from its file headers")
         },
     ] : []
 
     static let all: [Test] = [
+        Test(name: "splash oQh: memory from the weights kept in memory, measured against Splash's own MLX build") {
+            try expect(SplashOQh.streamed("language_model.model.layers.1.ple.ple_embedding.ngram_embedding.shards.0.weight"), "an MLX build's n-gram table streams")
+            try expect(SplashOQh.streamed("per_layer_token_embd.weight"), "a GGUF's streams")
+            try expect(!SplashOQh.streamed("language_model.model.layers.1.mlp.switch_mlp.down_proj.weight"), "experts aren't the table")
+            let anchor = (memoryGB: 24, resident: Int64(20_700_000_000))
+            try expectEqual(SplashOQh.memoryGB(resident: 18_200_000_000, anchor: anchor), 22, "fewer bytes in memory than the anchor, less memory")
+            try expectEqual(SplashOQh.memoryGB(resident: 30_600_000_000, anchor: anchor), 36)
+            try expectEqual(SplashOQh.memoryGB(resident: 20_400_000_000, anchor: nil), 24, "without an anchor, the tight share of memory")
+            try expectEqual(SplashOQh.memoryGB(resident: 0, anchor: anchor), 0, "unread files: no figure")
+        },
         Test(name: "downloads: time left from the last minute's speed, said in words") {
             var speed = Throughput()
             speed.record(0, at: 100)

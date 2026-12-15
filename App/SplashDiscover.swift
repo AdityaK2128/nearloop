@@ -311,7 +311,7 @@ struct SplashSection: View {
         if runs, let runtime, oqh.isEmpty {
             let (support, served) = await Task.detached { (SplashOQh.support(of: runtime), Array(Splash.families(of: runtime).keys)) }.value
             oqhSupport = support
-            if let support { oqh = await SplashOQh.builds(support: support, served: served) }
+            if let support { oqh = await SplashOQh.builds(support: support, served: served, suggestions: suggestions) }
         }
         if runs, !suggestions.isEmpty, uncensored.isEmpty {
             lookingForUncensored = true
@@ -522,7 +522,8 @@ struct SplashDownloadAction: View {
 }
 
 /// An installed Splash model: Load it, or remove it.
-private struct SplashInstalledAction: View {
+/// An installed Splash model's row: Installed, Load (at the context last chosen for it) and Remove.
+struct SplashInstalledAction: View {
     let model: String
     @ObservedObject var store = AppStore.shared
     @ObservedObject var server = ServerController.shared
@@ -536,6 +537,11 @@ private struct SplashInstalledAction: View {
     var body: some View {
         HStack(spacing: 8) {
             Label("Installed", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green).labelStyle(.titleAndIcon)
+            if let row, row.status != .incomplete {
+                Button(serving ? "Loaded" : "Load") { store.load(row, context: Prefs.context(for: row)) }
+                    .disabled(serving || !server.canLoad)
+                    .help(serving ? "It’s the model loaded now." : "Load it with Splash, at the context it last loaded with.")
+            }
             if downloads.removing.contains(model) {
                 ProgressView().controlSize(.small)
             } else {
