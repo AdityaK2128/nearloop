@@ -121,7 +121,7 @@ struct SplashOQhSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             SectionHeader(title: "oQh Builds",
-                          detail: "oMLX’s trellis-packed builds of \(families), which Splash \(version) runs as they are · most trending first")
+                          detail: "oMLX’s trellis-packed builds of \(families), which Splash \(version) runs")
             LazyVStack(spacing: 10) {
                 ForEach(builds) { build in row(build) }
             }
