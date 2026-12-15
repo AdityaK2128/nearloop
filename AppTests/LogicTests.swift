@@ -20,25 +20,32 @@ enum LogicTests {
 
     static let all: [Test] = [
         Test(name: "new on Hugging Face: each model once by its most trending build, new Qwens only, uncensored left out") {
-            func row(_ id: String, type: String = "qwen4_moe", days: Double = 3, relation: String? = "quantized", base: String? = "Qwen/Big") throws -> HuggingFace.Model {
-                var object: [String: Any] = ["id": id, "config": ["model_type": type],
+            func row(_ id: String, type: String = "qwen4_moe", days: Double = 3, relation: String? = "quantized", base: String? = "Qwen/Big", tags: [String] = ["mlx"]) throws -> HuggingFace.Model {
+                var object: [String: Any] = ["id": id, "config": ["model_type": type], "tags": tags,
                                              "createdAt": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-days * 86_400))]
                 if let base { object["baseModels"] = ["relation": relation as Any, "models": [["id": base]]] }
                 return try JSONDecoder().decode(HuggingFace.Model.self, from: JSONSerialization.data(withJSONObject: object))
             }
-            let found = [try row("one/Big-3bit"), try row("one/Big-4bit"), try row("two/Big-8bit", base: "qwen/big"),
+            let found = [try row("zero/Big-oQ3h", tags: ["mlx", "oq", "oqh"]), try row("zero/Other-oQ3h", base: "zero/Other", tags: ["mlx", "oqh"]), try row("one/Big-3bit"), try row("one/Big-4bit"), try row("two/Big-8bit", base: "qwen/big"),
                          try row("one/Tuned-4bit", base: "one/Tuned"), try row("three/Big-Uncensored-4bit", base: "three/Big-Uncensored"),
                          try row("four/Old-4bit", days: 60, base: "four/Old"), try row("five/Other-4bit", type: "llama", base: "five/Other"),
                          try row("six/Fork", relation: "finetune"), try row("seven/Plain", base: nil), try row("eight/More", base: "eight/More-src")]
             let since = Date().addingTimeInterval(-30 * 86_400)
             var pick = await HuggingFace.newModels(found, since: since, limit: 6) { _ in true }
             try expectEqual(pick.map(\.id), ["one/Big-3bit", "one/Tuned-4bit", "six/Fork", "seven/Plain", "eight/More"],
-                            "builds of one model (any case) show once; old, other families and uncensored builds are left out; a fine-tune is its own model")
+                            "builds of one model (any case) show once; old, other families, uncensored and oQh builds are left out; a fine-tune is its own model")
             pick = await HuggingFace.newModels(found, since: since, limit: 2) { _ in true }
             try expectEqual(pick.map(\.id), ["one/Big-3bit", "one/Tuned-4bit"], "stops at the limit")
             pick = await HuggingFace.newModels(found, since: since, limit: 6) { !["one/Big-3bit", "one/Big-4bit", "one/Tuned-4bit"].contains($0.id) }
             try expectEqual(pick.map(\.id), ["two/Big-8bit", "six/Fork", "seven/Plain", "eight/More"],
                             "a model shows by its most trending build that fits; a model with none that fits is left out")
+        },
+        Test(name: "verify: an oQh build is sent to Splash, though its quantization block looks like plain MLX") {
+            let plain: [String: Any] = ["model_type": "qwen4_moe", "quantization": ["bits": 3, "group_size": 64, "mode": "affine"]]
+            try expectEqual(ModelScanner.quantizationError(plain), nil, "plain 3-bit MLX runs")
+            var oqh = plain
+            oqh["omlx_oqh"] = ["version": 2, "tensors": ["language_model.model.layers.0.mlp.shared_expert.down_proj": ["code": "t6"]]]
+            try expectEqual(ModelScanner.quantizationError(oqh), ModelScanner.oqhProblem, "the oQh manifest is what decides")
         },
         Test(name: "library: changing the data location keeps the old models listed, and going back lists none twice") {
             let a = "/Users/me/.cache/kapitsa/models", b = "/Volumes/Fast/kapitsa/models", extra = "/Users/me/Models"

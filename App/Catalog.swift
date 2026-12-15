@@ -212,6 +212,8 @@ enum HuggingFace {
             config?.quantization?.bits ?? tags?.lazy.compactMap { $0.hasSuffix("-bit") ? Int($0.dropLast(4)) : nil }.first
         }
         var groupSize: Int? { config?.quantization?.groupSize }
+        /// An oQh build, by the tag oMLX gives it (the listing's config leaves out `omlx_oqh`; Verify reads it).
+        var isOQh: Bool { tags?.contains { $0.lowercased() == "oqh" } ?? false }
         /// The weights' size from the Hub's parameter counts: quantized weights take `bits` per parameter plus their
         /// groups' scales and biases, the rest
         /// their own width. Within a few percent of the files; `size(_:)` reads the exact figure. Nil when the
@@ -302,12 +304,12 @@ enum HuggingFace {
     /// New models among `found` (most trending first): uploads of a Qwen Kapitsa runs first pushed after `since`,
     /// each model once, by its most trending build that `fits`, so one model's many sizes, or one uploader's, can't
     /// fill the list, and a model shows only when this Mac can hold a build of it. Uncensored builds are left to
-    /// their own list.
+    /// their own list, and oQh builds out, since Kapitsa can't read them.
     static func newModels(_ found: [Model], since: Date, limit: Int, fits: (Model) async -> Bool) async -> [Model] {
         var seen = Set<String>(), picked: [Model] = []
         for model in found where picked.count < limit {
             guard let type = model.config?.modelType, ModelScanner.isQwen(type), let created = model.created, created > since,
-                  !Uncensored.terms.contains(where: { model.id.lowercased().contains($0) }),
+                  !Uncensored.terms.contains(where: { model.id.lowercased().contains($0) }), !model.isOQh,
                   !seen.contains(model.model.lowercased()), await fits(model) else { continue }
             seen.insert(model.model.lowercased())
             picked.append(model)

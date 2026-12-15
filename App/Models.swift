@@ -430,8 +430,13 @@ enum ModelScanner {
         return nil
     }
 
+    /// What Kapitsa says of an oQh build: oMLX's trellis weights, declared in `omlx_oqh` beside an ordinary-looking
+    /// `quantization` block. Kapitsa has no reader for them; Splash does, from 1.8.2.
+    static let oqhProblem = "An oQh build: Kapitsa can’t read its weights. Splash runs it: download it in Discover › Splash › Another Model."
+
     /// MLX affine layouts Kapitsa's Qwen kernels accept.
     static func quantizationError(_ config: [String: Any]) -> String? {
+        if config["omlx_oqh"] != nil { return oqhProblem }
         let q = (config["quantization"] ?? config["quantization_config"]) as? [String: Any] ?? [:]
         func format(_ values: [String: Any], over base: (Int, Int, String)) -> (Int, Int, String) {
             ((values["bits"] as? Int) ?? base.0, (values["group_size"] as? Int) ?? base.1, (values["mode"] as? String) ?? base.2)
