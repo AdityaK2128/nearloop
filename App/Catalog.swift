@@ -431,6 +431,40 @@ enum HuggingFace {
     }
 }
 
+/// A download's speed over its last minute, and from it the time left.
+struct Throughput {
+    private var samples: [(time: TimeInterval, bytes: Int64)] = []
+    static let window: TimeInterval = 60
+
+    mutating func record(_ bytes: Int64, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        // Fewer bytes than before (files replaced, a restart): what came before says nothing about now.
+        if let last = samples.last, bytes < last.bytes { samples.removeAll() }
+        if let last = samples.last, time - last.time < 1 { samples[samples.count - 1] = (time, bytes) } else { samples.append((time, bytes)) }
+        samples.removeAll { time - $0.time > Self.window }
+    }
+
+    /// Bytes a second, once it has run for a few seconds and fetched something.
+    var bytesPerSecond: Double? {
+        guard let first = samples.first, let last = samples.last, last.time - first.time >= 5, last.bytes > first.bytes else { return nil }
+        return Double(last.bytes - first.bytes) / (last.time - first.time)
+    }
+
+    func secondsLeft(of total: Int64) -> Double? {
+        guard let rate = bytesPerSecond, total > 0, let last = samples.last else { return nil }
+        return Double(max(0, total - last.bytes)) / rate
+    }
+
+    func left(of total: Int64) -> String? { secondsLeft(of: total).map(Self.describe) }
+
+    static func describe(_ seconds: Double) -> String {
+        if seconds < 60 { return "under a minute left" }
+        let minutes = Int((seconds / 60).rounded(.up))
+        if minutes < 60 { return "about \(minutes) min left" }
+        let rest = minutes % 60
+        return rest == 0 ? "about \(minutes / 60) h left" : "about \(minutes / 60) h \(rest) min left"
+    }
+}
+
 /// Downloads run `kapitsa pull`; progress is measured from the size of the folder it fills.
 @MainActor
 final class Downloads: ObservableObject {
@@ -441,9 +475,13 @@ final class Downloads: ObservableObject {
         var title: String
         var expected: Int64
         var folder: URL?
-        var done: Int64 = 0
-        var state = State.preparing
+        var done: Int64 = 0 { didSet { speed.record(done) } }
+        /// Speed is measured only while it runs: a pause or a restart starts it over.
+        var state = State.preparing { didSet { if state != .running { speed = Throughput() } } }
         var lastLine = ""
+        var speed = Throughput()
+        /// "about 12 min left", while it runs and once its speed is known.
+        var timeLeft: String? { state == .running ? speed.left(of: expected) : nil }
         var fraction: Double { expected > 0 ? min(0.99, Double(done) / Double(expected)) : 0 }
         /// Busy: a second start or a pause is meaningless until this state changes.
         var busy: Bool { [.preparing, .running, .pausing].contains(state) }

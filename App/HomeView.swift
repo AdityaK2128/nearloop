@@ -11,6 +11,7 @@ struct HomeView: View {
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).card()
             }
             ServerCard(store: store, server: server)
+            HomeDownloads()
             SplashUpdateCard()
             if store.runnable.isEmpty && !store.scanning { GetStarted(store: store) }
             VStack(alignment: .leading, spacing: 14) {
@@ -57,6 +58,95 @@ extension HomeView {
     private var poweredBy: String {
         Engines.list(Engine.allCases.filter { $0 == .kapitsa || store.engines.contains($0) }.map(\.name))
     }
+}
+
+/// Every model download not yet finished, Kapitsa's and Splash's, wherever it was started: its progress, the time
+/// left once its speed is known, and Pause or Resume. Nothing when there are none.
+private struct HomeDownloads: View {
+    @ObservedObject var kapitsa = Downloads.shared
+    @ObservedObject var splash = SplashDownloads.shared
+    @ObservedObject var store = AppStore.shared
+
+    private var kapitsaJobs: [Downloads.Job] {
+        kapitsa.jobs.values.filter { $0.state != .finished }.sorted { $0.title < $1.title }
+    }
+
+    private var splashJobs: [(model: String, job: SplashDownloads.Job)] {
+        splash.jobs.filter { $0.value.state != .finished }.map { ($0.key, $0.value) }.sorted { $0.model < $1.model }
+    }
+
+    var body: some View {
+        if !kapitsaJobs.isEmpty || !splashJobs.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionHeader(title: "Downloads") {
+                    Button("Discover") { store.page = .discover }.buttonStyle(.link)
+                }
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(kapitsaJobs) { job in
+                        row(job.title, engine: "Kapitsa", fraction: job.fraction, status: status(job), failed: job.state.isFailure) { action(job) }
+                    }
+                    ForEach(splashJobs, id: \.model) { item in
+                        row(item.model, engine: "Splash", fraction: item.job.fraction, status: item.job.status, failed: item.job.state.isFailure) {
+                            SplashDownloadAction(model: item.model, estimateGB: 0)
+                        }
+                    }
+                }.card()
+            }
+        }
+    }
+
+    private func row(_ id: String, engine: String, fraction: Double, status: String, failed: Bool,
+                     @ViewBuilder action: () -> some View) -> some View {
+        let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(parts.last ?? id).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                if parts.count == 2 { Text(parts[0]).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Text(engine).font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1).background(Capsule().fill(Color.secondary.opacity(0.15)))
+                Spacer(minLength: 8)
+                action().controlSize(.small)
+            }
+            ProgressView(value: fraction)
+            Text(status).font(.caption).monospacedDigit().foregroundStyle(failed ? .orange : .secondary).lineLimit(2)
+        }
+    }
+
+    private func status(_ job: Downloads.Job) -> String {
+        switch job.state {
+        case .preparing: return "Preparing…"
+        case .pausing: return "Pausing…"
+        case .paused: return "Paused · resumes where it stopped"
+        case .failed(let why): return why.isEmpty ? "Failed" : why
+        case .finished: return "Downloaded"
+        case .running:
+            let done = String(format: "%.1f", Double(job.done) / 1e9), total = String(format: "%.1f GB", Double(job.expected) / 1e9)
+            let progress = job.expected > 0 ? String(format: "%.0f%% · %@ of %@", job.fraction * 100, done, total) : "\(done) GB"
+            return [progress, job.timeLeft].compactMap { $0 }.joined(separator: " · ")
+        }
+    }
+
+    @ViewBuilder private func action(_ job: Downloads.Job) -> some View {
+        switch job.state {
+        case .preparing, .running:
+            Button("Pause") {
+                kapitsa.pause(job.id)
+                if let drafter = kapitsa.attachedDrafter(of: job.id) { kapitsa.pause(drafter) }
+            }
+        case .pausing:
+            Button("Pausing…") {}.disabled(true)
+        case .paused:
+            Button("Resume") { kapitsa.start(job.id, title: job.title, expectedBytes: job.expected) }
+        case .failed:
+            Button("Retry") { kapitsa.start(job.id, title: job.title, expectedBytes: job.expected) }
+        case .finished:
+            EmptyView()
+        }
+    }
+}
+
+private extension Downloads.State {
+    var isFailure: Bool { if case .failed = self { return true }; return false }
 }
 
 /// Splash's updates on Home: one installing, one just installed, or a newer Splash waiting (with Update), from

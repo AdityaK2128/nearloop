@@ -32,6 +32,30 @@ enum LogicTests {
     ] : []
 
     static let all: [Test] = [
+        Test(name: "downloads: time left from the last minute's speed, said in words") {
+            var speed = Throughput()
+            speed.record(0, at: 100)
+            speed.record(10_000_000, at: 102)
+            try expectEqual(speed.left(of: 1_000_000_000), nil, "not after only two seconds")
+            speed.record(50_000_000, at: 110)
+            try expectEqual(speed.bytesPerSecond, 5_000_000, "50 MB in 10 s")
+            try expectEqual(speed.left(of: 1_000_000_000), "about 4 min left", "950 MB at 5 MB/s is 190 s, rounded up")
+            speed.record(170_000_000, at: 150)
+            speed.record(230_000_000, at: 180)
+            try expectEqual(speed.bytesPerSecond, 2_000_000, "only the last minute counts: 60 MB from 150 s to 180 s")
+            try expectEqual(speed.left(of: 7_430_000_000), "about 1 h left", "7.2 GB at 2 MB/s")
+            try expectEqual(speed.left(of: 8_150_000_000), "about 1 h 6 min left")
+            try expectEqual(speed.left(of: 230_000_000), "under a minute left")
+            speed.record(1_000, at: 181)
+            try expectEqual(speed.bytesPerSecond, nil, "fewer bytes than before starts the measure over")
+            var job = SplashDownloads.Job()
+            job.repositories["a/b"] = (0, 100)
+            job.state = .running
+            job.state = .paused
+            try expectEqual(job.timeLeft, nil, "no time left while paused")
+            job.state = .finished
+            try expectEqual(job.status, "Installed", "a finished Splash download says Installed, not Done")
+        },
         Test(name: "new on Hugging Face: each model once by its most trending build, new Qwens only, uncensored left out") {
             func row(_ id: String, type: String = "qwen4_moe", days: Double = 3, relation: String? = "quantized", base: String? = "Qwen/Big", tags: [String] = ["mlx"]) throws -> HuggingFace.Model {
                 var object: [String: Any] = ["id": id, "config": ["model_type": type], "tags": tags,

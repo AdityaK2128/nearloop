@@ -393,7 +393,7 @@ struct DownloadProgressLine: View {
         let percent = String(format: "%.0f%%", job.fraction * 100)
         switch job.state {
         case .preparing: return job.done > 0 ? "Resuming at \(percent)…" : "Preparing download…"
-        case .running: return job.expected > 0 ? "\(percent)  ·  \(done) of \(total)" : done
+        case .running: return ([job.expected > 0 ? "\(percent)  ·  \(done) of \(total)" : done] + [job.timeLeft].compactMap { $0 }).joined(separator: "  ·  ")
         case .pausing: return "Pausing at \(percent)…"
         case .paused: return "Paused at \(percent)  ·  resumes where it stopped"
         case .failed(let reason): return reason

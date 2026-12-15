@@ -64,9 +64,13 @@ final class SplashDownloads: ObservableObject {
     enum State: Equatable { case waiting, running, pausing, paused, failed(String), finished }
 
     struct Job {
-        var state = State.waiting
+        /// Speed is measured only while it runs: a pause or a restart starts it over.
+        var state = State.waiting { didSet { if state != .running { speed = Throughput() } } }
         /// Bytes per repository the installer fetches (the model, its vision part, its draft).
-        var repositories: [String: (done: Int64, total: Int64)] = [:]
+        var repositories: [String: (done: Int64, total: Int64)] = [:] { didSet { speed.record(done) } }
+        var speed = Throughput()
+        /// "about 12 min left", while it runs and once its speed is known.
+        var timeLeft: String? { state == .running ? speed.left(of: total) : nil }
         /// The suggestion's size, until the installer has said what it fetches.
         var estimate: Int64 = 0
         var message = ""
@@ -555,31 +559,37 @@ private struct SplashInstalledAction: View {
     }
 }
 
+/// A Splash download's bar and status; nothing once it has finished, since the row then says Installed.
 struct SplashProgress: View {
     let job: SplashDownloads.Job
 
     var body: some View {
-        HStack(spacing: 10) {
-            ProgressView(value: job.fraction)
-            Text(status).font(.caption).monospacedDigit().foregroundStyle(job.state.isFailure ? .orange : .secondary)
-                .lineLimit(2).truncationMode(.tail).help(status).frame(width: 170, alignment: .trailing)
-        }
-    }
-
-    private var status: String {
-        switch job.state {
-        case .waiting: return job.message.isEmpty ? "Starting…" : job.message
-        case .pausing: return "Pausing…"
-        case .paused: return "Paused"
-        case .failed(let why): return why
-        case .finished: return "Done"
-        case .running:
-            let done = String(format: "%.1f", Double(job.done) / 1e9), total = String(format: "%.1f GB", Double(job.total) / 1e9)
-            return job.total > 0 ? String(format: "%.0f%% · %@ of %@", job.fraction * 100, done, total) : "\(done) GB"
+        if job.state != .finished {
+            HStack(spacing: 10) {
+                ProgressView(value: job.fraction)
+                Text(job.status).font(.caption).monospacedDigit().foregroundStyle(job.state.isFailure ? .orange : .secondary)
+                    .lineLimit(2).truncationMode(.tail).help(job.status).frame(width: 230, alignment: .trailing)
+            }
         }
     }
 }
 
-private extension SplashDownloads.State {
+extension SplashDownloads.Job {
+    var status: String {
+        switch state {
+        case .waiting: return message.isEmpty ? "Starting…" : message
+        case .pausing: return "Pausing…"
+        case .paused: return "Paused"
+        case .failed(let why): return why
+        case .finished: return "Installed"
+        case .running:
+            let fetched = String(format: "%.1f", Double(done) / 1e9), size = String(format: "%.1f GB", Double(total) / 1e9)
+            let progress = total > 0 ? String(format: "%.0f%% · %@ of %@", fraction * 100, fetched, size) : "\(fetched) GB"
+            return [progress, timeLeft].compactMap { $0 }.joined(separator: " · ")
+        }
+    }
+}
+
+extension SplashDownloads.State {
     var isFailure: Bool { if case .failed = self { return true }; return false }
 }

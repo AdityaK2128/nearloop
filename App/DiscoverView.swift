@@ -66,7 +66,7 @@ private struct ActiveDownloads: View {
                         Text(job.title).font(.callout).lineLimit(1).truncationMode(.middle).frame(minWidth: 120, alignment: .leading)
                         ProgressView(value: job.fraction).frame(maxWidth: .infinity)
                         Text(status(job)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                            .lineLimit(2).truncationMode(.tail).help(status(job)).frame(width: 150, alignment: .trailing)
+                            .lineLimit(2).truncationMode(.tail).help(status(job)).frame(width: 230, alignment: .trailing)
                         action(job)
                         if stopped(job) {
                             Button { dismiss(job) } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
@@ -97,7 +97,8 @@ private struct ActiveDownloads: View {
         case .failed(let why): return why.isEmpty ? "Failed" : why
         default:
             let done = String(format: "%.1f", Double(job.done) / 1e9), total = String(format: "%.1f GB", Double(job.expected) / 1e9)
-            return job.expected > 0 ? String(format: "%.0f%% · %@ of %@", job.fraction * 100, done, total) : "\(done) GB"
+            let progress = job.expected > 0 ? String(format: "%.0f%% · %@ of %@", job.fraction * 100, done, total) : "\(done) GB"
+            return [progress, job.timeLeft].compactMap { $0 }.joined(separator: " · ")
         }
     }
 
