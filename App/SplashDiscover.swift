@@ -649,10 +649,12 @@ private struct SplashRecommendedCard: View {
     @ObservedObject var store = AppStore.shared
     @ObservedObject var downloads = SplashDownloads.shared
 
-    /// A build of the pick already here, the pick's own variant first: Load it rather than download another.
+    /// A build of the pick already here: the one Splash last loaded or was chosen with, else the pick's own variant,
+    /// else the largest. Load it rather than download another.
     private var installed: LocalModel? {
         let builds = store.models.filter { $0.engine == .splash && $0.status != .incomplete && $0.architecture == pick.name }
-        return builds.first { $0.engineModel == pick.id } ?? builds.sorted { $0.engineModel < $1.engineModel }.first
+        let last = Prefs.lastModelByEngine[Engine.splash.rawValue]
+        return builds.first { $0.path == last } ?? builds.first { $0.engineModel == pick.id } ?? builds.max { $0.size < $1.size }
     }
 
     var body: some View {
