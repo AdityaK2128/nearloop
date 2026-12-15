@@ -54,22 +54,22 @@ enum Splash {
         return folders
     }
 
-    /// The Splash apps on this Mac: those Launch Services lists, and the one Nearloop last saw there, which Launch
-    /// Services can briefly lose track of when an update swaps the app (the old copy's record follows it to the Bin).
-    /// Each one found is remembered for the next look.
+    /// The Splash apps on this Mac: those Launch Services lists, and the one Nearloop remembers, which Launch Services
+    /// can briefly lose track of when an update swaps the app (the old copy's record follows it to the Bin). The one
+    /// remembered stays so while a Splash app is there, whatever else Launch Services lists meanwhile; when it's gone
+    /// (moved, deleted), the first listed is remembered instead.
     static func apps(listed: [URL], remembered: String? = Prefs.splashAppPath) -> [URL] {
         var apps = listed.filter { isSplashApp($0) }
-        if let remembered, !apps.contains(where: { $0.standardizedFileURL.path == remembered }), isSplashApp(URL(fileURLWithPath: remembered)) {
-            apps.append(URL(fileURLWithPath: remembered))
-        }
-        if let first = apps.first, first.standardizedFileURL.path != remembered { Prefs.splashAppPath = first.standardizedFileURL.path }
+        let kept = remembered.map { URL(fileURLWithPath: $0) }.flatMap { isSplashApp($0) ? $0 : nil }
+        if let kept, !apps.contains(where: { $0.standardizedFileURL.path == kept.standardizedFileURL.path }) { apps.append(kept) }
+        if kept == nil, let first = apps.first { Prefs.splashAppPath = first.standardizedFileURL.path }
         return apps
     }
 
-    /// Whether `app` is a Splash app, not in the Bin.
+    /// Whether `app` is a Splash app, not in a Bin (the home folder's, or another disk's).
     static func isSplashApp(_ app: URL) -> Bool {
         let path = app.standardizedFileURL.path
-        guard !path.contains("/.Trash/"),
+        guard !path.contains("/.Trash/"), !path.contains("/.Trashes/"),
               let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any] else { return false }
         return info["CFBundleIdentifier"] as? String == appIdentifier
     }

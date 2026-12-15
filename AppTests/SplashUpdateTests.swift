@@ -73,11 +73,17 @@ enum SplashUpdateTests {
                 return app
             }
             let splash = try app("Applications/Splash.app"), binned = try app(".Trash/Splash.app"), other = try app("Applications/Other.app", id: "com.example.other")
+            let otherDisk = try app("Volumes/Disk/.Trashes/501/Splash.app"), mounted = try app("Volumes/Splash/Splash.app")
             try expectEqual(Splash.apps(listed: [splash, other]).map(\.path), [splash.path], "only Splash")
             try expectEqual(Prefs.splashAppPath, splash.standardizedFileURL.path, "remembered")
             try expectEqual(Splash.apps(listed: []).map(\.path), [splash.standardizedFileURL.path], "Launch Services lost it: still found")
-            try expectEqual(Splash.apps(listed: [binned], remembered: nil), [], "the old copy in the Bin isn't Splash in use")
+            try expectEqual(Splash.apps(listed: [binned, otherDisk], remembered: nil), [], "an old copy in a Bin isn't Splash in use")
+            try expectEqual(Splash.apps(listed: [mounted]).map(\.path), [mounted.path, splash.standardizedFileURL.path], "another copy listed while it's lost")
+            try expectEqual(Prefs.splashAppPath, splash.standardizedFileURL.path, "and the one remembered stays so")
             try FileManager.default.removeItem(at: splash)
+            try expectEqual(Splash.apps(listed: [mounted]).map(\.path), [mounted.path], "once it's gone, the one listed")
+            try expectEqual(Prefs.splashAppPath, mounted.standardizedFileURL.path, "is remembered instead")
+            try FileManager.default.removeItem(at: mounted)
             try expectEqual(Splash.apps(listed: []), [], "an app since deleted isn't found")
         },
         Test(name: "splash update: an app that isn't Splash, or isn't newer, is refused before its signature is read") {
