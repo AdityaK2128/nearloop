@@ -1005,7 +1005,13 @@ struct SplashEngineSection: View {
     @AppStorage("splashEnergy") private var energy = SplashEnergy.high.rawValue
     @AppStorage("splashLighterWeights") private var lighterWeights = false
     @AppStorage("splashKeepCache") private var keepCache = true
+    @AppStorage("splashIdleRelease") private var idleRelease = ""
+    @AppStorage("splashFourBitKV") private var fourBitKV = false
+    @AppStorage("splashStrictThinking") private var strictThinking = true
     @State private var energyNote: String?
+
+    /// The waits offered besides Splash's own default and Never.
+    private static let idleChoices = ["5m", "30m", "1h"]
 
     var body: some View {
         Group {
@@ -1066,6 +1072,31 @@ struct SplashEngineSection: View {
                     if updater.options.contains("--weights") {
                         Toggle("Lighter 16-bit Weights", isOn: $lighterWeights)
                         Text("Splash loads the parts of a model stored in 16 bits in 8 bits instead (Q8_0): about half their memory, and often faster. It saves most on 16-bit and 8-bit models; a 4-bit model is mostly smaller already. Takes effect at the next load.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if updater.options.contains("--kv-format"), !updater.fourBitKVFamilies.isEmpty {
+                        let usual = (updater.optionDefaults["--kv-format"] ?? "").filter(\.isNumber)
+                        Toggle("4-Bit Context Memory", isOn: $fourBitKV)
+                        Text("Splash keeps the conversation of \(ListFormatter.localizedString(byJoining: updater.fourBitKVFamilies)) models in 4 bits (NVFP4)\(usual.isEmpty ? "" : " instead of \(usual)"), a format it offers only for models made to use it: a little over half the memory, so a longer conversation fits. Other models are unchanged. Takes effect at the next load, which starts with an empty prompt cache.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if updater.options.contains("--idle-release") {
+                        let standard = updater.optionDefaults["--idle-release"].flatMap(Splash.readableDuration)
+                        Picker("Free Memory When Idle", selection: $idleRelease) {
+                            Text(standard.map { "After \($0.capitalized) (Splash’s Default)" } ?? "Splash’s Default").tag("")
+                            ForEach(Self.idleChoices.filter { Splash.readableDuration($0) != standard }, id: \.self) { wait in
+                                Text("After " + (Splash.readableDuration(wait) ?? wait).capitalized).tag(wait)
+                            }
+                            Text("Never").tag("off")
+                        }
+                        Text(idleRelease == "off"
+                             ? "Splash keeps the model in memory until it stops. Takes effect at the next load."
+                             : "When no request comes for this long, Splash frees the model’s memory for other apps. The model stays loaded: the next request reads it back from the SSD, which takes about as long as loading it, and Home says when it’s waiting. Takes effect at the next load.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if updater.options.contains("--strict-thinking") {
+                        Toggle("Strict Thinking for Agents", isOn: $strictThinking)
+                        Text("Some reasoning models end a turn while still thinking, which leaves a coding agent a reply of reasoning alone, with no answer or tool call. With this on, Splash keeps such a turn going until its thinking closes. It applies to requests that offer tools, such as a coding agent’s turns and Chat with Search on. Takes effect at the next load.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if SplashUpdate.install(of: runtime) == .nearloop {

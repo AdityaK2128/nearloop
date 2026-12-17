@@ -23,6 +23,9 @@ enum Splash {
         /// Whether its models run a loop adapter (`--loop-adapter`): the runtime's serve takes the option and the
         /// family's report doesn't list it among the ones it can't use.
         var loops = false
+        /// The KV cache formats its models take (`--kv-format`), as the report lists them; empty from a Splash that
+        /// doesn't list them.
+        var kvFormats: [String] = []
 
         /// A family from its report's facts; nil without a context window. `takesLoops`: whether the runtime's serve
         /// has `--loop-adapter` at all.
@@ -30,7 +33,7 @@ enum Splash {
             guard let tokens = facts["context_tokens"] as? Int, tokens > 0 else { return nil }
             let unusable = facts["unusable"] as? [String]
             let loops = (facts["loops"] as? Bool) ?? unusable.map { !$0.contains("--loop-adapter") } ?? false
-            return Family(contextTokens: tokens, loops: takesLoops && loops)
+            return Family(contextTokens: tokens, loops: takesLoops && loops, kvFormats: facts["kv_formats"] as? [String] ?? [])
         }
     }
 
@@ -215,7 +218,13 @@ enum Splash {
         let missing = files.values.compactMap { $0["path"] as? String }.filter { !fm.fileExists(atPath: $0) }
         guard missing.isEmpty else {
             row.status = .incomplete
-            row.reason = "Some of its files are no longer in the Hugging Face cache. Download it again in Discover › Splash."
+            // Files on a drive that isn't connected or can't be read are still there: nothing to download again.
+            if let trouble = DriveTrouble.of(missing).first {
+                row.drive = trouble
+                row.reason = "Its files are on \(trouble.name). " + trouble.summary + " " + trouble.advice
+            } else {
+                row.reason = "Some of its files are no longer in the Hugging Face cache. Download it again in Discover › Splash."
+            }
             return row
         }
         guard let family = families[familyName] else {
@@ -230,6 +239,7 @@ enum Splash {
         }
         row.nativeContext = family.contextTokens
         row.loops = family.loops
+        row.fourBitKV = family.kvFormats.contains(Splash.fourBitKV)
         let presets = ModelScanner.contexts.filter { $0.1 <= family.contextTokens }
         row.contexts = presets.map(\.0) + (presets.last?.1 == family.contextTokens ? [] : ["max"])
         // Splash keeps its KV cache in 8 bits by default, half of the 16 the config-based estimate assumes.
@@ -257,6 +267,9 @@ enum Splash {
         if let lora = settings.lora, options.contains("--lora") { arguments += ["--lora", lora] }
         if settings.lighterWeights, options.contains("--weights") { arguments += ["--weights", "auto"] }
         if settings.persistentCache, options.contains("--persistent-cache") { arguments.append("--persistent-cache") }
+        if let idle = settings.idleRelease, options.contains("--idle-release") { arguments += ["--idle-release", idle] }
+        if let format = settings.kvFormat, options.contains("--kv-format") { arguments += ["--kv-format", format] }
+        if let strict = settings.strictThinking, options.contains("--strict-thinking") { arguments += ["--strict-thinking", strict] }
         return arguments
     }
 
@@ -275,8 +288,43 @@ enum Splash {
         let options = Set(help.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "-") })
             .filter { $0.hasPrefix("--") && $0.count > 2 }.map(String.init))
         guard !options.isEmpty else { return [] }
-        lock.lock(); serveOptionLists[key] = options; lock.unlock()
+        lock.lock(); serveOptionLists[key] = options; serveDefaultLists[key] = defaults(inHelp: help); lock.unlock()
         return options
+    }
+
+    private static var serveDefaultLists: [String: [String: String]] = [:]
+
+    /// The defaults this runtime's `splash serve` names in its help, by option ("--idle-release": "10m").
+    static func serveDefaults(of runtime: Runtime) -> [String: String] {
+        _ = serveOptions(of: runtime)
+        lock.lock(); defer { lock.unlock() }
+        return serveDefaultLists[runtime.root.path + "@" + runtime.version] ?? [:]
+    }
+
+    /// Each option's "(default: …)" in argparse's help: an option's paragraph starts on a line that begins with it
+    /// and runs to the next such line.
+    static func defaults(inHelp help: String) -> [String: String] {
+        var found: [String: String] = [:], option: String?, paragraph = ""
+        func close() {
+            guard let option, let start = paragraph.range(of: "(default: ") else { return }
+            let rest = paragraph[start.upperBound...]
+            guard let end = rest.firstIndex(of: ")") else { return }
+            found[option] = String(rest[..<end]).trimmingCharacters(in: .whitespaces)
+        }
+        for line in help.split(separator: "\n", omittingEmptySubsequences: false) {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("--"), line.hasPrefix("  ") {
+                close()
+                option = String(text.prefix { !$0.isWhitespace && $0 != "," })
+                paragraph = String(text.dropFirst(option?.count ?? 0))
+            } else if text.hasPrefix("-") || (!line.hasPrefix(" ") && !text.isEmpty) {
+                close(); option = nil; paragraph = ""
+            } else {
+                paragraph += " " + text
+            }
+        }
+        close()
+        return found
     }
 
     /// The agents this runtime's launcher connects, from its own help: the usage line lists its commands,
@@ -398,6 +446,10 @@ struct SplashEngine: EngineDriver {
 
     /// Its speed is the stream's after the first token, which TTFT covers. Context and memory come from /status.
     func read(_ line: String, into stats: inout LogStats) -> FinishedRequest? {
+        // Splash frees the weights after its idle wait (--idle-release) or when asked, and reads them back for the
+        // next request.
+        if line.contains("Weights released ") { stats.weightsReleased = true; return nil }
+        if line.contains("Weights restored in ") || line.contains("Weights loaded in ") { stats.weightsReleased = false; return nil }
         guard let g = LogStats.groups(Self.request, line) else { return nil }
         let number = { (text: String) in Int(text.replacingOccurrences(of: ",", with: "")) ?? 0 }
         let output = number(g[3]), speed = Double(g[5]) ?? 0

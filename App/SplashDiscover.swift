@@ -468,11 +468,15 @@ private struct SplashModelCard: View {
                                     .font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
                                 Badge(text: model.format)
                             }
-                            Text(model.status == .incomplete ? "Some files are missing" : String(format: "%.1f GB on disk", Double(model.size) / 1e9))
-                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            Text(model.drive.map { "On \($0.name), which " + ($0.disconnected ? "isn’t connected" : "can’t be read") }
+                                 ?? (model.status == .incomplete ? "Some files are missing" : String(format: "%.1f GB on disk", Double(model.size) / 1e9)))
+                                .font(.caption).monospacedDigit().foregroundStyle(model.drive == nil ? Color.secondary : Color.orange)
                         }
                         Spacer(minLength: 8)
-                        if model.status == .incomplete {
+                        if let trouble = model.drive {
+                            // Its files are still there; downloading them again onto that drive won't help.
+                            Image(systemName: "externaldrive.badge.exclamationmark").foregroundStyle(.orange).help(trouble.summary + " " + trouble.advice)
+                        } else if model.status == .incomplete {
                             SplashDownloadAction(model: model.engineModel, estimateGB: 0, again: true)
                         } else {
                             SplashInstalledAction(model: model.engineModel)

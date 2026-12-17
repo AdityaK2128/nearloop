@@ -112,7 +112,8 @@ enum SystemMemory {
     static func measureKey(_ model: LocalModel) -> String {
         measureKey(model.path, loop: ServeSettings.variant(loop: Prefs.loopAdapter(for: model)?.label,
                                                            lora: Prefs.lora(for: model)?.name,
-                                                           lighterWeights: model.engine == .splash && Prefs.splashLighterWeights))
+                                                           lighterWeights: model.engine == .splash && Prefs.splashLighterWeights,
+                                                           fourBitKV: model.takesFourBitKV))
     }
 
     /// Remembers what the engine allocated for a model, for it and for other builds of the same model; a load with a
@@ -195,7 +196,9 @@ enum SystemMemory {
     /// KV-cache bytes per token: measured by Kapitsa when the model last loaded, else from its config.
     static func kvBytesPerToken(_ model: LocalModel) -> (bytes: Int, measured: Bool)? {
         if let measured = Prefs.kvMeasured[model.path], measured > 0 { return (measured, true) }
-        return model.kvBytesPerToken.flatMap { $0 > 0 ? ($0, false) : nil }
+        // 4-bit context (NVFP4): 4 bits a value and an 8-bit scale for each 16, against 8 bits a value.
+        let share = model.takesFourBitKV ? 4.5 / 8 : 1
+        return model.kvBytesPerToken.flatMap { $0 > 0 ? (max(1, Int(Double($0) * share)), false) : nil }
     }
 
     /// Weights, drafter and buffers, plus one conversation of `tokens`; nil when the per-token cost is unknown.

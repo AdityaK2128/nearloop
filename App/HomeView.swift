@@ -13,7 +13,10 @@ struct HomeView: View {
             ServerCard(store: store, server: server)
             HomeDownloads()
             SplashUpdateCard()
-            if store.runnable.isEmpty && !store.scanning { GetStarted(store: store) }
+            if store.runnable.isEmpty && !store.scanning {
+                // Models on a drive that can't be reached now aren't gone: say so instead of offering a download.
+                if store.driveTroubles.isEmpty { GetStarted(store: store) } else { ModelsOnDrive(store: store) }
+            }
             VStack(alignment: .leading, spacing: 14) {
                 SectionHeader(title: "Coding Agents", detail: agentDetail) {
                     Button("All Agents") { store.page = .agents }.buttonStyle(.link)
@@ -439,6 +442,11 @@ private struct ServerCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.title2.weight(.semibold)).lineLimit(1)
                     subtitle.font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                    if server.phase == .ready, server.stats.weightsReleased {
+                        Label("Memory freed while idle. The next request reads the model back.", systemImage: "moon.zzz")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .help("Splash frees the model’s memory after a while without requests (Settings › Engine › Free Memory When Idle).")
+                    }
                 }
                 // The name and status keep room to be read, however many controls sit beside them.
                 .frame(minWidth: 240, alignment: .leading).layoutPriority(1)
@@ -488,6 +496,9 @@ private struct ServerCard: View {
         } else if server.phase == .external {
             let holder = Offload.shared.owns(port: server.externalPort) ? "iPhone Offload (Experimental)" : server.externalHolder
             Text(([ "Port \(String(server.externalPort))", holder.isEmpty ? nil : holder ].compactMap { $0 }).joined(separator: "  ·  "))
+        } else if let model = suggestion, let trouble = model.drive {
+            Text("\(model.name)  ·  Its files are on \(trouble.name), which " + (trouble.disconnected ? "isn’t connected." : "can’t be read."))
+                .foregroundStyle(.orange).lineLimit(3).fixedSize(horizontal: false, vertical: true)
         } else if let model = suggestion {
             // Before anything loads: what Load Model will start, and with which engine and context.
             let context = Prefs.context(for: model)
@@ -552,6 +563,7 @@ private struct ServerCard: View {
                     if model.engine == .splash, !server.owned { energyPicker(running: false) }
                     Button("Load with \(model.engine.name)") { store.load(model, context: Prefs.context(for: model)) }
                         .buttonStyle(.borderedProminent).fixedSize()
+                        .disabled(model.drive != nil).help(model.drive.map { $0.summary + " " + $0.advice } ?? "")
                 }
             }
         }.controlSize(.large)
@@ -639,6 +651,42 @@ private struct GetStarted: View {
             HStack(spacing: 10) {
                 Button { store.page = .discover } label: { Label("Browse Catalog", systemImage: "sparkle.magnifyingglass") }
                 Button { store.addLibrary() } label: { Label("Add Model Folder…", systemImage: "folder.badge.plus") }
+            }.controlSize(.large)
+        }
+    }
+}
+
+/// In place of Get Started when the models are on a drive that isn't connected or can't be read: what is wrong and
+/// what to do. Connecting the drive brings them back by itself (AppStore scans again when a drive mounts).
+private struct ModelsOnDrive: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SectionHeader(title: "Your Models", detail: "They’re on a drive Nearloop can’t reach right now.")
+            ForEach(store.driveTroubles, id: \.name) { trouble in
+                HStack(alignment: .center, spacing: 18) {
+                    Image(systemName: trouble.disconnected ? "externaldrive.badge.xmark" : "externaldrive.badge.exclamationmark")
+                        .font(.title2).foregroundStyle(.orange)
+                        .frame(width: 48, height: 48).background(Circle().fill(Color.orange.opacity(0.14)))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(trouble.summary).font(.title3.weight(.semibold))
+                        Text("Your models are on this drive. " + trouble.advice)
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }.card(padding: 22)
+            }
+            HStack(spacing: 10) {
+                Button { Task { await store.scan() } } label: { Label("Check Again", systemImage: "arrow.clockwise") }
+                    .disabled(store.scanning)
+                if store.driveTroubles.contains(where: { !$0.disconnected }),
+                   let diskUtility = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.DiskUtility") {
+                    Button { NSWorkspace.shared.openApplication(at: diskUtility, configuration: .init()) } label: {
+                        Label("Open Disk Utility", systemImage: "stethoscope")
+                    }
+                }
+                Button { store.page = .discover } label: { Label("Browse Catalog", systemImage: "sparkle.magnifyingglass") }
             }.controlSize(.large)
         }
     }

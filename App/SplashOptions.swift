@@ -93,6 +93,27 @@ extension Prefs {
         set { defaults.set(newValue, forKey: "splashKeepCache") }
     }
 
+    /// Settings › Engine › Splash: how long Splash waits without a request before it frees the model's memory, as
+    /// `--idle-release` takes it ("5m", "1h", "off"); nil leaves it to Splash.
+    static var splashIdleRelease: String? {
+        get { defaults.string(forKey: "splashIdleRelease").flatMap { $0.isEmpty ? nil : $0 } }
+        set { defaults.set(newValue ?? "", forKey: "splashIdleRelease") }
+    }
+
+    /// Settings › Engine › Splash: a model whose family Splash says takes it keeps its context in 4 bits
+    /// (`--kv-format nvfp4`). Off unless turned on, as in Splash.
+    static var splashFourBitKV: Bool {
+        get { defaults.bool(forKey: "splashFourBitKV") }
+        set { defaults.set(newValue, forKey: "splashFourBitKV") }
+    }
+
+    /// Settings › Engine › Splash: a coding agent's turn doesn't end while its thinking is open
+    /// (`--strict-thinking auto`). On unless turned off.
+    static var splashStrictThinking: Bool {
+        get { defaults.object(forKey: "splashStrictThinking") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "splashStrictThinking") }
+    }
+
     /// The settings a Splash model's saved prompt cache was made with, by model: it serves a later load only when
     /// they are the same.
     static var splashCacheSettings: [String: String] {
@@ -158,12 +179,17 @@ extension Splash {
 }
 
 extension Splash {
-    /// What a saved prompt cache depends on besides the model: the weights it loads (lighter or not) and its LoRA, by
-    /// its whole path. Splash's KV and cached-state formats would too; Nearloop leaves them at Splash's defaults.
+    /// What a saved prompt cache depends on besides the model: the weights it loads (lighter or not), its context's
+    /// format when it isn't Splash's default, and its LoRA, by its whole path. (Splash's cached-state format would
+    /// too; Nearloop leaves it at Splash's default.)
     static func cacheSettings(_ settings: ServeSettings) -> String {
-        [settings.lighterWeights ? "8-bit weights" : "original weights", settings.lora.map { "LoRA " + $0 } ?? "no LoRA"]
-            .joined(separator: ", ")
+        [settings.lighterWeights ? "8-bit weights" : "original weights", settings.kvFormat.map { _ in "4-bit context" },
+         settings.lora.map { "LoRA " + $0 } ?? "no LoRA"]
+            .compactMap { $0 }.joined(separator: ", ")
     }
+
+    /// The KV cache format of 4-bit context memory, as Splash names it.
+    static let fourBitKV = "nvfp4"
 
     /// The settings a load goes without because this Splash's options couldn't be read (`options` empty), said so it
     /// isn't a silent loss; nil when it loses none.
@@ -174,16 +200,31 @@ extension Splash {
         if settings.lora != nil { lost.append("its LoRA") }
         if settings.lighterWeights { lost.append("Lighter 16-bit Weights") }
         if settings.persistentCache { lost.append("Keep Prompt Cache Across Restarts") }
+        if settings.idleRelease != nil { lost.append("Free Memory When Idle") }
+        if settings.kvFormat != nil { lost.append("4-Bit Context Memory") }
+        if settings.strictThinking != nil { lost.append("Strict Thinking for Agents") }
         guard !lost.isEmpty else { return nil }
         return "Splash’s options couldn’t be read, so this load goes without \(ListFormatter.localizedString(byJoining: lost)). Load it again to retry."
     }
 
-    /// `cacheSettings` as a person reads them: a LoRA by its folder's name. (The weights come first, and never hold
-    /// a comma.)
+    /// `cacheSettings` as a person reads them: a LoRA by its folder's name. (The LoRA comes last, after parts that
+    /// never hold a comma.)
     static func readable(_ cacheSettings: String) -> String {
-        guard let comma = cacheSettings.range(of: ", "), cacheSettings[comma.upperBound...].hasPrefix("LoRA ") else { return cacheSettings }
-        let path = String(cacheSettings[comma.upperBound...].dropFirst("LoRA ".count))
-        return cacheSettings[..<comma.upperBound] + "LoRA " + URL(fileURLWithPath: path).lastPathComponent
+        guard let lora = cacheSettings.range(of: ", LoRA ") else { return cacheSettings }
+        let path = String(cacheSettings[lora.upperBound...])
+        return cacheSettings[..<lora.upperBound] + URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    /// Splash's DURATION as a person reads it: "10m" → "10 minutes", "1h" → "1 hour", "600" → "10 minutes"; nil for
+    /// "off" or anything else.
+    static func readableDuration(_ text: String) -> String? {
+        var number = text.trimmingCharacters(in: .whitespaces).lowercased(), unit = "second"
+        if let last = number.last, let name = ["s": "second", "m": "minute", "h": "hour"][last] { number.removeLast(); unit = name }
+        guard var value = Double(number), value > 0, value < 1e9 else { return nil }
+        if unit == "second", value >= 60, value.truncatingRemainder(dividingBy: 60) == 0 { value /= 60; unit = "minute" }
+        if unit == "minute", value >= 60, value.truncatingRemainder(dividingBy: 60) == 0 { value /= 60; unit = "hour" }
+        let shown = value == value.rounded() ? String(Int(value)) : String(value)
+        return "\(shown) \(unit)" + (value == 1 ? "" : "s")
     }
 
     /// Notes a load whose saved cache can't serve it, because the model's cache was saved with other settings, and

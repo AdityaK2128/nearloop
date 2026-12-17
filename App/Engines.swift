@@ -68,6 +68,12 @@ struct ServeSettings {
     let lighterWeights: Bool
     /// Splash keeps its SSD prompt cache across restarts (`--persistent-cache`), as Kapitsa's always is.
     let persistentCache: Bool
+    /// How long Splash waits without a request before freeing the model's memory (`--idle-release`); nil: Splash's own.
+    let idleRelease: String?
+    /// The KV cache format the model keeps its context in (`--kv-format`); nil: Splash's own.
+    let kvFormat: String?
+    /// Splash's strict thinking (`--strict-thinking`): "auto" holds an agent's turn open while it thinks; nil: Splash's own.
+    let strictThinking: String?
 
     init(model: LocalModel, context: String, port: Int, apiId: String, memoryBudgetGB: Double?) {
         self.port = port
@@ -84,17 +90,21 @@ struct ServeSettings {
         lora = Prefs.lora(for: model)?.folder
         lighterWeights = model.engine == .splash && Prefs.splashLighterWeights
         persistentCache = model.engine == .splash && Prefs.splashKeepCache && Prefs.diskCache != "0"
+        idleRelease = model.engine == .splash ? Prefs.splashIdleRelease : nil
+        kvFormat = model.takesFourBitKV ? Splash.fourBitKV : nil
+        strictThinking = model.engine == .splash && Prefs.splashStrictThinking ? "auto" : nil
     }
 
-    /// What the model loads with besides itself, for the memory it measures: a loop's label, a LoRA, lighter weights.
+    /// What the model loads with besides itself, for the memory it measures: a loop's label, a LoRA, lighter weights,
+    /// 4-bit context.
     var variant: String? {
         Self.variant(loop: loopAdapter.flatMap { LoopAdapter.read($0)?.label }, lora: lora.map { ($0 as NSString).lastPathComponent },
-                     lighterWeights: lighterWeights)
+                     lighterWeights: lighterWeights, fourBitKV: kvFormat != nil)
     }
 
     /// A loop alone keeps its label as the key, as measurements made before LoRAs and lighter weights have it.
-    static func variant(loop: String?, lora: String?, lighterWeights: Bool) -> String? {
-        let parts = [loop, lora.map { "LoRA " + $0 }, lighterWeights ? "8-bit weights" : nil].compactMap { $0 }
+    static func variant(loop: String?, lora: String?, lighterWeights: Bool, fourBitKV: Bool = false) -> String? {
+        let parts = [loop, lora.map { "LoRA " + $0 }, lighterWeights ? "8-bit weights" : nil, fourBitKV ? "4-bit context" : nil].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }

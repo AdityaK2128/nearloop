@@ -16,6 +16,10 @@ final class SplashUpdater: ObservableObject {
     @Published private(set) var families: [(name: String, context: Int)] = []
     /// The options this Splash's serve takes (`Splash.serveOptions`), so a control is offered only when it works.
     @Published private(set) var options: Set<String> = []
+    /// The defaults its serve's help names, by option ("--idle-release": "10m").
+    @Published private(set) var optionDefaults: [String: String] = [:]
+    /// The families whose models can keep their context in 4 bits, as its report lists them.
+    @Published private(set) var fourBitKVFamilies: [String] = []
     /// Whether the first look for Splash has finished.
     @Published private(set) var looked = false
     @Published private(set) var check: SplashUpdate.Check?
@@ -74,14 +78,19 @@ final class SplashUpdater: ObservableObject {
 
     /// Finds the Splash in use and the families it serves, off the main thread.
     func look() async {
-        let (found, served, takes) = await Task.detached { () -> (Splash.Runtime?, [(name: String, context: Int)], Set<String>) in
-            guard let runtime = Splash.findRuntime() else { return (nil, [], []) }
-            let served = Splash.families(of: runtime).map { (name: $0.key, context: $0.value.contextTokens) }
-            return (runtime, served.sorted { $0.name < $1.name }, Splash.serveOptions(of: runtime))
+        let (found, served, takes, defaults, fourBit) = await Task.detached {
+            () -> (Splash.Runtime?, [(name: String, context: Int)], Set<String>, [String: String], [String]) in
+            guard let runtime = Splash.findRuntime() else { return (nil, [], [], [:], []) }
+            let report = Splash.families(of: runtime)
+            let served = report.map { (name: $0.key, context: $0.value.contextTokens) }
+            let fourBit = report.filter { $0.value.kvFormats.contains(Splash.fourBitKV) }.map(\.key).sorted()
+            return (runtime, served.sorted { $0.name < $1.name }, Splash.serveOptions(of: runtime), Splash.serveDefaults(of: runtime), fourBit)
         }.value
         runtime = found
         families = served
         options = takes
+        optionDefaults = defaults
+        fourBitKVFamilies = fourBit
         looked = true
         if found == nil { check = nil }
     }

@@ -13,7 +13,7 @@ enum SplashOptionsTests {
     /// Runs `body` with Experimental on and Splash's options at their defaults, then puts them back.
     static func withPrefs(_ body: () throws -> Void) rethrows {
         let keys = ["splashEnergy", "splashLighterWeights", "loraByModel", "recentLoras", Page.experimentalKey,
-                    "splashKeepCache", "splashCacheSettings", "diskCache"]
+                    "splashKeepCache", "splashCacheSettings", "diskCache", "splashIdleRelease", "splashFourBitKV", "splashStrictThinking"]
         defer { keys.forEach { Prefs.defaults.removeObject(forKey: $0) } }
         Prefs.defaults.set(true, forKey: Page.experimentalKey)
         try body()
@@ -73,6 +73,7 @@ enum SplashOptionsTests {
                 try expectEqual(Splash.unreadOptionsNote(settings, options: ["--weights"]), nil, "read: nothing to say")
                 Prefs.splashLighterWeights = false
                 Prefs.splashKeepCache = false
+                Prefs.splashStrictThinking = false
                 let plain = ServeSettings(model: model, context: "max", port: 8123, apiId: "qwen4", memoryBudgetGB: nil)
                 try expectEqual(Splash.unreadOptionsNote(plain, options: []), nil, "nothing asked for, nothing lost")
             }
@@ -155,6 +156,120 @@ enum SplashOptionsTests {
             try expect(SplashEnergy.allCases.allSatisfy { (50...100).contains($0.percent) }, "50 to 100")
             Prefs.defaults.removeObject(forKey: "splashEnergy")
             try expectEqual(Prefs.splashEnergy, .high, "full speed unless changed")
+        },
+        Test(name: "splash options: idle release, 4-bit context and strict thinking reach splash serve when it takes them") {
+            try withPrefs {
+                var model = splashModel("Qwen4")
+                model.fourBitKV = true
+                let plain = ServeSettings(model: model, context: "max", port: 8123, apiId: "qwen4", memoryBudgetGB: nil)
+                try expectEqual(plain.idleRelease, nil, "Splash's own wait unless one is chosen")
+                try expectEqual(plain.kvFormat, nil, "4-bit context is off unless turned on")
+                try expectEqual(plain.strictThinking, "auto", "strict thinking for agents is on unless turned off")
+                Prefs.splashIdleRelease = "30m"
+                Prefs.splashFourBitKV = true
+                let chosen = ServeSettings(model: model, context: "max", port: 8123, apiId: "qwen4", memoryBudgetGB: nil)
+                let all: Set<String> = ["--idle-release", "--kv-format", "--strict-thinking"]
+                let arguments = Splash.serveArguments(model, chosen, options: all).joined(separator: " ")
+                for expected in ["--idle-release 30m", "--kv-format nvfp4", "--strict-thinking auto"] { try expect(arguments.contains(expected), arguments) }
+                let older = Splash.serveArguments(model, chosen, options: []).joined(separator: " ")
+                try expect(!older.contains("--idle-release") && !older.contains("--kv-format") && !older.contains("--strict-thinking"), older)
+                // A model whose family doesn't take 4-bit context keeps Splash's default.
+                model.fourBitKV = false
+                try expectEqual(ServeSettings(model: model, context: "max", port: 8123, apiId: "q", memoryBudgetGB: nil).kvFormat, nil)
+                Prefs.splashStrictThinking = false
+                try expectEqual(ServeSettings(model: model, context: "max", port: 8123, apiId: "q", memoryBudgetGB: nil).strictThinking, nil)
+                Prefs.splashIdleRelease = nil
+                try expectEqual(Prefs.splashIdleRelease, nil, "cleared back to Splash's own")
+                // A Kapitsa model takes none of them.
+                var kapitsa = testModel("Qwen3.8")
+                kapitsa.fourBitKV = true
+                Prefs.splashStrictThinking = true
+                let other = ServeSettings(model: kapitsa, context: "max", port: 8123, apiId: "q", memoryBudgetGB: nil)
+                try expect(other.idleRelease == nil && other.kvFormat == nil && other.strictThinking == nil, "Kapitsa model")
+            }
+        },
+        Test(name: "splash options: 4-bit context keeps its own memory measurement, a smaller estimate and its own prompt cache") {
+            try withPrefs {
+                var model = splashModel("Qwen4")
+                model.fourBitKV = true
+                model.kvBytesPerToken = 16_000
+                let plainKey = SystemMemory.measureKey(model)
+                try expectEqual(SystemMemory.kvBytesPerToken(model)?.bytes, 16_000)
+                Prefs.splashFourBitKV = true
+                try expect(SystemMemory.measureKey(model) != plainKey, "a 4-bit load is measured apart")
+                try expectEqual(SystemMemory.kvBytesPerToken(model)?.bytes, 9_000, "4.5 bits a value against 8")
+                let settings = ServeSettings(model: model, context: "max", port: 8123, apiId: "q", memoryBudgetGB: nil)
+                try expectEqual(Splash.cacheSettings(settings), "original weights, 4-bit context, no LoRA")
+                try expect(Splash.coldCacheNote(model, settings) == nil, "first load: nothing saved before")
+                Prefs.splashFourBitKV = false
+                let back = ServeSettings(model: model, context: "max", port: 8123, apiId: "q", memoryBudgetGB: nil)
+                try expectEqual(Splash.cacheSettings(back), "original weights, no LoRA", "Splash's default as before")
+                let note = Splash.coldCacheNote(model, back) ?? ""
+                try expect(note.contains("4-bit context") && note.contains("starts cold"), note)
+                try expectEqual(Splash.readable("original weights, 4-bit context, LoRA /a/b/style"), "original weights, 4-bit context, LoRA style")
+                try expectEqual(Splash.readable("8-bit weights, LoRA /x/y"), "8-bit weights, LoRA y")
+                try expectEqual(Splash.readable("original weights, no LoRA"), "original weights, no LoRA")
+            }
+        },
+        Test(name: "splash options: defaults are read from splash serve's help, and durations read as words") {
+            let help = """
+            usage: launcher.py serve [-h] --model MODEL [--idle-release DURATION]
+                                     [--kv-format {int8,bf16,nvfp4}]
+
+            options:
+              -h, --help            show this help message and exit
+              --kv-format {int8,bf16,nvfp4}
+                                    target KV cache storage (default: int8); bf16 uses
+                                    about twice the memory
+              --idle-release DURATION
+                                    time without a request before the engine unwires its
+                                    memory and frees the weights: seconds, or with an s, m
+                                    or h suffix, e.g. 30m (default: 10m); off keeps both
+              --decode-share SHARE  decode time owed per unit of prefill time (default:
+                                    0.5; 0 alternates one command each)
+              --no-webui            serve no web page
+            """
+            let defaults = Splash.defaults(inHelp: help)
+            try expectEqual(defaults["--kv-format"], "int8")
+            try expectEqual(defaults["--idle-release"], "10m")
+            try expectEqual(defaults["--decode-share"], "0.5; 0 alternates one command each")
+            try expectEqual(defaults["--no-webui"], nil)
+            try expectEqual(Splash.readableDuration("10m"), "10 minutes")
+            try expectEqual(Splash.readableDuration("1h"), "1 hour")
+            try expectEqual(Splash.readableDuration("600"), "10 minutes")
+            try expectEqual(Splash.readableDuration("90s"), "90 seconds")
+            try expectEqual(Splash.readableDuration("7200"), "2 hours")
+            try expectEqual(Splash.readableDuration("off"), nil)
+        },
+        Test(name: "splash options: a family's KV formats come from Splash's report") {
+            let qwen4: [String: Any] = ["context_tokens": 262_144, "kv_formats": ["int8", "bf16", "nvfp4"]]
+            let other: [String: Any] = ["context_tokens": 262_144, "kv_formats": ["int8", "bf16"]]
+            let older: [String: Any] = ["context_tokens": 262_144]
+            try expect(Splash.Family.reported(qwen4, takesLoops: false)?.kvFormats.contains(Splash.fourBitKV) == true, "listed")
+            try expect(Splash.Family.reported(other, takesLoops: false)?.kvFormats.contains(Splash.fourBitKV) == false, "not listed")
+            try expectEqual(Splash.Family.reported(older, takesLoops: false)?.kvFormats, [], "a Splash that doesn't list them")
+        },
+        Test(name: "splash options: Home knows when Splash freed the model's memory, and when it read it back") {
+            var stats = LogStats(engine: .splash)
+            _ = stats.consume("18:03:44 Weights loaded in 25.86 s.")
+            try expect(!stats.weightsReleased, "loaded")
+            _ = stats.consume("18:13:49 Weights released after 600 s without a request; the next request restores them")
+            try expect(stats.weightsReleased, "released when idle")
+            _ = stats.consume("18:20:01 Weights restored in 9.12 s.")
+            try expect(!stats.weightsReleased, "restored")
+            _ = stats.consume("18:40:01 Weights released on request; the next request restores them")
+            try expect(stats.weightsReleased, "released on request")
+            try expectEqual(stats.requests.count, 0, "none of these is a request")
+        },
+        Test(name: "drives: a drive that isn't connected is told from a file that's missing") {
+            let gone = DriveTrouble.at("/Volumes/Nearloop-No-Such-Drive-\(UUID().uuidString.prefix(6))/models/model.safetensors")
+            try expect(gone?.disconnected == true, "no such drive mounted")
+            try expect(gone?.summary.hasSuffix("isn’t connected.") == true, gone?.summary ?? "")
+            try expectEqual(DriveTrouble.at(NSHomeDirectory() + "/no-such-folder/model.gguf"), nil, "the startup disk")
+            try expectEqual(DriveTrouble.at(FileManager.default.temporaryDirectory.appendingPathComponent("gone.gguf").path), nil)
+            try expectEqual(DriveTrouble.at("/Volumes"), nil, "no drive named")
+            let two = DriveTrouble.of(["/Volumes/Nearloop-Gone-B/a", "/Volumes/Nearloop-Gone-A/b", "/Volumes/Nearloop-Gone-B/c", "/tmp/x"])
+            try expectEqual(two.map(\.name), ["Nearloop-Gone-A", "Nearloop-Gone-B"], "each drive once, by name")
         },
     ]
 }

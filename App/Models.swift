@@ -41,8 +41,14 @@ struct LocalModel: Identifiable, Hashable {
     var filesRoot = ""
     /// Runs a loop adapter (LoopAdapter.swift): its engine says its family can.
     var loops = false
+    /// Its engine can keep its context in 4 bits (Splash's nvfp4 KV format), as the engine's report says of its family.
+    var fourBitKV = false
+    /// The drive its files are on, when that drive isn't connected or can't be read.
+    var drive: DriveTrouble?
 
     var loadable: Bool { status == .verified || status == .candidate }
+    /// It loads with its context in 4 bits: its engine can, and Settings › Engine › Splash asks for it.
+    var takesFourBitKV: Bool { engine == .splash && fourBitKV && Prefs.splashFourBitKV }
     /// The name with the engine it loads with, for pickers and menus: "Inkling-2-Mini · Splash".
     var nameWithEngine: String { name + "  ·  " + engine.name }
     /// Listed under Compatible: loadable, convertible, or loadable with another engine.

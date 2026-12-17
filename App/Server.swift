@@ -58,6 +58,8 @@ struct LogStats {
     var readsImages: Bool?
     /// Requests whose images the engine dropped, so far.
     var imagesRefused = 0
+    /// The engine freed the model's memory after a while without requests; the next request reads it back.
+    var weightsReleased = false
     var lastLine = ""
 
     init(engine: Engine = .kapitsa) { self.engine = engine }

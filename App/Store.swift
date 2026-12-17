@@ -163,6 +163,8 @@ final class AppStore: ObservableObject {
 
     var downloadsPath: String { Kapitsa.downloads.path }
     var runnable: [LocalModel] { models.filter(\.loadable) }
+    /// The drives holding model folders or models that aren't connected or can't be read, as of the last scan.
+    @Published private(set) var driveTroubles: [DriveTrouble] = []
     /// The engines that have a model ready to load, in Engine order.
     var engines: [Engine] { Engine.allCases.filter { engine in runnable.contains { $0.engine == engine } } }
 
@@ -211,7 +213,15 @@ final class AppStore: ObservableObject {
         let roots = allLibraries, verified = Registry.load()
         // The models engines installed themselves follow the folders' own; the search for those engines runs here,
         // off the main thread.
-        models = await Task.detached { ModelScanner.scan(libraries: roots, verified: verified) + Engine.allCases.flatMap { $0.driver.installedModels() } }.value
+        let (scanned, troubles) = await Task.detached { () -> ([LocalModel], [DriveTrouble]) in
+            let scanned = ModelScanner.scan(libraries: roots, verified: verified) + Engine.allCases.flatMap { $0.driver.installedModels() }
+            // Model folders, and an engine's models whose files are, on a drive that isn't connected or can't be read.
+            var troubles = DriveTrouble.of(roots)
+            for trouble in scanned.compactMap(\.drive) where !troubles.contains(where: { $0.name == trouble.name }) { troubles.append(trouble) }
+            return (scanned, troubles)
+        }.value
+        models = scanned
+        driveTroubles = troubles
         SystemMemory.shareMeasurements(models)
         // Re-read the shell's PATH each scan, so Refresh finds an agent installed while the app was open.
         let previous = Agents.supported
