@@ -190,6 +190,20 @@ final class AppStore: ObservableObject {
         if let path = Prefs.lastModelByEngine[engine.rawValue], let last = choices.first(where: { $0.path == path }) { return last }
         return choices.first(where: \.verified) ?? choices.first
     }
+    /// Whether a model of this family is on the Mac, with any engine and in any state, its files readable or not:
+    /// an engine that installs models names their family itself; another model is of it when its name or folder
+    /// holds the family's letters and digits ("Qwen4-35B-A3B" in "qwen4-35b-a3b-4bit"). Drafters don't count.
+    func hasModel(ofFamily family: String) -> Bool { Self.contains(models, family: family) }
+
+    nonisolated static func contains(_ models: [LocalModel], family: String) -> Bool {
+        let key = { (text: String) in text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let wanted = key(family)
+        guard !wanted.isEmpty else { return false }
+        return models.contains { model in
+            model.status != .companion
+                && (key(model.architecture) == wanted || key(model.name).contains(wanted) || key(model.folder).contains(wanted))
+        }
+    }
     var selected: LocalModel? { models.first { $0.id == selectedModelID } }
     func model(at path: String) -> LocalModel? { models.first { $0.path == path } }
     func libraryTitle(_ path: String) -> String {

@@ -261,6 +261,22 @@ enum SplashOptionsTests {
             try expect(stats.weightsReleased, "released on request")
             try expectEqual(stats.requests.count, 0, "none of these is a request")
         },
+        Test(name: "home: a model already on this Mac, by any engine and in any state, isn't recommended again") {
+            var heretic = splashModel("Qwen4-35B-A3B-Heretic-GGUF:IQ4_XS")
+            heretic.architecture = "Qwen4-35B-A3B"
+            heretic.status = .incomplete
+            heretic.drive = DriveTrouble(name: "External", disconnected: true)
+            try expect(AppStore.contains([heretic], family: "Qwen4-35B-A3B"), "Splash's own, its drive unplugged")
+            var mlx = testModel("qwen4-35b-a3b-4bit")
+            mlx.architecture = "qwen4_moe"
+            mlx.status = .unsupported
+            try expect(AppStore.contains([mlx], family: "Qwen4-35B-A3B"), "another engine's, by its name")
+            try expect(!AppStore.contains([mlx], family: "Qwen3.6-35B-A3B"), "another model")
+            var drafter = testModel("Qwen4-35B-A3B-DFlash")
+            drafter.status = .companion
+            try expect(!AppStore.contains([drafter], family: "Qwen4-35B-A3B"), "a drafter alone isn't the model")
+            try expect(!AppStore.contains([mlx], family: ""), "no family named")
+        },
         Test(name: "drives: a drive that isn't connected is told from a file that's missing") {
             let gone = DriveTrouble.at("/Volumes/Nearloop-No-Such-Drive-\(UUID().uuidString.prefix(6))/models/model.safetensors")
             try expect(gone?.disconnected == true, "no such drive mounted")

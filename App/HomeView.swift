@@ -640,12 +640,16 @@ private struct OffloadLiveStats: View {
 
 private struct GetStarted: View {
     @ObservedObject var store: AppStore
+    @ObservedObject private var splash = SplashTopPick.shared
 
     var body: some View {
+        // A build of the recommended model on this Mac already (one that can't load now, as nothing here can) isn't
+        // recommended again.
+        let owned = RecommendedForMac.ownsRecommended(store: store, splash: splash)
         VStack(alignment: .leading, spacing: 16) {
-            SectionHeader(title: "Get Started", detail: "Download a recommended model or add an existing model folder.")
-            RecommendedForMac()
-            if store.recommended == nil, let error = store.catalogError {
+            SectionHeader(title: "Get Started", detail: owned ? "Download a model or add an existing model folder." : "Download a recommended model or add an existing model folder.")
+            RecommendedForMac(hidesOwned: true)
+            if !owned, store.recommended == nil, let error = store.catalogError {
                 Text(error).foregroundStyle(.red)
             }
             HStack(spacing: 10) {

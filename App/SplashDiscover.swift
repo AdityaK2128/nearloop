@@ -631,16 +631,32 @@ final class SplashTopPick: ObservableObject {
 
 /// "Recommended for Your Mac": Splash's top pick when Splash is installed and it fits this Mac, else the pick from
 /// Kapitsa's catalog (`AppStore.recommended`).
+/// On Home (`hidesOwned`) it shows nothing once any build of the model it recommends is on this Mac, whatever state it's in.
 struct RecommendedForMac: View {
     @ObservedObject var store = AppStore.shared
     @ObservedObject var splash = SplashTopPick.shared
+    var hidesOwned = false
 
     var body: some View {
-        if let pick = splash.pick {
+        if hidesOwned, Self.ownsRecommended(store: store, splash: splash) {
+            EmptyView()
+        } else if let pick = splash.pick {
             SplashRecommendedCard(pick: pick)
         } else if splash.checked, let pick = store.recommended, let family = store.catalog.first(where: { $0.id == pick.family }) {
             RecommendedCard(family: family, variant: pick)
         }
+    }
+
+    /// The family it recommends, once known: Splash's top pick's, else that of Kapitsa's catalog pick.
+    static func family(store: AppStore, splash: SplashTopPick) -> String? {
+        if let pick = splash.pick { return pick.name }
+        guard splash.checked, let pick = store.recommended else { return nil }
+        return store.catalog.first { $0.id == pick.family }?.title
+    }
+
+    /// Whether a build of the model it recommends is on this Mac already.
+    static func ownsRecommended(store: AppStore, splash: SplashTopPick) -> Bool {
+        family(store: store, splash: splash).map(store.hasModel(ofFamily:)) ?? false
     }
 }
 
