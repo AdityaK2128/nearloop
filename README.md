@@ -28,7 +28,7 @@ A Mac app for running language models locally and using them with coding agents:
 | | |
 |---|---|
 | ![Home: server status, coding agents, memory and API endpoint](docs/images/home.png) | ![Discover: the Kapitsa catalog with a recommendation for your Mac](docs/images/discover.png) |
-| **Home.** The running model's live writing speed, prompt cache, context and memory, as Kapitsa reports them, one-click coding agents, and your Mac's CPU, GPU, memory and power, with temperatures and a graph of the last two minutes. | **Discover.** Kapitsa's catalog and Hugging Face, with a fit check for your Mac. |
+| **Home.** The running model's live writing speed, prompt cache, context and memory, as Kapitsa reports them, one-click coding agents, and your Mac's CPU, GPU, memory and power (the whole Mac's, and the GPU's), its CPU and GPU temperatures and fan speeds, each with a graph of the last two minutes. | **Discover.** Kapitsa's catalog and Hugging Face, with a fit check for your Mac. |
 | ![Library: local models with measured performance](docs/images/models.png) | ![Coding Agents: Claude Code, OpenCode, Codex CLI and Pi](docs/images/agents.png) |
 | **Library.** Your folders and downloads, with a memory estimate for each context size and measured speed. | **Coding Agents.** Launch Claude Code, OpenCode, Codex CLI, Pi or any other agent in a project. |
 

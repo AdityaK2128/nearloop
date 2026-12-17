@@ -77,3 +77,27 @@ extension SystemMonitorTests {
         },
     ]
 }
+
+extension SystemMonitorTests {
+    static let thermals: [Test] = [
+        Test(name: "system: a fan's share of its range, and stopped when it reads 0 RPM") {
+            let fan = SystemSensors.Fan(rpm: 3_350, minimum: 1_350, maximum: 5_350)
+            try expectEqual(fan.share, 0.5, "halfway")
+            try expect(!fan.stopped, "spinning")
+            let off = SystemSensors.Fan(rpm: 0, minimum: 1_350, maximum: 5_350)
+            try expect(off.stopped && off.share == 0, "stopped")
+            try expectEqual(SystemSensors.Fan(rpm: 9_000, minimum: 1_000, maximum: 5_000).share, 1, "above its maximum")
+            try expectEqual(SystemSensors.Fan(rpm: 2_000, minimum: 2_000, maximum: 2_000).share, 0, "no range")
+        },
+        Test(name: "system: this Mac's fans, hottest sensor and power source read sensibly") {
+            let sensors = SystemSensors()
+            let reading = sensors.read()
+            for fan in reading.fans {
+                try expect(fan.minimum > 0 && fan.maximum > fan.minimum && fan.rpm >= 0, "a fan's range")
+            }
+            if let fans = SMC()?.integer(SystemSensors.fanCountKey) { try expectEqual(reading.fans.count, fans, "every fan the SMC lists") }
+            if let hottest = reading.hottest, let cpu = reading.cpuTemperature { try expect(hottest >= cpu, "the hottest is at least the average") }
+            if let watts = reading.adapterWatts { try expect(watts > 0, "an adapter's rating") }
+        },
+    ]
+}

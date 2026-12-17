@@ -10,6 +10,7 @@ struct SystemCard: View {
     var body: some View {
         let samples = monitor.samples
         let latest = monitor.latest
+        VStack(alignment: .leading, spacing: 14) {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
             MeterPanel(icon: "cpu", title: "CPU", corner: latest?.cpuTemperature.map(Self.degrees), cornerIcon: "thermometer.medium",
                        points: Self.points(samples) { $0.cpu.map { $0 * 100 } }, domain: 0...100, unit: "%", decimals: 0,
@@ -19,6 +20,8 @@ struct SystemCard: View {
                        detail: gpuDetail(latest))
             memory(samples, latest)
             power(samples, latest)
+        }
+        ThermalsCard(samples: samples)
         }
         .animation(.easeOut(duration: 0.35), value: samples.last?.id)
         .onAppear { monitor.watch() }
@@ -71,9 +74,14 @@ struct SystemCard: View {
         let points = Self.points(samples) { whole ? $0.totalPower : $0.gpuPower }
         if !points.isEmpty || latest == nil {
             let peak = points.map(\.value).max() ?? 0
-            MeterPanel(icon: "bolt", title: whole ? "Power" : "GPU Power", corner: nil,
+            let source: (text: String, icon: String)? = latest?.onBattery == true ? ("Battery", "battery.75")
+                : latest?.adapterWatts.map { ("\($0) W adapter", "powerplug") }
+            MeterPanel(icon: "bolt", title: whole ? "Power" : "GPU Power", corner: source?.text, cornerIcon: source?.icon,
                        points: points, domain: 0...max(10, (peak * 1.2).rounded(.up)), unit: "W", decimals: 1,
-                       detail: whole ? (latest?.gpuPower.map { String(format: "GPU %.1f W of it", $0) } ?? "The whole Mac") : "The GPU alone")
+                       detail: whole ? (["Whole Mac"] + [latest?.gpuPower.map { String(format: "GPU %.1f W", $0) }].compactMap { $0 })
+                                           .joined(separator: "  ·  ")
+                                     : "The GPU alone",
+                       detailHelp: whole ? "Everything this Mac draws: CPU, GPU, memory, SSD, display, fans and the rest. The GPU's share follows." : nil)
         }
     }
 }
@@ -180,5 +188,126 @@ struct MeterPanel: View {
         }
         .frame(height: 58)
         .accessibilityLabel("\(title) over the last two minutes")
+    }
+}
+
+/// Under the System panels: the CPU's and the GPU's average temperatures over the last two minutes, the hottest
+/// sensor, and each fan's speed within its range. A Mac without fans shows the temperatures alone; one that reports
+/// no temperatures shows nothing.
+struct ThermalsCard: View {
+    let samples: [SystemMonitor.Sample]
+    @State private var hovered: Int?
+
+    static let cpuColor = Color(nsColor: .systemBlue), gpuColor = Color(nsColor: .systemPink)
+
+    struct Line: Identifiable { let id: String; let sample: Int; let date: Date; let part: String; let celsius: Double }
+
+    var body: some View {
+        let lines = samples.flatMap { sample -> [Line] in
+            [("CPU", sample.reading.cpuTemperature), ("GPU", sample.reading.gpuTemperature)].compactMap { part, value in
+                value.map { Line(id: "\(part)\(sample.id)", sample: sample.id, date: sample.date, part: part, celsius: $0) }
+            }
+        }
+        let fans = samples.last?.reading.fans ?? []
+        if !lines.isEmpty || !fans.isEmpty {
+            HStack(alignment: .top, spacing: 20) {
+                if !lines.isEmpty { temperatures(lines) }
+                if !lines.isEmpty && !fans.isEmpty { Divider() }
+                if !fans.isEmpty { fanList(fans).frame(width: lines.isEmpty ? nil : 250) }
+            }
+            .card(padding: 16)
+        }
+    }
+
+    private func temperatures(_ lines: [Line]) -> some View {
+        let shown = samples.first { $0.id == hovered } ?? samples.last
+        let end = samples.last?.date ?? Date()
+        let values = lines.map(\.celsius)
+        let low = max(0, ((values.min() ?? 30) - 8) / 10).rounded(.down) * 10
+        let high = max(low + 30, (((values.max() ?? 60) + 8) / 10).rounded(.up) * 10)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                Label("Temperatures", systemImage: "thermometer.medium").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                legend("CPU", Self.cpuColor, shown?.reading.cpuTemperature)
+                legend("GPU", Self.gpuColor, shown?.reading.gpuTemperature)
+                if let hottest = shown?.reading.hottest {
+                    Text("Hottest " + SystemCard.degrees(hottest)).font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.secondary)
+                        .help("The hottest of the CPU's and the GPU's sensors")
+                }
+            }
+            Text(hovered != nil && shown != nil ? MeterPanel.ago(shown!.date, from: end) : "Averages of the CPU's and the GPU's sensors")
+                .font(.caption).foregroundStyle(.secondary)
+            Chart {
+                ForEach(lines) { line in
+                    LineMark(x: .value("Time", line.date), y: .value("°C", line.celsius), series: .value("Part", line.part))
+                        .foregroundStyle(by: .value("Part", line.part))
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        .interpolationMethod(.monotone)
+                }
+                if let shown, hovered != nil {
+                    RuleMark(x: .value("Time", shown.date)).foregroundStyle(Color.primary.opacity(0.25)).lineStyle(StrokeStyle(lineWidth: 1))
+                }
+            }
+            .chartForegroundStyleScale(["CPU": Self.cpuColor, "GPU": Self.gpuColor])
+            .chartLegend(.hidden)
+            .chartXScale(domain: end.addingTimeInterval(-SystemMonitor.window)...end)
+            .chartYScale(domain: low...high)
+            .chartXAxis(.hidden)
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .stride(by: (high - low) > 40 ? 20 : 10)) { value in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3])).foregroundStyle(Color.primary.opacity(0.12))
+                    AxisValueLabel { if let celsius = value.as(Double.self) { Text(SystemCard.degrees(celsius)).font(.caption2) } }
+                }
+            }
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            guard case .active(let location) = phase, let frame = proxy.plotFrame.map({ geometry[$0] }),
+                                  let date: Date = proxy.value(atX: location.x - frame.minX) else { hovered = nil; return }
+                            hovered = samples.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }?.id
+                        }
+                }
+            }
+            .frame(height: 96)
+            .accessibilityLabel("CPU and GPU temperatures over the last two minutes")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func legend(_ part: String, _ color: Color, _ celsius: Double?) -> some View {
+        HStack(spacing: 5) {
+            Capsule().fill(color).frame(width: 12, height: 3)
+            Text(part).foregroundStyle(.secondary)
+            Text(celsius.map(SystemCard.degrees) ?? "–").fontWeight(.semibold).monospacedDigit()
+        }
+        .font(.callout)
+    }
+
+    private func fanList(_ fans: [SystemSensors.Fan]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Fans", systemImage: "fan").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(Array(fans.enumerated()), id: \.offset) { index, fan in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(fans.count == 1 ? "Fan" : "Fan \(index + 1)").font(.callout)
+                        Spacer()
+                        Text(fan.stopped ? "Off" : "\(Int(fan.rpm).formatted()) RPM").font(.callout.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(fan.stopped ? .secondary : .primary)
+                    }
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.08))
+                            Capsule().fill(Color.accentColor).frame(width: max(fan.stopped ? 0 : 6, geometry.size.width * fan.share))
+                        }
+                    }
+                    .frame(height: 5)
+                    Text(fan.stopped ? "Stopped while the Mac is cool" : String(format: "%.0f%% of its range", fan.share * 100))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .help("Runs from \(Int(fan.minimum).formatted()) to \(Int(fan.maximum).formatted()) RPM; macOS stops it when the Mac is cool.")
+                }
+            }
+        }
     }
 }

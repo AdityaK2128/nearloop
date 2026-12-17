@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import IOKit
+import IOKit.ps
 
 /// Live readings of this Mac's CPU, GPU, memory, power and temperatures, for Home's System card. All of it is read
 /// without an administrator's password: CPU load from the kernel, GPU load from its driver's statistics, the GPU's
@@ -23,6 +24,20 @@ final class SystemSensors: @unchecked Sendable {
         /// °C, averaged over the CPU's and the GPU's own sensors.
         var cpuTemperature: Double?
         var gpuTemperature: Double?
+        /// The hottest of the CPU's and the GPU's sensors, °C.
+        var hottest: Double?
+        var fans: [Fan] = []
+        /// Whether a Mac with a battery runs on it now (nil without a battery), and its adapter's rated watts.
+        var onBattery: Bool?
+        var adapterWatts: Int?
+    }
+
+    /// One fan: its speed now and the range the Mac runs it in, RPM. 0 is stopped, as Apple silicon does when cool.
+    struct Fan: Sendable, Equatable {
+        let rpm: Double, minimum: Double, maximum: Double
+        var stopped: Bool { rpm < 1 }
+        /// Where the speed sits between the fan's minimum and maximum, 0…1.
+        var share: Double { stopped || maximum <= minimum ? 0 : max(0, min(1, (rpm - minimum) / (maximum - minimum))) }
     }
 
     /// One kind of core, named as macOS names it on this Mac (Performance and Efficiency, Super and Performance…).
@@ -39,6 +54,8 @@ final class SystemSensors: @unchecked Sendable {
         return (named(Self.cpuTemperaturePrefixes), named(Self.gpuTemperaturePrefixes), keys.first { $0.name == Self.systemPowerKey })
     }()
     private lazy var gpuEnergy = GPUEnergy()
+    private lazy var fanCount: Int = smc?.integer(Self.fanCountKey) ?? 0
+    static let fanCountKey = "FNum"
 
     /// The SMC's conventions on Apple silicon: temperatures of the CPU's cores, and of the GPU;
     /// the whole Mac's power in watts.
@@ -65,9 +82,32 @@ final class SystemSensors: @unchecked Sendable {
             let keys = temperatureKeys
             reading.cpuTemperature = Self.temperature(keys.cpu.compactMap { smc.float($0) })
             reading.gpuTemperature = Self.temperature(keys.gpu.compactMap { smc.float($0) })
+            let cpu = keys.cpu.compactMap { smc.float($0) }, gpu = keys.gpu.compactMap { smc.float($0) }
+            reading.cpuTemperature = Self.temperature(cpu)
+            reading.gpuTemperature = Self.temperature(gpu)
+            reading.hottest = (cpu + gpu).filter { $0 > 10 && $0 < 130 }.max().map(Double.init)
             reading.totalPower = keys.power.flatMap { smc.float($0) }.flatMap { $0 > 0 && $0 < 2_000 ? Double($0) : nil }
+            reading.fans = (0..<fanCount).compactMap { fan in
+                guard let rpm = smc.float(named: "F\(fan)Ac"), let low = smc.float(named: "F\(fan)Mn"), let high = smc.float(named: "F\(fan)Mx"),
+                      high > 0, rpm >= 0 else { return nil }
+                return Fan(rpm: Double(rpm), minimum: Double(low), maximum: Double(high))
+            }
         }
+        (reading.onBattery, reading.adapterWatts) = Self.powerSource()
         return reading
+    }
+
+    /// Whether this Mac runs on its battery now (nil for a Mac without one) and the connected adapter's rated watts.
+    static func powerSource() -> (onBattery: Bool?, adapterWatts: Int?) {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return (nil, nil) }
+        let hasBattery = sources.contains { source in
+            (IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any])?[kIOPSTypeKey] as? String == kIOPSInternalBatteryType
+        }
+        let providing = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String?
+        let adapter = IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() as? [String: Any]
+        let watts = (adapter?[kIOPSPowerAdapterWattsKey] as? NSNumber)?.intValue
+        return (hasBattery ? providing == kIOPMBatteryPowerKey : nil, watts.flatMap { $0 > 0 ? $0 : nil })
     }
 
     static func mean(_ values: [Double]) -> Double? { values.isEmpty ? nil : values.reduce(0, +) / Double(values.count) }
@@ -325,6 +365,27 @@ final class SMC {
             keys.append(Key(code: reply.key, name: Self.name(reply.key), size: info.size, type: info.type))
         }
         return keys
+    }
+
+    /// A key's type and bytes, by its name.
+    func value(named name: String) -> (type: UInt32, bytes: [UInt8])? {
+        let code = Self.code(name)
+        guard let info = info(code), info.size > 0, info.size <= 32 else { return nil }
+        var message = Message(); message.key = code; message.command = Command.read.rawValue; message.info = info
+        guard let reply = call(message) else { return nil }
+        return (info.type, withUnsafeBytes(of: reply.bytes) { Array($0.prefix(Int(info.size))) })
+    }
+
+    func float(named name: String) -> Float? {
+        guard let (type, bytes) = value(named: name), type == Self.floatType, bytes.count == 4 else { return nil }
+        let value = bytes.withUnsafeBytes { $0.loadUnaligned(as: Float.self) }
+        return value.isFinite ? value : nil
+    }
+
+    /// An unsigned integer key (ui8, ui16, ui32), big-endian as the SMC keeps them.
+    func integer(_ name: String) -> Int? {
+        guard let (type, bytes) = value(named: name), [Self.code("ui8 "), Self.code("ui16"), Self.code("ui32")].contains(type) else { return nil }
+        return bytes.reduce(0) { $0 << 8 | Int($1) }
     }
 
     func float(_ key: Key) -> Float? {
