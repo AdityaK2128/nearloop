@@ -18,6 +18,10 @@ struct HomeView: View {
                 if store.driveTroubles.isEmpty { GetStarted(store: store) } else { ModelsOnDrive(store: store) }
             }
             VStack(alignment: .leading, spacing: 14) {
+                SectionHeader(title: "System", detail: SystemSensors.machine) { EmptyView() }
+                SystemCard()
+            }
+            VStack(alignment: .leading, spacing: 14) {
                 SectionHeader(title: "Coding Agents", detail: agentDetail) {
                     Button("All Agents") { store.page = .agents }.buttonStyle(.link)
                 }
@@ -32,11 +36,7 @@ struct HomeView: View {
                 SectionHeader(title: "Activity")
                 TodayCard(store: store).card()
             }
-            VStack(alignment: .leading, spacing: 14) {
-                SectionHeader(title: "System", detail: SystemSensors.machine) { EmptyView() }
-                SystemCard()
-                ConnectCard(server: server).card()
-            }
+            ConnectCard(server: server).card()
         }
         .readsSplashTopPick()
     }

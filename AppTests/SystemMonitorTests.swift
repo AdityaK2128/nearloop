@@ -47,3 +47,33 @@ enum SystemMonitorTests {
         },
     ]
 }
+
+extension SystemMonitorTests {
+    static let cores: [Test] = [
+        Test(name: "system: kinds of core take macOS's names, by count when that's unique, else by letter") {
+            let pro = Dictionary(uniqueKeysWithValues: (0..<12).map { ($0, $0 < 6 ? "E" : "P") })
+            let named = SystemSensors.coreKinds(clusters: pro, levels: [("Performance", 6), ("Efficiency", 6)])
+            try expectEqual(named.map(\.name), ["Performance", "Efficiency"], "equal counts: by letter, fastest first")
+            try expectEqual(named[0].cpus, Set(6..<12), "the P cluster's CPUs")
+            // Super cores: whatever letters the device tree uses, the counts tell the kinds apart.
+            let max = Dictionary(uniqueKeysWithValues: (0..<18).map { ($0, $0 < 12 ? "E" : "P") })
+            let superCores = SystemSensors.coreKinds(clusters: max, levels: [("Super", 6), ("Performance", 12)])
+            try expectEqual(superCores.map(\.name), ["Super", "Performance"], "6 super, 12 performance")
+            try expectEqual(superCores[0].cpus, Set(12..<18), "the six fastest")
+            try expectEqual(SystemSensors.coreKinds(clusters: [0: "X", 1: "X"], levels: []).map(\.name), ["X"], "nothing from macOS: its letter")
+            try expectEqual(SystemSensors.coreKinds(clusters: [:], levels: [("Performance", 4)]).count, 0, "no device tree: none")
+        },
+        Test(name: "system: short core labels by first letter, whole names when two share one") {
+            try expectEqual(SystemSensors.shortCoreLabels(["Super", "Performance", "Efficiency"]), ["S-cores", "P-cores", "E-cores"], "three kinds")
+            try expectEqual(SystemSensors.shortCoreLabels(["Performance", "Power"]), ["Performance", "Power"], "same letter")
+        },
+        Test(name: "system: this Mac's kinds of core cover every CPU once") {
+            let kinds = SystemSensors.coreKinds(clusters: SystemSensors.cpuClusters(), levels: SystemSensors.performanceLevels())
+            guard !kinds.isEmpty else { return }
+            let all = kinds.flatMap(\.cpus)
+            try expectEqual(all.count, Set(all).count, "no CPU twice")
+            try expectEqual(all.count, ProcessInfo.processInfo.processorCount, "every CPU")
+            try expect(!SystemSensors.performanceLevels().isEmpty, "macOS names its kinds")
+        },
+    ]
+}

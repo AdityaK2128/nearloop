@@ -13,7 +13,7 @@ struct SystemCard: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
             MeterPanel(icon: "cpu", title: "CPU", corner: latest?.cpuTemperature.map(Self.degrees), cornerIcon: "thermometer.medium",
                        points: Self.points(samples) { $0.cpu.map { $0 * 100 } }, domain: 0...100, unit: "%", decimals: 0,
-                       detail: cpuDetail(latest))
+                       detail: cpuDetail(latest), detailHelp: cpuHelp(latest))
             MeterPanel(icon: "square.grid.3x3.square", title: "GPU", corner: latest?.gpuTemperature.map(Self.degrees), cornerIcon: "thermometer.medium",
                        points: Self.points(samples) { $0.gpu.map { $0 * 100 } }, domain: 0...100, unit: "%", decimals: 0,
                        detail: gpuDetail(latest))
@@ -32,9 +32,14 @@ struct SystemCard: View {
     }
 
     private func cpuDetail(_ reading: SystemSensors.Reading?) -> String {
-        let kinds = [reading?.performanceCores.map { String(format: "P-cores %.0f%%", $0 * 100) },
-                     reading?.efficiencyCores.map { String(format: "E-cores %.0f%%", $0 * 100) }].compactMap { $0 }
-        return kinds.isEmpty ? "\(ProcessInfo.processInfo.activeProcessorCount) cores" : kinds.joined(separator: "  ·  ")
+        guard let kinds = reading?.coreKinds, !kinds.isEmpty else { return "\(ProcessInfo.processInfo.activeProcessorCount) cores" }
+        return zip(SystemSensors.shortCoreLabels(kinds.map(\.name)), kinds)
+            .map { String(format: "%@ %.0f%%", $0, $1.load * 100) }.joined(separator: "  ·  ")
+    }
+
+    private func cpuHelp(_ reading: SystemSensors.Reading?) -> String? {
+        guard let kinds = reading?.coreKinds, !kinds.isEmpty else { return nil }
+        return kinds.map { String(format: "%@ cores: %.0f%% busy", $0.name, $0.load * 100) }.joined(separator: "\n")
     }
 
     private func gpuDetail(_ reading: SystemSensors.Reading?) -> String {
@@ -88,6 +93,7 @@ struct MeterPanel: View {
     let unit: String
     let decimals: Int
     let detail: String
+    var detailHelp: String?
     var tint: Color = .accentColor
 
     @State private var hovered: Point?
@@ -117,6 +123,7 @@ struct MeterPanel: View {
                 }
                 Text(hovered.map { Self.ago($0.date, from: end) } ?? detail)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    .help(detailHelp ?? "")
             }
             chart(end: end)
         }

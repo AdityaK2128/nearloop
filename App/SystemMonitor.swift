@@ -8,10 +8,9 @@ import IOKit
 /// Stats read them. What a Mac or its macOS doesn't give is left out (nil), never guessed.
 final class SystemSensors: @unchecked Sendable {
     struct Reading: Sendable, Equatable {
-        /// Busy share of all cores, and of each kind the Mac has (performance, efficiency), 0…1.
+        /// Busy share of all cores, and of each kind of core the Mac has, fastest kind first, 0…1.
         var cpu: Double?
-        var performanceCores: Double?
-        var efficiencyCores: Double?
+        var coreKinds: [CoreLoad] = []
         var gpu: Double?
         var memoryUsedGB: Double
         var memoryTotalGB: Double
@@ -26,8 +25,12 @@ final class SystemSensors: @unchecked Sendable {
         var gpuTemperature: Double?
     }
 
+    /// One kind of core, named as macOS names it on this Mac (Performance and Efficiency, Super and Performance…).
+    struct CoreLoad: Sendable, Equatable { let name: String; let load: Double }
+    struct CoreKind: Equatable { let name: String; let cpus: Set<Int> }
+
     private var previousTicks: [[UInt32]]?
-    private lazy var clusters: [Int: String] = Self.cpuClusters()
+    private lazy var kinds: [CoreKind] = Self.coreKinds(clusters: Self.cpuClusters(), levels: Self.performanceLevels())
     private lazy var smc = SMC()
     private lazy var temperatureKeys: (cpu: [SMC.Key], gpu: [SMC.Key], power: SMC.Key?) = {
         guard let smc else { return ([], [], nil) }
@@ -37,7 +40,7 @@ final class SystemSensors: @unchecked Sendable {
     }()
     private lazy var gpuEnergy = GPUEnergy()
 
-    /// The SMC's conventions on Apple silicon: temperatures of the performance and efficiency cores, and of the GPU;
+    /// The SMC's conventions on Apple silicon: temperatures of the CPU's cores, and of the GPU;
     /// the whole Mac's power in watts.
     static let cpuTemperaturePrefixes = ["Tp", "Te"]
     static let gpuTemperaturePrefixes = ["Tg"]
@@ -50,8 +53,9 @@ final class SystemSensors: @unchecked Sendable {
             if let previousTicks, previousTicks.count == ticks.count {
                 let loads = Self.loads(previous: previousTicks, current: ticks)
                 reading.cpu = Self.mean(loads)
-                reading.performanceCores = Self.mean(loads.enumerated().filter { clusters[$0.offset] == "P" }.map(\.element))
-                reading.efficiencyCores = Self.mean(loads.enumerated().filter { clusters[$0.offset] == "E" }.map(\.element))
+                reading.coreKinds = kinds.compactMap { kind in
+                    Self.mean(loads.enumerated().filter { kind.cpus.contains($0.offset) }.map(\.element)).map { CoreLoad(name: kind.name, load: $0) }
+                }
             }
             previousTicks = ticks
         }
@@ -118,6 +122,50 @@ final class SystemSensors: @unchecked Sendable {
             if let id { found[id] = type }
         }
         return found
+    }
+
+    /// macOS's kinds of core, fastest first: each one's name and how many logical CPUs it has (`hw.perflevelN`).
+    static func performanceLevels() -> [(name: String, count: Int)] {
+        func number(_ key: String) -> Int? {
+            var value: Int32 = 0, size = MemoryLayout<Int32>.size
+            return sysctlbyname(key, &value, &size, nil, 0) == 0 ? Int(value) : nil
+        }
+        func text(_ key: String) -> String? {
+            var size = 0
+            guard sysctlbyname(key, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+            var bytes = [CChar](repeating: 0, count: size)
+            return sysctlbyname(key, &bytes, &size, nil, 0) == 0 ? String(cString: bytes) : nil
+        }
+        return (0..<(number("hw.nperflevels") ?? 0)).compactMap { level in
+            guard let name = text("hw.perflevel\(level).name"), !name.isEmpty, let count = number("hw.perflevel\(level).logicalcpu") else { return nil }
+            return (name, count)
+        }
+    }
+
+    /// The device tree's clusters (each logical CPU's letter) named by macOS's kinds of core. A cluster takes the
+    /// kind with as many CPUs when only one has that many, else the kind whose name starts with its letter; one that
+    /// matches neither keeps its letter. Fastest kind first.
+    static func coreKinds(clusters: [Int: String], levels: [(name: String, count: Int)]) -> [CoreKind] {
+        let groups = Dictionary(grouping: clusters.keys) { clusters[$0] ?? "" }
+        var taken = Set<Int>()
+        var found: [(rank: Int, kind: CoreKind)] = []
+        for (letter, cpus) in groups.sorted(by: { $0.key < $1.key }) {
+            let free = levels.indices.filter { !taken.contains($0) }
+            let sameCount = free.filter { levels[$0].count == cpus.count }
+            let level = (sameCount.count == 1 ? sameCount.first : nil)
+                ?? free.first { !letter.isEmpty && levels[$0].name.uppercased().hasPrefix(letter.uppercased()) }
+            if let level { taken.insert(level) }
+            found.append((level ?? levels.count, CoreKind(name: level.map { levels[$0].name } ?? letter, cpus: Set(cpus))))
+        }
+        return found.sorted { ($0.rank, $0.kind.name) < ($1.rank, $1.kind.name) }.map(\.kind)
+    }
+
+    /// Short labels for kinds of core: "P-cores", "E-cores", "S-cores" by their first letter, or the whole names when
+    /// two kinds share one.
+    static func shortCoreLabels(_ names: [String]) -> [String] {
+        let initials = names.map { $0.first.map { String($0).uppercased() } ?? "" }
+        guard Set(initials).count == initials.count, !initials.contains("") else { return names }
+        return initials.map { $0 + "-cores" }
     }
 
     // MARK: GPU
