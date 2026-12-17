@@ -104,11 +104,6 @@ final class FanControl: ObservableObject {
         }
     }
 
-    /// The speed a share of a fan's range is.
-    nonisolated static func rpm(share: Double, fan: SystemSensors.Fan) -> Double {
-        fan.minimum + min(1, max(0, share)) * (fan.maximum - fan.minimum)
-    }
-
     func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
 
     /// Removes the helper; the fans are macOS's again.

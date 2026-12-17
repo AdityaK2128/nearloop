@@ -115,7 +115,6 @@ extension SystemMonitorTests {
             try expectEqual(FanWriter.rpm(share: -3, minimum: 1_000, maximum: 5_000), 1_000, "never below the minimum")
             try expectEqual(FanWriter.rpm(share: 7, minimum: 1_000, maximum: 5_000), 5_000, "never above the maximum")
             try expectEqual(FanWriter.rpm(share: .nan, minimum: 1_000, maximum: 5_000), 1_000, "nonsense: the minimum")
-            try expectEqual(FanControl.rpm(share: 0.25, fan: SystemSensors.Fan(rpm: 0, minimum: 1_000, maximum: 5_000)), 2_000, "the app's preview")
         },
         Test(name: "fans: the helper answers only its own app signed by its own team") {
             try expectEqual(HelperTrust.requirement(appIdentifier: "com.example.app", team: "ABCDE12345"),

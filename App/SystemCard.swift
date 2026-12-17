@@ -336,12 +336,12 @@ struct ThermalsCard: View {
                         if !editing { control.setShare(control.share) }
                     }
                     .controlSize(.small)
-                    Text(String(format: "%.0f%%", control.share * 100)).font(.callout.weight(.semibold)).monospacedDigit()
-                        .frame(width: 40, alignment: .trailing)
-                }
-                if let first = fans.first {
-                    Text("About \(Int(FanControl.rpm(share: control.share, fan: first)).formatted()) RPM" + (fans.count > 1 ? " for fan 1" : ""))
-                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    // Sized for "100%" so the slider doesn't move as the number grows, and never wraps.
+                    ZStack(alignment: .trailing) {
+                        Text("100%").hidden()
+                        Text(String(format: "%.0f%%", control.share * 100))
+                    }
+                    .font(.callout.weight(.semibold)).monospacedDigit().lineLimit(1).fixedSize()
                 }
             }
         }
