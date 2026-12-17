@@ -234,17 +234,6 @@ private struct ServerCard: View {
     /// Loop is an experimental feature: its menu shows only with Settings › Show Experimental Features on.
     @AppStorage(Page.experimentalKey) private var experimental = false
 
-    var title: String {
-        switch server.phase {
-        case .ready: return server.record?.modelName ?? "Running"
-        case .starting: return server.restarting.map { "Restarting \($0)…" } ?? "Loading \(server.record?.modelName ?? "model")…"
-        case .stopping: return server.record?.persistentCache == true ? "Saving Cache…" : "Stopping…"
-        case .external: return Offload.shared.owns(port: server.externalPort) ? "\(Offload.shared.saved.modelName) with iPhone" : "External Server Detected"
-        case .failed: return "Failed to Start"
-        case .stopped: return "No Model Loaded"
-        }
-    }
-
     var suggestion: LocalModel? {
         if let model = store.model(at: nextPath) { return model }
         return store.agentModel
@@ -262,18 +251,24 @@ private struct ServerCard: View {
     private func contextPicker(_ model: LocalModel) -> some View {
         let choice = Binding<String>(get: { _ = contextPicks; return Prefs.context(for: model) },
                                      set: { Prefs.choose(context: $0, for: model); contextPicks += 1 })
-        return Picker("Context", selection: choice) {
-            ForEach(model.contexts, id: \.self) { context in
-                let label = model.contextLabel(context)
-                if let tokens = model.contextTokens(context), let need = SystemMemory.estimatedNeedGB(model, tokens: tokens) {
-                    Text(label + String(format: "  ·  about %.1f GB", need)
-                         + (SystemMemory.spillsToSSD(model, tokens: tokens) ? ", rest on SSD" : "")).tag(context)
-                } else {
-                    Text(label).tag(context)
+        return Menu {
+            Picker("Context", selection: choice) {
+                ForEach(model.contexts, id: \.self) { context in
+                    let label = model.contextLabel(context)
+                    if let tokens = model.contextTokens(context), let need = SystemMemory.estimatedNeedGB(model, tokens: tokens) {
+                        Text(label + String(format: "  ·  about %.1f GB", need)
+                             + (SystemMemory.spillsToSSD(model, tokens: tokens) ? ", rest on SSD" : "")).tag(context)
+                    } else {
+                        Text(label).tag(context)
+                    }
                 }
             }
+            .pickerStyle(.inline).labelsHidden()
+        } label: {
+            ChipLabel(icon: "text.line.last.and.arrowtriangle.forward", title: "Context",
+                      value: model.contextLabel(choice.wrappedValue).replacingOccurrences(of: " (Max)", with: ""))
         }
-        .labelsHidden().fixedSize()
+        .chipMenu()
         .help("The context the next load uses. Larger holds longer conversations and takes more memory.")
     }
 
@@ -286,10 +281,16 @@ private struct ServerCard: View {
                 let level = Prefs.thinking(for: model)
                 return Thinking.choices(options).contains(level) ? level : Thinking.auto
             }, set: { Prefs.setThinking($0, for: model); thinkingPicks += 1 })
-            Picker("Thinking", selection: choice) {
-                ForEach(Thinking.choices(options), id: \.self) { Text(Thinking.label($0, options)).tag($0) }
+            Menu {
+                Picker("Thinking", selection: choice) {
+                    ForEach(Thinking.choices(options), id: \.self) { Text(Thinking.label($0, options).replacingOccurrences(of: "Agent Thinking: ", with: "")).tag($0) }
+                }
+                .pickerStyle(.inline).labelsHidden()
+            } label: {
+                ChipLabel(icon: "brain", title: "Agent Thinking",
+                          value: Thinking.label(choice.wrappedValue, options).replacingOccurrences(of: "Agent Thinking: ", with: ""))
             }
-            .labelsHidden().fixedSize()
+            .chipMenu()
             .help("How much the model thinks before answering for coding agents and other apps, including apps with no setting of their own. App Decides leaves it to each app. Nearloop’s Chat has its own Think menu. Takes effect on the next request; no reload.")
         }
     }
@@ -300,7 +301,7 @@ private struct ServerCard: View {
         if model.loops && experimental {
             let _ = loopPicks
             let current = Prefs.loopAdapter(for: model)
-            Menu(current.map { "Loop: " + $0.label } ?? "Loop: Off") {
+            Menu {
                 Button { Prefs.setLoopAdapter(nil, for: model); loopPicks += 1 } label: {
                     if current == nil { Label("Off", systemImage: "checkmark") } else { Text("Off") }
                 }
@@ -320,8 +321,10 @@ private struct ServerCard: View {
                 if let search = LoopAdapter.searchURL(family: model.architecture) {
                     Button("Find Adapters on Hugging Face") { NSWorkspace.shared.open(search) }
                 }
+            } label: {
+                ChipLabel(icon: "repeat", title: "Loop", value: current?.label ?? "Off")
             }
-            .fixedSize()
+            .chipMenu()
             .help("A loop adapter runs the model's middle layers two or three times a token: it can answer hard problems better, writes more slowly and holds more memory per token of context. Choose the folder holding its \(LoopAdapter.manifest) and .safetensors. Takes effect at the next load.")
         }
     }
@@ -348,14 +351,17 @@ private struct ServerCard: View {
     @ViewBuilder private func energyPicker(running: Bool) -> some View {
         if splash.options.contains("--gpu-share") {
             let current = SplashEnergy(rawValue: energy) ?? .high
-            Menu("Energy: " + current.title + (energyNote.map { " (\($0))" } ?? "")) {
+            Menu {
                 ForEach(SplashEnergy.allCases, id: \.self) { mode in
                     Button { choose(mode, running: running) } label: {
                         if mode == current { Label(mode.title, systemImage: "checkmark") } else { Text(mode.title) }
                     }
                 }
+            } label: {
+                ChipLabel(icon: current == .high ? "bolt" : "leaf", title: "Energy",
+                          value: current.title + (energyNote.map { " (\($0))" } ?? ""))
             }
-            .fixedSize()
+            .chipMenu()
             .help("Splash’s Energy Mode: the share of the GPU’s time Splash keeps busy. High Performance runs at full speed; Balanced at about three quarters, with less power and quieter fans; Power Saver at about half, with the least. Changes a loaded model at once, and applies to every Splash model.")
         }
     }
@@ -372,7 +378,7 @@ private struct ServerCard: View {
         if model.engine == .splash, experimental, splash.options.contains("--lora") {
             let _ = loraPicks
             let current = Prefs.lora(for: model)
-            Menu(current.map { "LoRA: " + $0.name } ?? "LoRA: Off") {
+            Menu {
                 Button { Prefs.setLora(nil, for: model); loraPicks += 1 } label: {
                     if current == nil { Label("Off", systemImage: "checkmark") } else { Text("Off") }
                 }
@@ -392,8 +398,10 @@ private struct ServerCard: View {
                 if let search = LoraAdapter.searchURL(for: model) {
                     Button("Find LoRAs on Hugging Face") { NSWorkspace.shared.open(search) }
                 }
+            } label: {
+                ChipLabel(icon: "paintbrush.pointed", title: "LoRA", value: current?.name ?? "Off")
             }
-            .fixedSize()
+            .chipMenu()
             .help("A LoRA adapter changes how the model writes, such as a style or a task it was trained for, without changing its weights. Use one trained for this model. Choose the folder holding \(LoraAdapter.config) and \(LoraAdapter.weights). Takes effect at the next load.")
         }
     }
@@ -417,7 +425,7 @@ private struct ServerCard: View {
 
     /// Every model ready to load, by engine, to pick the next one without leaving Home.
     private var modelMenu: some View {
-        Menu("Choose Model") {
+        Menu {
             ForEach(store.engines, id: \.self) { engine in
                 Section(engine.name) {
                     ForEach(store.runnable.filter { $0.engine == engine }) { model in
@@ -430,32 +438,40 @@ private struct ServerCard: View {
             Divider()
             Button("Open Library…") { store.page = .models }
             Button("Download Models…") { store.page = .discover }
+        } label: {
+            ChipLabel(icon: "square.stack.3d.up", title: nil, value: "Change Model")
         }
-        .fixedSize()
+        .chipMenu()
         .help("Pick the model Load starts, with \(Engines.list(store.engines.map(\.name), joiner: "or"))")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .center, spacing: 14) {
-                StatusDot(server: server).scaleEffect(1.5).frame(width: 14)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.title2.weight(.semibold)).lineLimit(1)
-                    subtitle.font(.callout).foregroundStyle(.secondary).lineLimit(2)
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .center, spacing: 20) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 7) {
+                        StatusDot(server: server)
+                        Text(status).font(.caption.weight(.semibold)).foregroundStyle(statusTint).textCase(.uppercase)
+                    }
+                    Text(headline).font(.system(size: 24, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                        .help(headlineHelp)
+                    subtitle.font(.callout).foregroundStyle(.secondary).lineLimit(3)
                     if server.phase == .ready, server.stats.weightsReleased {
                         Label("Memory freed while idle. The next request reads the model back.", systemImage: "moon.zzz")
                             .font(.caption).foregroundStyle(.secondary)
                             .help("Splash frees the model’s memory after a while without requests (Settings › Engine › Free Memory When Idle).")
                     }
                 }
-                // The name and status keep room to be read, however many controls sit beside them.
+                // The name and status keep room to be read, however wide the action beside them.
                 .frame(minWidth: 240, alignment: .leading).layoutPriority(1)
-                Spacer(minLength: 20)
-                if !server.canLoad { actions.fixedSize() }
+                Spacer(minLength: 12)
+                primaryAction
             }
-            // Before a load the controls (engine, model, context, thinking, Load) get a row of their own under the
-            // name, lined up with it, so neither squeezes the other.
-            if server.canLoad { actions.padding(.leading, 28) }
+            let chips = chipRow
+            if hasChips {
+                Divider().opacity(0.6)
+                chips
+            }
             if server.owned {
                 Divider()
                 LiveStats(server: server)
@@ -466,6 +482,85 @@ private struct ServerCard: View {
             }
         }.card(padding: 24)
     }
+
+    /// What the card is doing, above the model's name.
+    private var status: String {
+        switch server.phase {
+        case .ready: return "Running"
+        case .starting: return server.restarting != nil ? "Restarting" : "Loading"
+        case .stopping: return server.record?.persistentCache == true ? "Saving Cache" : "Stopping"
+        case .external: return Offload.shared.owns(port: server.externalPort) ? "Running with iPhone" : "External Server"
+        case .failed: return "Failed to Start"
+        case .stopped:
+            if let model = suggestion, model.drive == nil { return "Ready to Load" }
+            return "No Model Loaded"
+        }
+    }
+
+    private var statusTint: Color {
+        switch server.phase {
+        case .ready, .external: return .green
+        case .starting, .stopping: return .orange
+        case .failed: return .red
+        case .stopped: return .secondary
+        }
+    }
+
+    /// The model, in large type: the one running, or the one Load starts.
+    private var headline: String {
+        switch server.phase {
+        case .ready, .starting, .stopping:
+            return server.restarting ?? server.record.map { Self.displayName($0.modelName).name } ?? "Model"
+        case .external:
+            return Offload.shared.owns(port: server.externalPort) ? Offload.shared.saved.modelName : "Another app’s server"
+        case .failed, .stopped:
+            return suggestion.map { Self.displayName($0.name).name } ?? "No Model Loaded"
+        }
+    }
+
+    private var headlineHelp: String {
+        if let record = server.record { return record.modelName }
+        return suggestion?.name ?? ""
+    }
+
+    /// A model's name for the headline, and the build it names apart: "Qwen4-35B-A3B-Heretic-GGUF:IQ4_XS" reads
+    /// "Qwen4-35B-A3B-Heretic" and "IQ4_XS"; "owner--Model" reads "Model". Nothing is listed by model.
+    static func displayName(_ name: String) -> (name: String, build: String?) {
+        var base = name, build: String?
+        if let colon = name.lastIndex(of: ":") {
+            base = String(name[..<colon])
+            build = String(name[name.index(after: colon)...])
+        }
+        if let owner = base.range(of: "--", options: .backwards) { base = String(base[owner.upperBound...]) }
+        for suffix in ["-GGUF", "-gguf"] where base.hasSuffix(suffix) { base.removeLast(suffix.count) }
+        return (base.isEmpty ? name : base, build?.isEmpty == true ? nil : build)
+    }
+
+    /// Load before anything runs; Stop while it does.
+    @ViewBuilder private var primaryAction: some View {
+        if server.owned {
+            Button(role: .destructive) { server.stop() } label: { Label("Stop", systemImage: "stop.fill").padding(.horizontal, 6) }
+                .controlSize(.large).disabled(server.phase == .stopping)
+        } else if server.phase == .external, Offload.shared.serving {
+            Button(role: .destructive) { Offload.shared.stop() } label: { Label("Stop", systemImage: "stop.fill").padding(.horizontal, 6) }
+                .controlSize(.large)
+        } else if server.canLoad, let model = suggestion {
+            Button { store.load(model, context: Prefs.context(for: model)) } label: {
+                Label("Load", systemImage: "play.fill").font(.body.weight(.semibold)).padding(.horizontal, 14).padding(.vertical, 3)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.return, modifiers: .command)
+            .disabled(model.drive != nil)
+            .help(model.drive.map { $0.summary + " " + $0.advice } ?? "Load \(model.name) with \(model.engine.name) (⌘↩)")
+        } else if server.canLoad {
+            Button { store.page = store.runnable.isEmpty ? .discover : .models } label: {
+                Label(store.runnable.isEmpty ? "Get a Model" : "Choose Model", systemImage: "square.stack.3d.up").padding(.horizontal, 6)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+        }
+    }
+
+    /// Whether the chip row has anything to show.
+    private var hasChips: Bool { server.owned || (server.canLoad && (suggestion != nil || store.engines.count > 1)) }
 
     /// Kapitsa's SSD prompt cache keeps agents' prompts across model loads; say when it can't.
     @ViewBuilder private var promptCacheNote: some View {
@@ -497,14 +592,15 @@ private struct ServerCard: View {
             let holder = Offload.shared.owns(port: server.externalPort) ? "iPhone Offload (Experimental)" : server.externalHolder
             Text(([ "Port \(String(server.externalPort))", holder.isEmpty ? nil : holder ].compactMap { $0 }).joined(separator: "  ·  "))
         } else if let model = suggestion, let trouble = model.drive {
-            Text("\(model.name)  ·  Its files are on \(trouble.name), which " + (trouble.disconnected ? "isn’t connected." : "can’t be read."))
+            Text("Its files are on \(trouble.name), which " + (trouble.disconnected ? "isn’t connected." : "can’t be read."))
                 .foregroundStyle(.orange).lineLimit(3).fixedSize(horizontal: false, vertical: true)
         } else if let model = suggestion {
-            // Before anything loads: what Load Model will start, and with which engine and context.
+            // Before anything loads: the build, the engine, the context and the memory Load will start it with.
             let context = Prefs.context(for: model)
-            let _ = loopPicks
-            Text(([model.name, "Loads with " + model.engine.name, model.contextLabel(context).replacingOccurrences(of: " (Max)", with: "") + " context",
-                   Prefs.loopAdapter(for: model).map { "Looped, " + $0.label }]
+            let _ = (loopPicks, contextPicks)
+            let need = model.contextTokens(context).flatMap { SystemMemory.estimatedNeedGB(model, tokens: $0) }
+            Text(([Self.displayName(model.name).build, model.engine.name, model.contextLabel(context).replacingOccurrences(of: " (Max)", with: "") + " context",
+                   need.map { String(format: "about %.1f GB", $0) }, Prefs.loopAdapter(for: model).map { "Looped, " + $0.label }]
                   .compactMap { $0 }.joined(separator: "  ·  ")) + speedNote(model))
                 // Wraps rather than cutting off the engine and context in a narrow window.
                 .lineLimit(3).fixedSize(horizontal: false, vertical: true)
@@ -533,40 +629,73 @@ private struct ServerCard: View {
         return String(format: "  ·  %.0f tok/s", speed)
     }
 
-    /// Wraps onto another row in a narrow window rather than running past the card's edge.
-    @ViewBuilder private var actions: some View {
-        FlowLayout(spacing: 10) {
+    /// The settings of the model running or about to load, as one row of quiet chips; wraps in a narrow window.
+    @ViewBuilder private var chipRow: some View {
+        FlowLayout(spacing: 8) {
             if server.owned {
                 if let record = server.record, let model = store.model(at: record.modelPath) { thinkingPicker(model) }
                 if server.record?.engine == .splash { energyPicker(running: true) }
-                Button("Logs") { store.showLog = true }
-                Button("Stop", role: .destructive) { server.stop() }.disabled(server.phase == .stopping)
+                Button { store.showLog = true } label: { ChipLabel(icon: "doc.text.magnifyingglass", title: nil, value: "Logs", menu: false) }
+                    .buttonStyle(.plain)
             } else if server.phase == .external, Offload.shared.serving {
-                Button("Details") { store.page = .experimental }
-                Button("Stop", role: .destructive) { Offload.shared.stop() }
+                Button { store.page = .experimental } label: { ChipLabel(icon: "info.circle", title: nil, value: "Details", menu: false) }
+                    .buttonStyle(.plain)
             }
             if server.canLoad {
                 // The engine switch shows when more than one engine has a model to load.
                 if store.engines.count > 1 {
-                    Picker("Engine", selection: engineChoice) {
-                        ForEach(store.engines, id: \.self) { Text($0.name).tag($0) }
+                    Menu {
+                        Picker("Engine", selection: engineChoice) {
+                            ForEach(store.engines, id: \.self) { Text($0.name).tag($0) }
+                        }
+                        .pickerStyle(.inline).labelsHidden()
+                    } label: {
+                        ChipLabel(icon: "cpu", title: "Engine", value: engineChoice.wrappedValue.name)
                     }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .chipMenu()
                     .help("The engine the next load uses. Switching picks the same model in that engine when it has one.")
                 }
-                if store.runnable.isEmpty { Button("Choose Model…") { store.page = .models } } else { modelMenu }
+                if !store.runnable.isEmpty { modelMenu }
                 if let model = suggestion {
                     if !model.contexts.isEmpty { contextPicker(model) }
                     thinkingPicker(model)
                     loopPicker(model)
                     loraPicker(model)
                     if model.engine == .splash, !server.owned { energyPicker(running: false) }
-                    Button("Load with \(model.engine.name)") { store.load(model, context: Prefs.context(for: model)) }
-                        .buttonStyle(.borderedProminent).fixedSize()
-                        .disabled(model.drive != nil).help(model.drive.map { $0.summary + " " + $0.advice } ?? "")
                 }
             }
-        }.controlSize(.large)
+        }
+    }
+}
+
+/// A setting on Home's model card: an icon, what it is, and its value, in a soft capsule. A menu's shows a chevron.
+private struct ChipLabel: View {
+    let icon: String
+    let title: String?
+    let value: String
+    var menu = true
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            if let title { Text(title).foregroundStyle(.secondary) }
+            Text(value).foregroundStyle(.primary)
+            if menu { Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(.tertiary) }
+        }
+        .font(.callout).lineLimit(1).monospacedDigit()
+        .padding(.horizontal, 11).padding(.vertical, 5)
+        .background(Capsule().fill(Color.primary.opacity(hovering ? 0.10 : 0.06)))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+        .contentShape(Capsule())
+        .onHover { hovering = $0 }
+    }
+}
+
+private extension View {
+    /// A Menu drawn as its ChipLabel alone.
+    func chipMenu() -> some View {
+        menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
     }
 }
 
