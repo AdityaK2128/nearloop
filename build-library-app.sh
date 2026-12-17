@@ -32,6 +32,24 @@ chmod 755 "$app/Contents/MacOS/nearloop-speech"
 # Agents launched from Nearloop run under nearloop-pty, which lets dictation type into them (AgentPty/).
 /usr/bin/clang -O2 -Wall -mmacosx-version-min=14.0 -arch arm64 "$project_dir/AgentPty/nearloop-pty.c" -o "$app/Contents/MacOS/nearloop-pty"
 chmod 755 "$app/Contents/MacOS/nearloop-pty"
+# Manual fan speeds: the fan helper, a launch daemon that runs as root (FanHelper/), registered by the app only
+# when Manual is chosen. It shares the SMC reader and the protocol with the app.
+bundle_id=${BUNDLE_ID:-com.adityak2128.nearloop}
+/usr/bin/swiftc -swift-version 5 -O -target arm64-apple-macosx14.0 \
+  "$project_dir"/FanHelper/*.swift "$project_dir/App/SMC.swift" "$project_dir/App/FanControlProtocol.swift" \
+  -o "$app/Contents/MacOS/nearloop-fans"
+chmod 755 "$app/Contents/MacOS/nearloop-fans"
+mkdir -p "$app/Contents/Library/LaunchDaemons"
+cat > "$app/Contents/Library/LaunchDaemons/$bundle_id.fans.plist" <<FANS
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$bundle_id.fans</string>
+<key>BundleProgram</key><string>Contents/MacOS/nearloop-fans</string>
+<key>MachServices</key><dict><key>$bundle_id.fans</key><true/></dict>
+<key>AssociatedBundleIdentifiers</key><array><string>$bundle_id</string></array>
+</dict></plist>
+FANS
 for notice in LICENSE THIRD_PARTY_NOTICES; do
   [[ -f "$kapitsa_share/$notice" ]] && cp "$kapitsa_share/$notice" "$app/Contents/Resources/kapitsa-licenses/"
 done
@@ -51,7 +69,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Nearloop</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundleIdentifier</key><string>${BUNDLE_ID:-com.adityak2128.nearloop}</string>
+<key>CFBundleIdentifier</key><string>$bundle_id</string>
 <key>CFBundleName</key><string>Nearloop</string>
 <key>CFBundleDisplayName</key><string>Nearloop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -75,5 +93,6 @@ PLIST
 /usr/bin/codesign --force --sign - "$app/Contents/MacOS/kapitsa"
 /usr/bin/codesign --force --sign - "$app/Contents/MacOS/nearloop-speech"
 /usr/bin/codesign --force --sign - "$app/Contents/MacOS/nearloop-pty"
+/usr/bin/codesign --force --sign - "$app/Contents/MacOS/nearloop-fans"
 /usr/bin/codesign --force --sign - --entitlements "$project_dir/Nearloop.entitlements" "$app"
 print "Built $app (Kapitsa: $("$kapitsa_bin" --version 2>/dev/null | head -1))"

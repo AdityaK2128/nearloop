@@ -55,9 +55,9 @@ struct SystemCard: View {
         let total = SystemMemory.totalGB
         let pressure = latest?.pressure ?? 1
         let detail: String = {
-            if let swap = latest?.swapGB, swap >= 0.1 { return String(format: "%.1f GB swapped to disk", swap) }
-            return Prefs.protectMemory ? String(format: "Models can use %.0f GB now", max(0, SystemMemory.safeBudgetGB()))
-                                       : "Memory protection is off"
+            let available = String(format: "%.1f GB available", max(0, (latest?.memoryTotalGB ?? total) - (latest?.memoryUsedGB ?? 0)))
+            if let swap = latest?.swapGB, swap >= 0.1 { return available + String(format: "  ·  %.1f GB swapped", swap) }
+            return available
         }()
         MeterPanel(icon: "memorychip", title: "Memory",
                    corner: pressure >= 4 ? "Critical" : pressure >= 2 ? "Elevated" : "Normal",
@@ -197,6 +197,7 @@ struct MeterPanel: View {
 struct ThermalsCard: View {
     let samples: [SystemMonitor.Sample]
     @State private var hovered: Int?
+    @ObservedObject private var control = FanControl.shared
 
     static let cpuColor = Color(nsColor: .systemBlue), gpuColor = Color(nsColor: .systemPink)
 
@@ -287,7 +288,16 @@ struct ThermalsCard: View {
 
     private func fanList(_ fans: [SystemSensors.Fan]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Fans", systemImage: "fan").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Label("Fans", systemImage: "fan").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Picker("Fans", selection: Binding(get: { control.manual }, set: { control.setManual($0) })) {
+                    Text("Auto").tag(false)
+                    Text("Manual").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
+                .help("Auto: macOS runs the fans; Nearloop doesn’t touch them. Manual: Nearloop sets their speed while it’s open.")
+            }
             ForEach(Array(fans.enumerated()), id: \.offset) { index, fan in
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline) {
@@ -303,11 +313,40 @@ struct ThermalsCard: View {
                         }
                     }
                     .frame(height: 5)
-                    Text(fan.stopped ? "Stopped while the Mac is cool" : String(format: "%.0f%% of its range", fan.share * 100))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .help("Runs from \(Int(fan.minimum).formatted()) to \(Int(fan.maximum).formatted()) RPM; macOS stops it when the Mac is cool.")
+                }
+                .help("Runs from \(Int(fan.minimum).formatted()) to \(Int(fan.maximum).formatted()) RPM")
+            }
+            if control.manual { manualControls(fans) }
+        }
+    }
+
+    @ViewBuilder
+    private func manualControls(_ fans: [SystemSensors.Fan]) -> some View {
+        if control.needsApproval {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Allow Nearloop in the background in Login Items, and Manual starts.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Open Login Items") { control.openLoginItems() }.controlSize(.small)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Image(systemName: "fan").imageScale(.small).foregroundStyle(.secondary)
+                    Slider(value: $control.share, in: 0...1) { editing in
+                        if !editing { control.setShare(control.share) }
+                    }
+                    .controlSize(.small)
+                    Text(String(format: "%.0f%%", control.share * 100)).font(.callout.weight(.semibold)).monospacedDigit()
+                        .frame(width: 40, alignment: .trailing)
+                }
+                if let first = fans.first {
+                    Text("About \(Int(FanControl.rpm(share: control.share, fan: first)).formatted()) RPM" + (fans.count > 1 ? " for fan 1" : ""))
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
+        }
+        if let problem = control.problem {
+            Text(problem).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

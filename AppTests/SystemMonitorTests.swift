@@ -101,3 +101,40 @@ extension SystemMonitorTests {
         },
     ]
 }
+
+extension SystemMonitorTests {
+    static let fanControl: [Test] = [
+        Test(name: "fans: the helper writes fan keys alone") {
+            for key in ["Ftst", "F0Md", "F1md", "F0Tg", "F9Tg"] { try expect(FanWriter.isFanKey(key), "\(key) is a fan key") }
+            for key in ["F0Mn", "F0Mx", "F0Ac", "PSTR", "FNum", "Tp01", "FaMd", "F0M", "F0Mdx", "#KEY", ""] {
+                try expect(!FanWriter.isFanKey(key), "\(key) isn't writable")
+            }
+        },
+        Test(name: "fans: a manual speed stays within the fan's range, whatever share is asked") {
+            try expectEqual(FanWriter.rpm(share: 0.5, minimum: 1_000, maximum: 5_000), 3_000, "halfway")
+            try expectEqual(FanWriter.rpm(share: -3, minimum: 1_000, maximum: 5_000), 1_000, "never below the minimum")
+            try expectEqual(FanWriter.rpm(share: 7, minimum: 1_000, maximum: 5_000), 5_000, "never above the maximum")
+            try expectEqual(FanWriter.rpm(share: .nan, minimum: 1_000, maximum: 5_000), 1_000, "nonsense: the minimum")
+            try expectEqual(FanControl.rpm(share: 0.25, fan: SystemSensors.Fan(rpm: 0, minimum: 1_000, maximum: 5_000)), 2_000, "the app's preview")
+        },
+        Test(name: "fans: the helper answers only its own app signed by its own team") {
+            try expectEqual(HelperTrust.requirement(appIdentifier: "com.example.app", team: "ABCDE12345"),
+                            #"identifier "com.example.app" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345""#, "the requirement")
+            try expectEqual(HelperTrust.requirement(appIdentifier: #"x" or anchor apple"#, team: "ABCDE12345"), nil, "nothing slipped in")
+            try expectEqual(HelperTrust.requirement(appIdentifier: "com.example.app", team: #"A" or true"#), nil, "nor through the team")
+            try expectEqual(HelperTrust.requirement(appIdentifier: "", team: "ABCDE12345"), nil, "no identifier")
+            try expectEqual(HelperTrust.requirement(appIdentifier: "com.example.app", team: ""), nil, "no team: answers no one")
+        },
+        Test(name: "fans: the daemon's label and plist come from the app's identifier") {
+            try expectEqual(FanControlService.label(appIdentifier: "com.example.app"), "com.example.app.fans", "label")
+            try expectEqual(FanControlService.plistName(appIdentifier: "com.example.app"), "com.example.app.fans.plist", "plist")
+        },
+        Test(name: "fans: Manual is off until chosen, and the speed share is kept within 0 and 1") {
+            defer { ["fansManual", "fansShare"].forEach { Prefs.defaults.removeObject(forKey: $0) } }
+            try expect(!Prefs.fansManual, "Auto by default: macOS runs the fans")
+            try expectEqual(Prefs.fansShare, 0.5, "half by default")
+            Prefs.fansShare = 3
+            try expectEqual(Prefs.fansShare, 1, "clamped")
+        },
+    ]
+}

@@ -26,6 +26,8 @@ fi
 
 sources=("$project_dir"/App/*.swift)
 sources=(${sources:#*/App/Main.swift})
+# The fan helper's rules (which keys it writes, whom it answers, the speeds it sets), not its entry point.
+sources+=("$project_dir/FanHelper/Fans.swift" "$project_dir/FanHelper/Trust.swift")
 print "Building the tests…"
 /usr/bin/swiftc -swift-version 5 -parse-as-library -Onone -D NEARLOOP_TESTS \
   -target arm64-apple-macosx14.0 \

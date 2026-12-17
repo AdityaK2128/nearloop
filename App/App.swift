@@ -302,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         signal(SIGPIPE, SIG_IGN)
             await AppStore.shared.bootstrap()
             RemoteAccess.shared.startIfEnabled()
+            FanControl.shared.resume()
         }
     }
 
