@@ -299,38 +299,6 @@ private struct RequestsTable: View {
     }
 }
 
-struct MemoryGauge: View {
-    @State private var free = SystemMemory.availableGB()
-    @State private var pressure = SystemMemory.pressure()
-    let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
-
-    var body: some View {
-        let total = SystemMemory.totalGB
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Memory", systemImage: "memorychip").font(.headline)
-                Spacer()
-                Text(pressure >= 4 ? "Critical" : pressure >= 2 ? "Elevated" : "Normal")
-                    .font(.caption.weight(.medium)).foregroundStyle(pressure >= 4 ? .red : pressure >= 2 ? .orange : .green)
-            }
-            ProgressView(value: max(0, min(1, (total - free) / total)))
-                .tint(pressure >= 4 ? .red : pressure >= 2 ? .orange : .accentColor)
-            HStack(alignment: .firstTextBaseline) {
-                Text(String(format: "%.0f GB", free)).font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit()
-                Text(String(format: "available of %.0f GB", total)).foregroundStyle(.secondary)
-            }
-            Text(Prefs.protectMemory
-                 ? String(format: "Models can use up to %.0f GB right now, with %.0f GB reserved for other apps.", max(0, SystemMemory.safeBudgetGB()), Prefs.memoryMargin)
-                 : "Memory protection is off. Large models may cause swapping.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        .onReceive(timer) { _ in
-            free = SystemMemory.availableGB()
-            pressure = SystemMemory.pressure()
-        }
-    }
-}
-
 /// The button for one catalog variant: Download, Pause, Resume, Retry, or Load once it is on disk.
 /// Progress is shown separately, under the row, by `DownloadProgressLine`, so the two never compete for space.
 struct VariantAction: View {

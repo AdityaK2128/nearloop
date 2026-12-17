@@ -33,11 +33,9 @@ struct HomeView: View {
                 TodayCard(store: store).card()
             }
             VStack(alignment: .leading, spacing: 14) {
-                SectionHeader(title: "System")
-                HStack(alignment: .top, spacing: 14) {
-                    MemoryGauge().frame(maxHeight: .infinity, alignment: .top).card()
-                    ConnectCard(server: server).frame(maxHeight: .infinity, alignment: .top).card()
-                }.fixedSize(horizontal: false, vertical: true)
+                SectionHeader(title: "System", detail: SystemSensors.machine) { EmptyView() }
+                SystemCard()
+                ConnectCard(server: server).card()
             }
         }
         .readsSplashTopPick()
@@ -689,6 +687,8 @@ private struct ChipLabel: View {
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
         .contentShape(Capsule())
         .onHover { hovering = $0 }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([title, value].compactMap { $0 }.joined(separator: ": "))
     }
 }
 
