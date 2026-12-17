@@ -94,11 +94,21 @@ enum SystemMemory {
     /// The tokens of context the engine said it can keep in memory for this model, or for another build of it when
     /// this one hasn't loaded yet. It counts the memory it frees as a conversation grows (streamed experts give
     /// theirs back), so it is the better guide to when the SSD takes over than the KV cache alone.
+    ///
+    /// A load with 4-bit context that hasn't been measured yet goes by an 8-bit load's figure, which it holds about
+    /// 8 / 4.5 times as many tokens of (`fourBitShare`).
     static func residentTokens(_ model: LocalModel) -> Int? {
-        if let own = Prefs.residentMeasured[measureKey(model)] ?? Prefs.residentMeasured[model.path], own > 0 { return own }
-        guard let sibling = Prefs.familyMeasured[familyKey(model)], sibling.path != model.path else { return nil }
-        return sibling.resident.flatMap { $0 > 0 ? $0 : nil }
+        if let own = Prefs.residentMeasured[measureKey(model)], own > 0 { return own }
+        let unmeasured = { (tokens: Int) -> Int in model.takesFourBitKV ? Int(Double(tokens) / fourBitShare) : tokens }
+        if let plain = Prefs.residentMeasured[model.path], plain > 0 { return unmeasured(plain) }
+        guard let sibling = Prefs.familyMeasured[familyKey(model)], sibling.path != model.path,
+              let resident = sibling.resident, resident > 0 else { return nil }
+        return unmeasured(resident)
     }
+
+    /// The memory 4-bit context (NVFP4) takes for what 8-bit takes 1 of: 4 bits a value and an 8-bit scale for each
+    /// 16 values, against 8 bits a value.
+    static let fourBitShare = 4.5 / 8
 
     /// The model a measurement stands for: its family and format, under its engine.
     static func familyKey(_ model: LocalModel) -> String { "\(model.engine.rawValue)|\(model.architecture)|\(model.format)" }
@@ -196,8 +206,7 @@ enum SystemMemory {
     /// KV-cache bytes per token: measured by Kapitsa when the model last loaded, else from its config.
     static func kvBytesPerToken(_ model: LocalModel) -> (bytes: Int, measured: Bool)? {
         if let measured = Prefs.kvMeasured[model.path], measured > 0 { return (measured, true) }
-        // 4-bit context (NVFP4): 4 bits a value and an 8-bit scale for each 16, against 8 bits a value.
-        let share = model.takesFourBitKV ? 4.5 / 8 : 1
+        let share = model.takesFourBitKV ? fourBitShare : 1
         return model.kvBytesPerToken.flatMap { $0 > 0 ? (max(1, Int(Double($0) * share)), false) : nil }
     }
 

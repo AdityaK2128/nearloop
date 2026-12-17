@@ -198,6 +198,18 @@ enum SplashOptionsTests {
                 Prefs.splashFourBitKV = true
                 try expect(SystemMemory.measureKey(model) != plainKey, "a 4-bit load is measured apart")
                 try expectEqual(SystemMemory.kvBytesPerToken(model)?.bytes, 9_000, "4.5 bits a value against 8")
+                // Before a 4-bit load is measured, an 8-bit load's tokens in memory stand for 8 / 4.5 times as many.
+                var residents = Prefs.residentMeasured
+                residents[model.path] = 450_000
+                Prefs.residentMeasured = residents
+                defer { var back = Prefs.residentMeasured; back[model.path] = nil; back[SystemMemory.measureKey(model)] = nil; Prefs.residentMeasured = back }
+                try expectEqual(SystemMemory.residentTokens(model), 800_000, "unmeasured 4-bit load")
+                residents[SystemMemory.measureKey(model)] = 900_000
+                Prefs.residentMeasured = residents
+                try expectEqual(SystemMemory.residentTokens(model), 900_000, "its own measurement once it has one")
+                Prefs.splashFourBitKV = false
+                try expectEqual(SystemMemory.residentTokens(model), 450_000, "8-bit as measured")
+                Prefs.splashFourBitKV = true
                 let settings = ServeSettings(model: model, context: "max", port: 8123, apiId: "q", memoryBudgetGB: nil)
                 try expectEqual(Splash.cacheSettings(settings), "original weights, 4-bit context, no LoRA")
                 try expect(Splash.coldCacheNote(model, settings) == nil, "first load: nothing saved before")
