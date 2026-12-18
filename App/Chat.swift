@@ -158,6 +158,30 @@ struct Conversation: Codable, Identifiable, Hashable {
     /// The device it was started on, through Remote Chat; nil for a chat started on this Mac (and chats from
     /// before this was kept).
     var origin: ChatOrigin?
+    /// Named by the model from its first exchange, or by the user: the title isn't replaced. Optional, so older
+    /// chats load (and count as not named).
+    var named: Bool?
+
+    /// One message from the user, a short one, with nothing attached: a "hi".
+    var isOneLiner: Bool {
+        let asked = messages.filter { $0.role == .user }
+        guard asked.count == 1, let only = asked.first else { return false }
+        return only.images.isEmpty && (only.files ?? []).isEmpty && only.text.count <= Self.oneLinerLength
+    }
+    static let oneLinerLength = 40
+
+    /// Hidden from the history when one-liners are hidden: a one-liner untouched for a week.
+    func isStaleOneLiner(now: Date = Date()) -> Bool {
+        isOneLiner && now.timeIntervalSince(updated) > 7 * 24 * 3600
+    }
+}
+
+extension Prefs {
+    /// Chats get a short title from the loaded model after their first reply. On by default.
+    static let chatAutoNamesKey = "chatAutoNames"
+    /// The history leaves out one-message chats untouched for a week. Off by default.
+    static let chatHideOneLinersKey = "chatHideOneLiners"
+    static var chatAutoNames: Bool { defaults.object(forKey: chatAutoNamesKey) as? Bool ?? true }
 }
 
 /// Where a chat was started, when not on this Mac: the paired device's name, and what kind of device it is.
@@ -322,6 +346,7 @@ final class ChatStore: ObservableObject {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let index = index(of: id) else { return }
         conversations[index].title = clean
+        conversations[index].named = true
         save(id)
     }
 
@@ -525,7 +550,7 @@ final class ChatStore: ObservableObject {
         conversations.insert(conversations.remove(at: index), at: 0)
     }
 
-    static func title(for text: String) -> String {
+    nonisolated static func title(for text: String) -> String {
         let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
         return line.count > 48 ? String(line.prefix(47)).trimmingCharacters(in: .whitespaces) + "…" : line
     }
@@ -541,7 +566,114 @@ final class ChatStore: ObservableObject {
             if await self.converse(in: id, quick: quick, afterRefusal: false) {
                 _ = await self.converse(in: id, quick: quick, afterRefusal: true)
             }
+            if Prefs.chatAutoNames { self.name(id) }
         }
+    }
+
+    // MARK: Naming
+
+    /// The model being named with: one at a time, so naming many chats doesn't crowd the engine.
+    @Published private(set) var naming: UUID?
+    private var namingQueue: [UUID] = []
+
+    /// A model is answering: loaded here, or another app's server on the port.
+    var modelRunning: Bool { [.ready, .external].contains(ServerController.shared.phase) }
+
+    /// Gives a chat a short title from its first exchange, with the model that's running; nothing loads for it.
+    /// A chat the user or the model named already keeps its title unless `again`.
+    func name(_ id: UUID, again: Bool = false) {
+        guard let chat = conversations.first(where: { $0.id == id }), again || chat.named != true,
+              Self.firstExchange(chat) != nil, !namingQueue.contains(id), naming != id else { return }
+        namingQueue.append(id)
+        nameNext()
+    }
+
+    /// Names every chat not named yet that has an exchange to name it from.
+    func nameAll() {
+        for chat in conversations where chat.named != true && Self.firstExchange(chat) != nil { name(chat.id) }
+    }
+
+    var unnamedCount: Int { conversations.filter { $0.named != true && Self.firstExchange($0) != nil }.count }
+
+    private func nameNext() {
+        guard naming == nil, modelRunning, !namingQueue.isEmpty else { return }
+        let id = namingQueue.removeFirst()
+        guard let chat = conversations.first(where: { $0.id == id }), let exchange = Self.firstExchange(chat) else { return nameNext() }
+        naming = id
+        Task {
+            let title = try? await requestTitle(exchange)
+            if let title, let index = index(of: id) {
+                conversations[index].title = title
+                conversations[index].named = true
+                save(id)
+            }
+            naming = nil
+            nameNext()
+        }
+    }
+
+    /// The chat's first question and the reply to it, each cut to a length that names it well enough.
+    nonisolated static func firstExchange(_ chat: Conversation) -> (question: String, answer: String)? {
+        guard let first = chat.messages.firstIndex(where: { $0.role == .user }) else { return nil }
+        let question = chat.messages[first].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let answer = chat.messages[(first + 1)...].first { $0.role == .assistant && $0.error == nil && !$0.text.isEmpty }?.text
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !question.isEmpty, !answer.isEmpty else { return nil }
+        return (String(question.prefix(1_200)), String(answer.prefix(1_200)))
+    }
+
+    nonisolated static let namingInstruction = """
+        Write a short title for this conversation: 2 to 6 words, in the conversation's language, naming what it is \
+        about. Reply with the title alone: no quotes, no "Title:", no full stop.
+        """
+
+    private func requestTitle(_ exchange: (question: String, answer: String)) async throws -> String? {
+        let server = ServerController.shared
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/v1/chat/completions")!, timeoutInterval: 90)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Nearloop/\(Updater.currentVersion)", forHTTPHeaderField: "User-Agent")
+        if !server.apiKey.isEmpty { request.setValue("Bearer \(server.apiKey)", forHTTPHeaderField: "Authorization") }
+        request.setValue("chat", forHTTPHeaderField: Gateway.ownThinkingHeader)
+        var body: [String: Any] = [
+            "model": server.record?.apiId ?? "local",
+            "messages": [
+                ["role": "system", "content": Self.namingInstruction],
+                ["role": "user", "content": "User: \(exchange.question)\n\nAssistant: \(exchange.answer)"],
+            ],
+            "stream": false,
+            "max_tokens": 40,
+            "temperature": 0.3,
+        ]
+        // No thinking: a title needs none, and a thinking model would spend its few tokens there.
+        body.merge(ChatThinking.fields(ChatThinking.off, thinks: false)) { $1 }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let message = ((object["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]),
+              let content = message["content"] as? String else { return nil }
+        return Self.cleanTitle(content)
+    }
+
+    /// The model's answer as a title: its thinking, a "Title:" label, quotes, markdown and a closing full stop
+    /// taken off; nil when nothing sensible is left.
+    nonisolated static func cleanTitle(_ raw: String) -> String? {
+        var text = raw
+        while let open = text.range(of: "<think>"), let close = text.range(of: "</think>", range: open.upperBound..<text.endIndex) {
+            text.removeSubrange(open.lowerBound..<close.upperBound)
+        }
+        if let close = text.range(of: "</think>") { text = String(text[close.upperBound...]) }
+        guard var line = text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty }) else {
+            return nil
+        }
+        if let colon = line.range(of: "title:", options: [.caseInsensitive, .anchored]) { line = String(line[colon.upperBound...]) }
+        let wrappers = CharacterSet(charactersIn: "\"'“”‘’`*#_ ")
+        line = line.trimmingCharacters(in: wrappers)
+        while let last = line.last, ".:;!".contains(last) { line.removeLast() }
+        line = line.trimmingCharacters(in: wrappers)
+        guard !line.isEmpty, line.count <= 80 else { return nil }
+        return title(for: line)
     }
 
     /// One reply: loads the model if need be, describes attached images the model can't read, then streams,

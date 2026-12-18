@@ -96,6 +96,9 @@ private struct ChatHistory: View {
     @State private var hovered: UUID?
     @State private var lockSheet: LockSheet.Mode?
     @State private var erasing = false
+    @State private var showingOneLiners = false
+    @AppStorage(Prefs.chatAutoNamesKey, store: Prefs.defaults) private var autoNames = true
+    @AppStorage(Prefs.chatHideOneLinersKey, store: Prefs.defaults) private var hideOneLiners = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -105,6 +108,7 @@ private struct ChatHistory: View {
                 if !query.isEmpty {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.tertiary)
                 }
+                optionsMenu
             }
             .font(.callout)
             .padding(.horizontal, 10).padding(.vertical, 7)
@@ -125,7 +129,7 @@ private struct ChatHistory: View {
                 Text("Your chats appear here. They stay on this Mac.")
                     .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 4)
                 Spacer()
-            } else if groups.isEmpty && lockedChats.isEmpty && (chat.unlocked || chat.lockedIDs.isEmpty) {
+            } else if groups.isEmpty && lockedChats.isEmpty && hiddenCount == 0 && (chat.unlocked || chat.lockedIDs.isEmpty) {
                 Text("No chats match “\(query)”.").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 4)
                 Spacer()
             } else {
@@ -139,6 +143,7 @@ private struct ChatHistory: View {
                         }
                     }
                     .padding(.horizontal, 8).padding(.bottom, 12)
+                    hiddenNote
                 }
             }
         }
@@ -203,6 +208,44 @@ private struct ChatHistory: View {
         }
     }
 
+    /// A one-liner untouched for a week, left out while they're hidden; a search, or the open chat, still shows it.
+    private func hidden(_ conversation: Conversation) -> Bool {
+        hideOneLiners && !showingOneLiners && query.isEmpty && conversation.id != chat.selectedID && conversation.isStaleOneLiner()
+    }
+
+    private var hiddenCount: Int { chat.conversations.filter { !chat.isLocked($0.id) && hidden($0) }.count }
+
+    @ViewBuilder private var hiddenNote: some View {
+        let count = hiddenCount
+        if count > 0 || (showingOneLiners && hideOneLiners) {
+            HStack(spacing: 6) {
+                Text(showingOneLiners ? "Showing one-line chats" : "\(count) one-line chat\(count == 1 ? "" : "s") hidden")
+                Spacer(minLength: 4)
+                Button(showingOneLiners ? "Hide" : "Show") { showingOneLiners.toggle() }.buttonStyle(.link)
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .padding(.horizontal, 18).padding(.bottom, 14)
+            .help("Chats with one short message, untouched for a week. Search still finds them.")
+        }
+    }
+
+    private var optionsMenu: some View {
+        Menu {
+            Toggle("Name Chats Automatically", isOn: $autoNames)
+            Button(chat.unnamedCount > 0 ? "Name \(chat.unnamedCount) Unnamed Chat\(chat.unnamedCount == 1 ? "" : "s") Now" : "All Chats Are Named") {
+                chat.nameAll()
+            }
+            .disabled(!chat.modelRunning || chat.unnamedCount == 0)
+            Divider()
+            Toggle("Hide One-Line Chats After a Week", isOn: $hideOneLiners)
+        } label: {
+            Image(systemName: chat.naming != nil ? "ellipsis.circle.fill" : "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(chat.naming != nil ? "Naming chats with the loaded model…"
+              : "Chat names: the loaded model names each chat after its first reply. Nothing loads just to name one.")
+    }
+
     /// Locks a chat, asking first for the password: to set it, the first time, or to unlock the locked chats.
     private func requestLock(_ id: UUID) {
         if chat.unlocked { chat.lock(id) }
@@ -236,6 +279,8 @@ private struct ChatHistory: View {
         .onHover { hovered = $0 ? conversation.id : (hovered == conversation.id ? nil : hovered) }
         .contextMenu {
             Button("Rename…") { newTitle = conversation.title; renaming = conversation }
+            Button("Name with Model") { chat.name(conversation.id, again: true) }
+                .disabled(!chat.modelRunning || ChatStore.firstExchange(conversation) == nil)
             if chat.isLocked(conversation.id) {
                 Button("Remove Lock") { chat.removeLock(conversation.id) }
             } else {
@@ -249,7 +294,7 @@ private struct ChatHistory: View {
     private var groups: [(title: String, chats: [Conversation])] {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
-        let matching = self.matching.filter { !chat.isLocked($0.id) }
+        let matching = self.matching.filter { !chat.isLocked($0.id) && !hidden($0) }
         func bucket(_ date: Date) -> String {
             let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: today).day ?? 0
             switch days {
