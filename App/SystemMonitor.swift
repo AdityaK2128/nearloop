@@ -312,8 +312,11 @@ final class SystemMonitor: ObservableObject {
     struct Sample: Identifiable { let id: Int; let date: Date; let reading: SystemSensors.Reading }
 
     @Published private(set) var samples: [Sample] = []
-    static let interval: TimeInterval = 2
+    static let interval: TimeInterval = 1
+    /// After a change Nearloop makes (a fan speed), samples twice as often for a while, to show it taking effect.
+    static let burstInterval: TimeInterval = 0.5
     static let window: TimeInterval = 120
+    private var burstUntil = Date.distantPast
 
     private let sensors = SystemSensors()
     private var watchers = 0
@@ -330,9 +333,14 @@ final class SystemMonitor: ObservableObject {
                 let sensors = self.sensors
                 let reading = await Task.detached(priority: .utility) { sensors.read() }.value
                 self.record(reading)
-                try? await Task.sleep(for: .seconds(Self.interval))
+                try? await Task.sleep(for: .seconds(Date() < self.burstUntil ? Self.burstInterval : Self.interval))
             }
         }
+    }
+
+    /// Samples more often for the next `seconds`.
+    func burst(_ seconds: TimeInterval = 10) {
+        burstUntil = max(burstUntil, Date().addingTimeInterval(seconds))
     }
 
     func unwatch() {

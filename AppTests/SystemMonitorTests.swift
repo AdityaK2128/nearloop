@@ -137,3 +137,25 @@ extension SystemMonitorTests {
         },
     ]
 }
+
+extension SystemMonitorTests {
+    static let display: [Test] = [
+        Test(name: "system: a spinning fan turns faster with its fan, in a few steady speeds") {
+            try expectEqual(SpinningFan.turnsPerSecond(share: 0), 0.6, "a fan at its minimum still turns")
+            try expectEqual(SpinningFan.turnsPerSecond(share: 0.2), 0.6, "first quarter")
+            try expectEqual(SpinningFan.turnsPerSecond(share: 0.24), SpinningFan.turnsPerSecond(share: 0.1), "drift within a quarter: no jump")
+            try expectEqual(SpinningFan.turnsPerSecond(share: 0.5), 1.1, "half")
+            try expectEqual(SpinningFan.turnsPerSecond(share: 1), 2.4, "top")
+            try expectEqual(SpinningFan.turnsPerSecond(share: 5), 2.4, "never past the top")
+        },
+        Test(name: "system: readings every second, twice as often for a while after a fan change") {
+            try expectEqual(SystemMonitor.interval, 1, "every second")
+            try expect(SystemMonitor.burstInterval < SystemMonitor.interval, "faster after a change")
+        },
+        Test(name: "system: temperatures and fans show until hidden") {
+            defer { [Prefs.showTemperaturesKey, Prefs.showFansKey].forEach { Prefs.defaults.removeObject(forKey: $0) } }
+            try expect(Prefs.defaults.object(forKey: Prefs.showTemperaturesKey) == nil, "nothing stored: shown (AppStorage default true)")
+            try expect(Prefs.showTemperaturesKey != Prefs.showFansKey, "each hides on its own")
+        },
+    ]
+}

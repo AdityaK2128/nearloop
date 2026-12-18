@@ -18,7 +18,7 @@ struct HomeView: View {
                 if store.driveTroubles.isEmpty { GetStarted(store: store) } else { ModelsOnDrive(store: store) }
             }
             VStack(alignment: .leading, spacing: 14) {
-                SectionHeader(title: "System", detail: SystemSensors.machine) { EmptyView() }
+                SectionHeader(title: "System", detail: SystemSensors.machine) { SystemShowMenu() }
                 SystemCard()
             }
             VStack(alignment: .leading, spacing: 14) {

@@ -7,6 +7,9 @@ extension Prefs {
         get { defaults.bool(forKey: "fansManual") }
         set { defaults.set(newValue, forKey: "fansManual") }
     }
+    /// Home's System section: whether it shows the temperatures and the fans.
+    static let showTemperaturesKey = "systemShowTemperatures", showFansKey = "systemShowFans"
+
     /// The manual speed, as a share of each fan's range (0 its minimum, 1 its maximum).
     static var fansShare: Double {
         get { defaults.object(forKey: "fansShare") == nil ? 0.5 : min(1, max(0, defaults.double(forKey: "fansShare"))) }
@@ -60,12 +63,14 @@ final class FanControl: ObservableObject {
         manual = on
         Prefs.fansManual = on
         problem = nil
+        SystemMonitor.shared.burst()
         if on { apply() } else { giveBack() }
     }
 
     func setShare(_ value: Double) {
         share = min(1, max(0, value))
         Prefs.fansShare = share
+        SystemMonitor.shared.burst()
         if manual { apply() }
     }
 

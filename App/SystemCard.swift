@@ -198,18 +198,20 @@ struct ThermalsCard: View {
     let samples: [SystemMonitor.Sample]
     @State private var hovered: Int?
     @ObservedObject private var control = FanControl.shared
+    @AppStorage(Prefs.showTemperaturesKey, store: Prefs.defaults) private var showTemperatures = true
+    @AppStorage(Prefs.showFansKey, store: Prefs.defaults) private var showFans = true
 
     static let cpuColor = Color(nsColor: .systemBlue), gpuColor = Color(nsColor: .systemPink)
 
     struct Line: Identifiable { let id: String; let sample: Int; let date: Date; let part: String; let celsius: Double }
 
     var body: some View {
-        let lines = samples.flatMap { sample -> [Line] in
+        let lines = !showTemperatures ? [] : samples.flatMap { sample -> [Line] in
             [("CPU", sample.reading.cpuTemperature), ("GPU", sample.reading.gpuTemperature)].compactMap { part, value in
                 value.map { Line(id: "\(part)\(sample.id)", sample: sample.id, date: sample.date, part: part, celsius: $0) }
             }
         }
-        let fans = samples.last?.reading.fans ?? []
+        let fans = showFans ? samples.last?.reading.fans ?? [] : []
         if !lines.isEmpty || !fans.isEmpty {
             HStack(alignment: .top, spacing: 20) {
                 if !lines.isEmpty { temperatures(lines) }
@@ -289,7 +291,12 @@ struct ThermalsCard: View {
     private func fanList(_ fans: [SystemSensors.Fan]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Label("Fans", systemImage: "fan").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Label {
+                    Text("Fans")
+                } icon: {
+                    SpinningFan(share: fans.filter { !$0.stopped }.map(\.share).max())
+                }
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Picker("Fans", selection: Binding(get: { control.manual }, set: { control.setManual($0) })) {
                     Text("Auto").tag(false)
@@ -301,6 +308,7 @@ struct ThermalsCard: View {
             ForEach(Array(fans.enumerated()), id: \.offset) { index, fan in
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline) {
+                        SpinningFan(share: fan.stopped ? nil : fan.share).font(.callout).foregroundStyle(fan.stopped ? .tertiary : .secondary)
                         Text(fans.count == 1 ? "Fan" : "Fan \(index + 1)").font(.callout)
                         Spacer()
                         Text(fan.stopped ? "Off" : "\(Int(fan.rpm).formatted()) RPM").font(.callout.weight(.semibold)).monospacedDigit()
@@ -348,5 +356,47 @@ struct ThermalsCard: View {
         if let problem = control.problem {
             Text(problem).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// A fan icon that turns while its fan runs, faster as the fan does: one of a few speeds by its share of the fan's
+/// range, so a speed that drifts between readings doesn't make it jump. Still when the fan is stopped, and for
+/// anyone who has Reduce Motion on.
+struct SpinningFan: View {
+    /// The fan's share of its range; nil when it's stopped.
+    let share: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Turns a second at each speed: a quarter of the range, a half, three quarters, the top.
+    static func turnsPerSecond(share: Double) -> Double {
+        let level = max(1, min(4, Int((share * 4).rounded(.up))))
+        return [0.6, 1.1, 1.7, 2.4][level - 1]
+    }
+
+    var body: some View {
+        let spinning = share != nil && !reduceMotion
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !spinning)) { context in
+            let turns = spinning ? context.date.timeIntervalSinceReferenceDate * Self.turnsPerSecond(share: share ?? 0) : 0
+            Image(systemName: "fan")
+                .rotationEffect(.degrees(turns.truncatingRemainder(dividingBy: 1) * 360))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The System section's Show menu: the temperatures and the fans can each be hidden.
+struct SystemShowMenu: View {
+    @AppStorage(Prefs.showTemperaturesKey, store: Prefs.defaults) private var showTemperatures = true
+    @AppStorage(Prefs.showFansKey, store: Prefs.defaults) private var showFans = true
+
+    var body: some View {
+        Menu {
+            Toggle("Temperatures", isOn: $showTemperatures)
+            Toggle("Fans", isOn: $showFans)
+        } label: {
+            Label("Show", systemImage: "eye")
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .help("Show or hide the temperatures and the fans. A manual fan speed stays while they're hidden.")
     }
 }
