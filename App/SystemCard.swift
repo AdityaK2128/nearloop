@@ -191,7 +191,7 @@ struct MeterPanel: View {
     }
 }
 
-/// Under the System panels: the CPU's and the GPU's average temperatures over the last two minutes, the hottest
+/// Under the System panels: the CPU's and the GPU's average temperatures over the last two minutes, each one's hottest
 /// sensor, and each fan's speed within its range. A Mac without fans shows the temperatures alone; one that reports
 /// no temperatures shows nothing.
 struct ThermalsCard: View {
@@ -234,13 +234,10 @@ struct ThermalsCard: View {
                 Spacer(minLength: 8)
                 legend("CPU", Self.cpuColor, shown?.reading.cpuTemperature)
                 legend("GPU", Self.gpuColor, shown?.reading.gpuTemperature)
-                if let hottest = shown?.reading.hottest {
-                    Text("Hottest " + SystemCard.degrees(hottest)).font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.secondary)
-                        .help("The hottest of the CPU's and the GPU's sensors")
-                }
             }
-            Text(hovered != nil && shown != nil ? MeterPanel.ago(shown!.date, from: end) : "Averages of the CPU's and the GPU's sensors")
-                .font(.caption).foregroundStyle(.secondary)
+            Text(Self.caption(shown?.reading, ago: hovered != nil ? shown.map { MeterPanel.ago($0.date, from: end) } : nil))
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                .help("The lines are the averages of the CPU's and the GPU's sensors; hottest is each one's highest sensor.")
             Chart {
                 ForEach(lines) { line in
                     LineMark(x: .value("Time", line.date), y: .value("°C", line.celsius), series: .value("Part", line.part))
@@ -277,6 +274,15 @@ struct ThermalsCard: View {
             .accessibilityLabel("CPU and GPU temperatures over the last two minutes")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// "Hottest sensor: CPU 102° · GPU 85°", after how long ago it was while the graph is hovered.
+    static func caption(_ reading: SystemSensors.Reading?, ago: String?) -> String {
+        let parts = [reading?.cpuHottest.map { "CPU " + SystemCard.degrees($0) }, reading?.gpuHottest.map { "GPU " + SystemCard.degrees($0) }]
+            .compactMap { $0 }
+        let hottest = parts.isEmpty ? nil : "Hottest sensor: " + parts.joined(separator: " · ")
+        let line = [ago, hottest].compactMap { $0 }.joined(separator: "  ·  ")
+        return line.isEmpty ? "Averages of the CPU's and the GPU's sensors" : line
     }
 
     private func legend(_ part: String, _ color: Color, _ celsius: Double?) -> some View {

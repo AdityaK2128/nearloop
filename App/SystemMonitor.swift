@@ -24,8 +24,9 @@ final class SystemSensors: @unchecked Sendable {
         /// °C, averaged over the CPU's and the GPU's own sensors.
         var cpuTemperature: Double?
         var gpuTemperature: Double?
-        /// The hottest of the CPU's and the GPU's sensors, °C.
-        var hottest: Double?
+        /// The hottest of the CPU's sensors, and of the GPU's, °C.
+        var cpuHottest: Double?
+        var gpuHottest: Double?
         var fans: [Fan] = []
         /// Whether a Mac with a battery runs on it now (nil without a battery), and its adapter's rated watts.
         var onBattery: Bool?
@@ -85,7 +86,8 @@ final class SystemSensors: @unchecked Sendable {
             let cpu = keys.cpu.compactMap { smc.float($0) }, gpu = keys.gpu.compactMap { smc.float($0) }
             reading.cpuTemperature = Self.temperature(cpu)
             reading.gpuTemperature = Self.temperature(gpu)
-            reading.hottest = (cpu + gpu).filter { $0 > 10 && $0 < 130 }.max().map(Double.init)
+            reading.cpuHottest = Self.hottest(cpu)
+            reading.gpuHottest = Self.hottest(gpu)
             reading.totalPower = keys.power.flatMap { smc.float($0) }.flatMap { $0 > 0 && $0 < 2_000 ? Double($0) : nil }
             reading.fans = (0..<fanCount).compactMap { fan in
                 guard let rpm = smc.float(named: "F\(fan)Ac"), let low = smc.float(named: "F\(fan)Mn"), let high = smc.float(named: "F\(fan)Mx"),
@@ -109,6 +111,9 @@ final class SystemSensors: @unchecked Sendable {
         let watts = (adapter?[kIOPSPowerAdapterWattsKey] as? NSNumber)?.intValue
         return (hasBattery ? providing == kIOPMBatteryPowerKey : nil, watts.flatMap { $0 > 0 ? $0 : nil })
     }
+
+    /// The highest plausible reading of a part's sensors.
+    static func hottest(_ values: [Float]) -> Double? { values.filter { $0 > 10 && $0 < 130 }.max().map(Double.init) }
 
     static func mean(_ values: [Double]) -> Double? { values.isEmpty ? nil : values.reduce(0, +) / Double(values.count) }
 

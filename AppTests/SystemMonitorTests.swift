@@ -13,6 +13,17 @@ enum SystemMonitorTests {
             try expectEqual(SystemSensors.loads(previous: [before], current: [after]), [1], "a wrapped counter counts 20 busy ticks")
             try expectEqual(SystemSensors.loads(previous: [after], current: [after]), [0], "no ticks: idle")
         },
+        Test(name: "system: each part's hottest sensor, under the temperatures") {
+            try expectEqual(SystemSensors.hottest([40, 102, 0, 200]), 102, "highest plausible reading")
+            try expectEqual(SystemSensors.hottest([]), nil, "no sensors")
+            var reading = SystemSensors.Reading(memoryUsedGB: 1, memoryTotalGB: 2, pressure: 1, swapGB: 0)
+            reading.cpuHottest = 102; reading.gpuHottest = 85
+            try expectEqual(ThermalsCard.caption(reading, ago: nil), "Hottest sensor: CPU 102° · GPU 85°", "both")
+            try expectEqual(ThermalsCard.caption(reading, ago: "14 seconds ago"), "14 seconds ago  ·  Hottest sensor: CPU 102° · GPU 85°", "hovered")
+            reading.gpuHottest = nil
+            try expectEqual(ThermalsCard.caption(reading, ago: nil), "Hottest sensor: CPU 102°", "only the CPU's")
+            try expectEqual(ThermalsCard.caption(nil, ago: nil), "Averages of the CPU's and the GPU's sensors", "no readings yet")
+        },
         Test(name: "system: a temperature averages only plausible sensors, and none gives no temperature") {
             try expectEqual(SystemSensors.temperature([40, 50, 0, -1, 200]), 45, "zero, negative and absurd readings left out")
             try expectEqual(SystemSensors.temperature([0, 0]), nil, "no sensor reading")
@@ -96,7 +107,8 @@ extension SystemMonitorTests {
                 try expect(fan.minimum > 0 && fan.maximum > fan.minimum && fan.rpm >= 0, "a fan's range")
             }
             if let fans = SMC()?.integer(SystemSensors.fanCountKey) { try expectEqual(reading.fans.count, fans, "every fan the SMC lists") }
-            if let hottest = reading.hottest, let cpu = reading.cpuTemperature { try expect(hottest >= cpu, "the hottest is at least the average") }
+            if let hottest = reading.cpuHottest, let cpu = reading.cpuTemperature { try expect(hottest >= cpu, "the CPU's hottest is at least its average") }
+            if let hottest = reading.gpuHottest, let gpu = reading.gpuTemperature { try expect(hottest >= gpu, "the GPU's hottest is at least its average") }
             if let watts = reading.adapterWatts { try expect(watts > 0, "an adapter's rating") }
         },
     ]
