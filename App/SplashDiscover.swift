@@ -221,6 +221,7 @@ struct SplashSection: View {
     @ObservedObject var store = AppStore.shared
     @ObservedObject var downloads = SplashDownloads.shared
     @ObservedObject private var installer = SplashEngineInstaller.shared
+    @ObservedObject private var newest = SplashNewest.shared
     @State private var runtime: Splash.Runtime?
     @State private var runs = true
     @State private var suggestions: [Splash.Suggestion] = []
@@ -234,14 +235,7 @@ struct SplashSection: View {
     @State private var oqhSupport: SplashOQh.Support?
 
     /// Names in the order Splash lists them, each with its variants.
-    private var groups: [(name: String, variants: [Splash.Suggestion])] {
-        var order: [String] = [], byName: [String: [Splash.Suggestion]] = [:]
-        for suggestion in suggestions {
-            if byName[suggestion.name] == nil { order.append(suggestion.name) }
-            byName[suggestion.name, default: []].append(suggestion)
-        }
-        return order.map { ($0, byName[$0]!) }
-    }
+    private var groups: [(name: String, variants: [Splash.Suggestion])] { SplashNewest.groups(suggestions) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.section) {
@@ -286,7 +280,10 @@ struct SplashSection: View {
                             SectionHeader(title: "More from Splash",
                                           detail: "Splash \(runtime!.version)’s own picks, best first · download sizes include the vision part and the DFlash2 draft")
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 16, alignment: .top)], alignment: .leading, spacing: 16) {
-                                ForEach(groups.dropFirst(), id: \.name) { group in SplashModelCard(name: group.name, variants: group.variants) }
+                                // The newest shows at the top of Discover already.
+                                ForEach(groups.dropFirst().filter { $0.name != newest.model?.name }, id: \.name) { group in
+                                    SplashModelCard(name: group.name, variants: group.variants)
+                                }
                             }
                         }
                     }
@@ -385,7 +382,7 @@ struct SplashSection: View {
 }
 
 /// One model Splash suggests, with its variants: the one for this Mac first, the rest on request.
-private struct SplashModelCard: View {
+struct SplashModelCard: View {
     let name: String
     let variants: [Splash.Suggestion]
     @ObservedObject var store = AppStore.shared
@@ -597,6 +594,91 @@ extension SplashDownloads.Job {
             let progress = total > 0 ? String(format: "%.0f%% · %@ of %@", fraction * 100, fetched, size) : "\(fetched) GB"
             return [progress, timeLeft].compactMap { $0 }.joined(separator: " · ")
         }
+    }
+}
+
+/// The newest model on the installed Splash's own list, for the top of Discover while it is new: the name whose
+/// Hugging Face repositories appeared most recently, within `days`, among those with a variant for this Mac. Its date is
+/// its earliest repository's, when the model first appeared. Splash's top pick is left out: "Recommended for Your Mac"
+/// shows it already. Nothing when Splash isn't installed or can't run here, or the Hub can't be reached; it drops off
+/// by itself once `days` have passed, or when a newer model reaches the list. Read once per Splash install.
+@MainActor
+final class SplashNewest: ObservableObject {
+    struct Model: Equatable {
+        let name: String
+        let variants: [Splash.Suggestion]
+        let appeared: Date
+    }
+
+    static let shared = SplashNewest()
+    nonisolated static let days = 30
+    @Published private(set) var model: Model?
+    private var readFor = -1
+
+    func refresh() async {
+        let changes = SplashEngineInstaller.shared.changes
+        guard readFor != changes else { return }
+        readFor = changes
+        let groups = await Task.detached { () -> [(name: String, variants: [Splash.Suggestion])] in
+            guard let runtime = Splash.runtime ?? Splash.findRuntime(), !Splash.families(of: runtime).isEmpty else { return [] }
+            return Self.groups(Splash.suggestions(of: runtime))
+        }.value
+        let candidates = groups.dropFirst().filter { Splash.pick($0.variants) != nil }
+        let repositories = Set(candidates.flatMap { $0.variants.map(\.repository) })
+        var created: [String: Date] = [:]
+        await withTaskGroup(of: (String, Date?).self) { tasks in
+            for repository in repositories {
+                tasks.addTask { (repository, try? await HuggingFace.model(repository)?.created) }
+            }
+            for await (repository, date) in tasks { if let date { created[repository] = date } }
+        }
+        model = Self.newest(groups, created: created, now: Date())
+    }
+
+    /// Splash's list grouped by name, in its order (best first).
+    nonisolated static func groups(_ list: [Splash.Suggestion]) -> [(name: String, variants: [Splash.Suggestion])] {
+        var order: [String] = [], byName: [String: [Splash.Suggestion]] = [:]
+        for suggestion in list {
+            if byName[suggestion.name] == nil { order.append(suggestion.name) }
+            byName[suggestion.name, default: []].append(suggestion)
+        }
+        return order.map { ($0, byName[$0]!) }
+    }
+
+    /// The newest name after the first (Splash's top pick) with a variant for this Mac that appeared within `days`.
+    nonisolated static func newest(_ groups: [(name: String, variants: [Splash.Suggestion])], created: [String: Date], now: Date,
+                                   fits: ([Splash.Suggestion]) -> Bool = { Splash.pick($0) != nil }) -> Model? {
+        let since = now.addingTimeInterval(-Double(days) * 86_400)
+        return groups.dropFirst().compactMap { group -> Model? in
+            guard fits(group.variants),
+                  let appeared = group.variants.compactMap({ created[$0.repository] }).min(), appeared >= since else { return nil }
+            return Model(name: group.name, variants: group.variants, appeared: appeared)
+        }.max { $0.appeared < $1.appeared }
+    }
+}
+
+/// The top of Discover, on either engine's page: the newest model Splash runs (`SplashNewest`), while it is new.
+struct SplashNewestSection: View {
+    @ObservedObject private var newest = SplashNewest.shared
+    @ObservedObject private var installer = SplashEngineInstaller.shared
+
+    var body: some View {
+        Group {
+            if let model = newest.model {
+                VStack(alignment: .leading, spacing: 14) {
+                    SectionHeader(title: "Just Released",
+                                  detail: "The newest model Splash runs, out \(Self.age(model.appeared)) · it runs with Splash, whichever engine is picked here")
+                    SplashModelCard(name: model.name, variants: model.variants)
+                }
+            }
+        }
+        .task(id: installer.changes) { await newest.refresh() }
+    }
+
+    /// "today", "yesterday", "5 days ago".
+    nonisolated static func age(_ date: Date, now: Date = Date()) -> String {
+        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: date), to: Calendar.current.startOfDay(for: now)).day ?? 0
+        return days <= 0 ? "today" : days == 1 ? "yesterday" : "\(days) days ago"
     }
 }
 

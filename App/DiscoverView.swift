@@ -27,6 +27,7 @@ struct DiscoverView: View {
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
             }
+            SplashNewestSection()
             switch engine {
             case .kapitsa:
                 if source == 0 {
