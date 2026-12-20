@@ -27,7 +27,6 @@ struct DiscoverView: View {
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
             }
-            SplashNewestSection()
             switch engine {
             case .kapitsa:
                 if source == 0 {
@@ -43,6 +42,7 @@ struct DiscoverView: View {
         }
         .task { await store.loadCatalogDetails() }
         .readsSplashTopPick()
+        .readsSplashNewest()
     }
 }
 
@@ -140,6 +140,7 @@ private struct CatalogSection: View {
             }
             if let best = store.bestForAgents { BestForAgentsCard(model: best.model, result: best.result) }
             RecommendedForMac()
+            SplashNewestBanner()
             if !newOnHub.isEmpty { NewOnHub(models: newOnHub) }
             if !shownUncensored.isEmpty { UncensoredOnHub(models: shownUncensored) }
             if !store.catalog.isEmpty {

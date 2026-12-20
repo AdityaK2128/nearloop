@@ -248,6 +248,7 @@ struct SplashSection: View {
                     .foregroundStyle(.orange).card()
             } else {
                 if !others.isEmpty { otherDownloads }
+                SplashNewestSection()
                 if suggestions.isEmpty {
                     Text("This Splash (\(runtime!.version)) ships no list of suggested models. Download one by its Hugging Face ID below.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -526,6 +527,8 @@ struct SplashDownloadAction: View {
 /// An installed Splash model's row: Installed, Load (at the context last chosen for it) and Remove.
 struct SplashInstalledAction: View {
     let model: String
+    /// Off where the card recommends the model: removing belongs on the model's own card and in the Library.
+    var removable = true
     @ObservedObject var store = AppStore.shared
     @ObservedObject var server = ServerController.shared
     @ObservedObject var downloads = SplashDownloads.shared
@@ -545,7 +548,7 @@ struct SplashInstalledAction: View {
             }
             if downloads.removing.contains(model) {
                 ProgressView().controlSize(.small)
-            } else {
+            } else if removable {
                 Button("Remove") { confirming = true }
                     .disabled(serving)
                     .help(serving ? "Stop the model before removing it." : "Delete it from Splash, with the downloaded files no other Splash model uses.")
@@ -657,22 +660,19 @@ final class SplashNewest: ObservableObject {
     }
 }
 
-/// The top of Discover, on either engine's page: the newest model Splash runs (`SplashNewest`), while it is new.
+/// The top of Splash's page in Discover: the newest model Splash runs (`SplashNewest`), while it is new.
+/// The page reads it (`readsSplashNewest`): this is empty until then, and an empty view runs no task.
 struct SplashNewestSection: View {
     @ObservedObject private var newest = SplashNewest.shared
-    @ObservedObject private var installer = SplashEngineInstaller.shared
 
     var body: some View {
-        Group {
-            if let model = newest.model {
-                VStack(alignment: .leading, spacing: 14) {
-                    SectionHeader(title: "Just Released",
-                                  detail: "The newest model Splash runs, out \(Self.age(model.appeared)) · it runs with Splash, whichever engine is picked here")
-                    SplashModelCard(name: model.name, variants: model.variants)
-                }
+        if let model = newest.model {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionHeader(title: "Just Released",
+                              detail: "The newest model on Splash’s list, out \(Self.age(model.appeared))")
+                SplashModelCard(name: model.name, variants: model.variants)
             }
         }
-        .task(id: installer.changes) { await newest.refresh() }
     }
 
     /// "today", "yesterday", "5 days ago".
@@ -750,6 +750,61 @@ extension View {
     }
 }
 
+/// On Kapitsa's page, under "Recommended for Your Mac": the newest model Splash runs, in one line, opening Splash's
+/// page (where its card is) when clicked. Nothing while there is none.
+struct SplashNewestBanner: View {
+    @ObservedObject private var newest = SplashNewest.shared
+    @ObservedObject var store = AppStore.shared
+    @AppStorage("discoverEngine") private var engine = Engine.kapitsa
+    @State private var hovering = false
+
+    var body: some View {
+        if let model = newest.model {
+            let installed = store.models.contains { $0.engine == .splash && $0.status != .incomplete && $0.architecture == model.name }
+            HStack(alignment: .center, spacing: 18) {
+                Image(systemName: "sparkles").font(.title2).foregroundStyle(Engine.splash.tint)
+                    .frame(width: 48, height: 48).background(Circle().fill(Engine.splash.tint.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Just Released").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(model.name).font(.title3.weight(.semibold))
+                        Badge(text: "Splash")
+                    }
+                    Text("\(model.variants.first?.about.isEmpty == false ? model.variants[0].about + " · " : "")Out \(SplashNewestSection.age(model.appeared)), run by Splash")
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 16)
+                if installed {
+                    Label("Installed", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+                }
+                Button { open() } label: { Label("View in Splash", systemImage: "chevron.right").labelStyle(.titleAndIcon) }
+                    .help("Open Splash’s models, where \(model.name) can be downloaded or loaded.")
+            }
+            .card(padding: 22)
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Engine.splash.tint.opacity(hovering ? 0.5 : 0), lineWidth: 1))
+            .contentShape(Rectangle())
+            .onTapGesture { open() }
+            .onHover { hovering = $0 }
+        }
+    }
+
+    private func open() { withAnimation(.snappy) { engine = .splash } }
+}
+
+extension View {
+    /// Reads the newest model Splash runs for `SplashNewestSection`, again whenever Splash is installed or updated.
+    func readsSplashNewest() -> some View {
+        modifier(SplashNewestReader())
+    }
+}
+
+private struct SplashNewestReader: ViewModifier {
+    @ObservedObject private var installer = SplashEngineInstaller.shared
+    func body(content: Content) -> some View {
+        content.task(id: installer.changes) { await SplashNewest.shared.refresh() }
+    }
+}
+
 private struct SplashTopPickReader: ViewModifier {
     @ObservedObject private var installer = SplashEngineInstaller.shared
     func body(content: Content) -> some View {
@@ -792,7 +847,7 @@ private struct SplashRecommendedCard: View {
                 }
                 Spacer(minLength: 16)
                 if let here {
-                    SplashInstalledAction(model: here.engineModel)
+                    SplashInstalledAction(model: here.engineModel, removable: false)
                 } else {
                     SplashDownloadAction(model: pick.id, estimateGB: pick.downloadGB).controlSize(.large)
                 }
