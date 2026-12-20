@@ -26,8 +26,12 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/kapitsa-licenses"
 cp "$kapitsa_bin" "$app/Contents/MacOS/kapitsa"
 chmod 755 "$app/Contents/MacOS/kapitsa"
 # The mic button's helper for downloaded speech models (Speech/, a Swift package on FluidAudio).
-/usr/bin/swift build -c release --package-path "$project_dir/Speech" >/dev/null
+# Source paths compiled into it (#file in its packages' assertions) name the build folder, not where it was built.
+/usr/bin/swift build -c release --package-path "$project_dir/Speech" \
+    -Xswiftc -file-prefix-map -Xswiftc "$project_dir=/Nearloop" -Xcc "-ffile-prefix-map=$project_dir=/Nearloop" >/dev/null
 cp "$project_dir/Speech/.build/release/nearloop-speech" "$app/Contents/MacOS/nearloop-speech"
+# Its debug notes name the build's object files: not needed to run, and they'd carry the build folder's path.
+/usr/bin/strip -S "$app/Contents/MacOS/nearloop-speech"
 chmod 755 "$app/Contents/MacOS/nearloop-speech"
 # Agents launched from Nearloop run under nearloop-pty, which lets dictation type into them (AgentPty/).
 /usr/bin/clang -O2 -Wall -mmacosx-version-min=14.0 -arch arm64 "$project_dir/AgentPty/nearloop-pty.c" -o "$app/Contents/MacOS/nearloop-pty"
