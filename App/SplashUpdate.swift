@@ -23,6 +23,8 @@ enum SplashUpdate {
         var image: Asset? = nil
         /// The Splash app's update feed, which says which macOS a release needs.
         var appcast: URL? = nil
+        /// The engine's device rules at this release's tag, which say which GPU it needs (`SplashInstall.requiredGPUFamily`).
+        var engineSource: URL? = nil
     }
 
     struct Asset: Equatable {
@@ -79,17 +81,17 @@ enum SplashUpdate {
     // MARK: Checking
 
     /// The latest release, as GitHub's API gives it.
-    static func latest() async throws -> Release {
+    static func latest(of repository: String = repository) async throws -> Release {
         var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw Kapitsa.Failure(errorDescription: "GitHub answered \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }
-        return try parse(data)
+        return try parse(data, repository: repository)
     }
 
-    static func parse(_ data: Data) throws -> Release {
+    static func parse(_ data: Data, repository: String = repository) throws -> Release {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tag = json["tag_name"] as? String, let page = (json["html_url"] as? String).flatMap(URL.init(string:)) else {
             throw Kapitsa.Failure(errorDescription: "GitHub’s answer wasn’t a release")
@@ -106,7 +108,8 @@ enum SplashUpdate {
                        notes: notes(json["body"] as? String ?? ""), page: page, dmg: dmg,
                        sums: assets.first { $0.0 == "SHA256SUMS" }?.1,
                        image: files.first { $0.url == dmg },
-                       appcast: assets.first { $0.0 == "appcast.xml" }?.1)
+                       appcast: assets.first { $0.0 == "appcast.xml" }?.1,
+                       engineSource: URL(string: "https://raw.githubusercontent.com/\(repository)/\(tag)/runtime/metal/DeviceCapabilities.cpp"))
     }
 
     /// The release notes' points, a line each: each bullet's first sentence, without Markdown.

@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import SwiftUI
 
 /// Splash's engine as Nearloop installs it, for a Mac with neither the Splash app nor Homebrew's Splash. It's taken
@@ -49,12 +50,62 @@ enum SplashInstall {
         return "Splash \(version) needs macOS \(minimum) or later, and this Mac has macOS \(have)."
     }
 
-    /// Why this Mac can't run `release`; nil when it can or the feed doesn't say.
+    /// Why this Mac can't run `release`, its macOS or its GPU; nil when it can or Splash doesn't say.
     static func unmet(_ release: SplashUpdate.Release) async -> String? {
+        if let why = await systemUnmet(release) { return why }
+        return gpuUnmet(required: await requiredGPUFamily(of: release), version: release.version)
+    }
+
+    /// Why this Mac's macOS can't run `release`; nil when it can or the feed doesn't say.
+    static func systemUnmet(_ release: SplashUpdate.Release) async -> String? {
         guard let feed = release.appcast, let (data, response) = try? await URLSession.shared.data(from: feed) else { return nil }
         if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 { return nil }
         return unmet(minimum: minimumSystem(inAppcast: String(decoding: data, as: UTF8.self), version: release.version),
                      version: release.version)
+    }
+
+    // MARK: The GPU
+
+    /// This Mac's GPU: the newest Apple GPU family Metal says it supports (`MTLGPUFamily.appleN`), and its name.
+    struct GPU: Equatable {
+        let family: Int
+        let name: String
+    }
+
+    static func thisGPU(_ device: MTLDevice? = MTLCreateSystemDefaultDevice()) -> GPU? {
+        guard let device else { return nil }
+        // Each family includes the ones before it, so the first one it lacks ends the count.
+        var family = 0
+        while family < 64, let next = MTLGPUFamily(rawValue: MTLGPUFamily.apple1.rawValue + family), device.supportsFamily(next) {
+            family += 1
+        }
+        return family > 0 ? GPU(family: family, name: device.name) : nil
+    }
+
+    /// The Apple GPU family a Splash engine's device rules require (its `kMinimumAppleGpuFamily`); nil when they
+    /// don't say.
+    static func requiredGPUFamily(inSource source: String) -> Int? {
+        for pattern in [#"kMinimumAppleGpuFamily\s*=+\s*(\d+)"#, #"apple_gpu_family_(\d+)_required"#] {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
+                  let range = Range(match.range(at: 1), in: source) else { continue }
+            return Int(source[range])
+        }
+        return nil
+    }
+
+    /// The Apple GPU family `release`'s engine requires, read from its source at that release; nil when it can't be read.
+    static func requiredGPUFamily(of release: SplashUpdate.Release) async -> Int? {
+        guard let source = release.engineSource,
+              let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: source, timeoutInterval: 15)) else { return nil }
+        if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 { return nil }
+        return requiredGPUFamily(inSource: String(decoding: data, as: UTF8.self))
+    }
+
+    /// Why `gpu` can't run a Splash that needs GPU family `required`, in words; nil when it can or either isn't known.
+    static func gpuUnmet(required: Int?, version: String, gpu: GPU? = thisGPU()) -> String? {
+        guard let required, let gpu, gpu.family < required else { return nil }
+        return "Splash \(version) needs a GPU of Apple family \(required) or newer, and this Mac’s \(gpu.name) is family \(gpu.family)."
     }
 
     // MARK: Installing
@@ -157,6 +208,10 @@ enum SplashInstall {
             throw Kapitsa.Failure(errorDescription: "The copied engine isn’t signed by Splash’s developer, so it wasn’t installed.")
         }
         try check(candidate, version: release.version)
+        // The engine's own rules have the last word, whatever could be read before the download.
+        if let engine = Splash.runtime(at: candidate), let why = Splash.deviceProblem(of: engine) {
+            throw Kapitsa.Failure(errorDescription: "Splash \(release.version) can’t run on this Mac, so it wasn’t installed: \(why)")
+        }
         try Task.checkCancellation()
 
         step("Installing…", nil)
@@ -268,6 +323,8 @@ final class SplashEngineInstaller: ObservableObject {
     @Published private(set) var release: SplashUpdate.Release?
     /// Why this Mac can't run that release; nil when it can.
     @Published private(set) var unmet: String?
+    /// The page of a Splash build that runs on this Mac's GPU when Splash's own doesn't (`SplashPort`).
+    @Published private(set) var port: URL?
     @Published private(set) var looking = false
     @Published private(set) var working = false
     @Published private(set) var step = ""
@@ -287,7 +344,12 @@ final class SplashEngineInstaller: ObservableObject {
         defer { looking = false }
         do {
             let latest = try await SplashUpdate.latest()
-            unmet = await SplashInstall.unmet(latest)
+            if let why = await SplashInstall.systemUnmet(latest) {
+                unmet = why
+            } else if let why = SplashInstall.gpuUnmet(required: await SplashInstall.requiredGPUFamily(of: latest), version: latest.version) {
+                unmet = why
+                port = await SplashPort.runsHere() ? SplashPort.page : nil
+            }
             release = latest
             if latest.image == nil { problem = "Splash \(latest.version) publishes no signed app download, so Nearloop can’t install it." }
         } catch {
@@ -376,6 +438,11 @@ struct SplashInstallControls: View {
             } else if let unmet = installer.unmet {
                 Label(unmet, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+                if let port = installer.port {
+                    Text("The unofficial M1/M2 build of Splash runs on this Mac. Install it with its own installer and Nearloop finds it, or choose its folder in Settings › Engine.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Link("Open the M1/M2 Build’s Page", destination: port)
+                }
             } else {
                 HStack(spacing: 10) {
                     Button(title) { installer.install() }

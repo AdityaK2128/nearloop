@@ -573,6 +573,17 @@ enum SplashPort {
     static let appIdentifier = "io.github.paperniuk.splash-m1"
     /// The command its installer writes.
     static let command = "splash-m1"
+    /// Where it's published, with how to install it.
+    static let repository = "paperniuk/splash"
+    static var page: URL { URL(string: "https://github.com/\(repository)")! }
+
+    /// Whether its latest release runs on this Mac's GPU, read from its own device rules as Splash's are.
+    static func runsHere() async -> Bool {
+        guard let latest = try? await SplashUpdate.latest(of: repository),
+              let required = await SplashInstall.requiredGPUFamily(of: latest),
+              let gpu = SplashInstall.thisGPU() else { return false }
+        return gpu.family >= required
+    }
     /// Its versions' folders, with `current` naming the one in use: ~/Library/Application Support/Splash-M1.
     static var folder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Splash-M1")

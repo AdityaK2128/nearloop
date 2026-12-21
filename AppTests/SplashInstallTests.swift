@@ -7,7 +7,8 @@ import Foundation
 enum SplashInstallTests {
     /// A folder shaped like Splash's engine: release.json, the Python and the launcher. `starts`: whether its
     /// `--help` succeeds. `team`: who signed it, as the tests' signature check reads it.
-    static func fakeEngine(in folder: URL, name: String, version: String, starts: Bool = true, team: String? = nil) throws -> URL {
+    static func fakeEngine(in folder: URL, name: String, version: String, starts: Bool = true, team: String? = nil,
+                           refuses: Bool = false) throws -> URL {
         let root = folder.appendingPathComponent(name)
         let fm = FileManager.default
         try fm.createDirectory(at: root.appendingPathComponent("python/bin"), withIntermediateDirectories: true)
@@ -20,6 +21,13 @@ enum SplashInstallTests {
         try Data().write(to: root.appendingPathComponent("install/families.py"))
         try Data(#"{"version": "\#(version)"}"#.utf8).write(to: root.appendingPathComponent("release.json"))
         try Data("Apache License".utf8).write(to: root.appendingPathComponent("LICENSE"))
+        if refuses {
+            // An engine whose device check refuses this Mac, as Splash's own does on a GPU too old for it.
+            try fm.createDirectory(at: root.appendingPathComponent("engine"), withIntermediateDirectories: true)
+            let engine = root.appendingPathComponent("engine/splash")
+            try Data("#!/bin/sh\n[ \"$1\" = device-check ] && { echo 'error: Splash needs Apple GPU family 99 or newer (apple_gpu_family_99_required)' >&2; exit 3; }\nexit 0\n".utf8).write(to: engine)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: engine.path)
+        }
         return root
     }
 
@@ -43,7 +51,7 @@ enum SplashInstallTests {
     /// `release` publishing other checksums: `sums`, or none.
     static func release(_ release: SplashUpdate.Release, sums: URL?) -> SplashUpdate.Release {
         SplashUpdate.Release(version: release.version, published: release.published, notes: release.notes, page: release.page,
-                             dmg: release.dmg, sums: sums, image: release.image, appcast: release.appcast)
+                             dmg: release.dmg, sums: sums, image: release.image, appcast: release.appcast, engineSource: release.engineSource)
     }
 
     static func teamFile(_ program: URL) -> String? {
@@ -53,7 +61,8 @@ enum SplashInstallTests {
     /// A release whose app download (a disk image holding a fake Splash.app), checksums and feed are files in
     /// `folder`. `appVersion`: what the app says it is; `sum`: the checksum to publish, the image's own when nil.
     static func release(_ version: String, in folder: URL, starts: Bool = true, signer: String? = "TEAMA", appVersion: String? = nil,
-                        identifier: String = "ai.inco.splash", sum: String? = nil, minimum: String = "14.0") throws -> SplashUpdate.Release {
+                        identifier: String = "ai.inco.splash", sum: String? = nil, minimum: String = "14.0",
+                        refuses: Bool = false) throws -> SplashUpdate.Release {
         let fm = FileManager.default
         let staging = folder.appendingPathComponent("stage-\(version)-\(UUID().uuidString.prefix(4))")
         let app = staging.appendingPathComponent("Splash.app")
@@ -62,7 +71,7 @@ enum SplashInstallTests {
         var info: [String: Any] = ["CFBundleIdentifier": identifier, "CFBundleShortVersionString": appVersion ?? version]
         if let signer { info["NearloopTestSigner"] = signer }
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
-        _ = try fakeEngine(in: resources, name: "splash", version: appVersion ?? version, starts: starts, team: signer)
+        _ = try fakeEngine(in: resources, name: "splash", version: appVersion ?? version, starts: starts, team: signer, refuses: refuses)
         let name = "Splash-\(version).dmg"
         let image = folder.appendingPathComponent(name)
         // makehybrid writes an image at once, where hdiutil create takes seconds.
@@ -78,6 +87,15 @@ enum SplashInstallTests {
         let size = (try? fm.attributesOfItem(atPath: image.path)[.size] as? NSNumber)?.int64Value ?? 0
         return SplashUpdate.Release(version: version, published: nil, notes: [], page: URL(string: "https://github.com/incoai/splash")!,
                                     dmg: image, sums: sums, image: SplashUpdate.Asset(name: name, url: image, size: size), appcast: feed)
+    }
+
+    /// `release` whose engine's device rules, served from `folder`, need GPU family `family`.
+    static func needingGPU(_ family: Int, _ release: SplashUpdate.Release, in folder: URL) throws -> SplashUpdate.Release {
+        let source = folder.appendingPathComponent("DeviceCapabilities-\(release.version).cpp")
+        try Data("constexpr int kMinimumAppleGpuFamily = \(family);\n".utf8).write(to: source)
+        var needing = release
+        needing.engineSource = source
+        return needing
     }
 
     static func scratch() throws -> URL {
@@ -138,6 +156,26 @@ enum SplashInstallTests {
             try expect(SplashInstall.unmet(minimum: "26.4", version: "1.8.1", system: OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) == nil, "a newer one")
             try expect(SplashInstall.unmet(minimum: nil, version: "1.8.1") == nil, "a feed that doesn't say")
         },
+        Test(name: "splash install: the GPU a release needs is read from its engine's rules and compared with this Mac's") {
+            try expectEqual(SplashInstall.requiredGPUFamily(inSource: "static constexpr uint32_t kMinimumAppleGpuFamily = 9;"), 9)
+            try expectEqual(SplashInstall.requiredGPUFamily(inSource: #"static_assert(kMinimumAppleGpuFamily == 7, "x");"#), 7)
+            try expectEqual(SplashInstall.requiredGPUFamily(inSource: #"return "apple_gpu_family_9_required";"#), 9)
+            try expect(SplashInstall.requiredGPUFamily(inSource: "int main() {}") == nil, "rules that don't say")
+            let older = SplashInstall.GPU(family: 8, name: "Apple GPU A")
+            try expectEqual(SplashInstall.gpuUnmet(required: 9, version: "1.9.0", gpu: older),
+                            "Splash 1.9.0 needs a GPU of Apple family 9 or newer, and this Mac’s Apple GPU A is family 8.")
+            try expect(SplashInstall.gpuUnmet(required: 7, version: "1.8.2-m1.1", gpu: older) == nil, "new enough")
+            try expect(SplashInstall.gpuUnmet(required: 8, version: "1.9.0", gpu: older) == nil, "exactly the family needed")
+            try expect(SplashInstall.gpuUnmet(required: nil, version: "1.9.0", gpu: older) == nil, "rules that couldn't be read")
+            try expect(SplashInstall.gpuUnmet(required: 9, version: "1.9.0", gpu: nil) == nil, "a GPU Metal can't read")
+            let here = SplashInstall.thisGPU()
+            try expect((here?.family ?? 0) >= 1 && here?.name.isEmpty == false, "Metal reads this Mac's GPU family and name")
+        },
+        Test(name: "splash install: a release's engine rules are found at its own tag") {
+            let json = #"{"tag_name": "1.8.2-m1.1", "html_url": "https://github.com/o/r/releases/tag/1.8.2-m1.1", "assets": []}"#
+            let release = try SplashUpdate.parse(Data(json.utf8), repository: "o/r")
+            try expectEqual(release.engineSource?.absoluteString, "https://raw.githubusercontent.com/o/r/1.8.2-m1.1/runtime/metal/DeviceCapabilities.cpp")
+        },
         Test(name: "splash install: an engine must be the version expected and must start") {
             let folder = try scratch()
             defer { try? FileManager.default.removeItem(at: folder) }
@@ -184,6 +222,8 @@ enum SplashInstallTests {
                     (try release("1.8.5", in: served, appVersion: "1.8.4"), "is Splash 1.8.4, not 1.8.5"),
                     (try release("1.8.6", in: served, starts: false), "doesn’t start"),
                     (try release("1.8.7", in: served, minimum: "99.0"), "needs macOS 99.0"),
+                    (try release("1.8.8", in: served, refuses: true), "can’t run on this Mac, so it wasn’t installed: Splash needs Apple GPU family 99"),
+                    (try needingGPU(99, release("1.8.9", in: served), in: served), "needs a GPU of Apple family 99 or newer"),
                 ]
                 for (candidate, words) in cases {
                     do {
