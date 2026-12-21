@@ -33,9 +33,20 @@ struct ModelsView: View {
                             }
                         }
                     }
-                    if visible.isEmpty && !store.scanning {
-                        Text(store.models.isEmpty ? "No models. Add a folder or download from Discover." : "No compatible models. Select All Files for details.")
-                            .font(.caption).foregroundStyle(.secondary)
+                    if visible.isEmpty {
+                        // A scan can take a few seconds: until it's done, nothing found yet isn't "not here".
+                        if store.scanning {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Looking for models…")
+                            }.font(.caption).foregroundStyle(.secondary)
+                        } else if !query.isEmpty, !store.models.isEmpty {
+                            Text(showAll ? "No model matches “\(query)”." : "No compatible model matches “\(query)”. Select All Files to search every file.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text(store.models.isEmpty ? "No models. Add a folder or download from Discover." : "No compatible models. Select All Files for details.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .listStyle(.inset)
