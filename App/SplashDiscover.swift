@@ -224,6 +224,8 @@ struct SplashSection: View {
     @ObservedObject private var newest = SplashNewest.shared
     @State private var runtime: Splash.Runtime?
     @State private var runs = true
+    /// Why its engine can't run here, in its own words (`Splash.deviceProblem`).
+    @State private var deviceProblem: String?
     @State private var suggestions: [Splash.Suggestion] = []
     @State private var checked = false
     @State private var other = ""
@@ -247,8 +249,15 @@ struct SplashSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Splash \(runtime!.version) is installed but can’t run on this Mac, so its models can’t load here.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
-                    Text("On an M1 or M2 Mac, Nearloop runs the unofficial M1/M2 build of Splash once it’s installed with its own installer, or a Splash folder chosen in Settings › Engine.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let deviceProblem {
+                        Text(deviceProblem).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    // The engine names the rule it applied: a GPU too old for it, rather than macOS.
+                    if deviceProblem?.contains("gpu_family") == true {
+                        Text("On an M1 or M2 Mac, Nearloop runs the unofficial M1/M2 build of Splash once it’s installed with its own installer, or a Splash folder chosen in Settings › Engine.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }.card()
             } else {
                 if !others.isEmpty { otherDownloads }
@@ -304,11 +313,11 @@ struct SplashSection: View {
     }
 
     private func look() async {
-        let found = await Task.detached { () -> (Splash.Runtime?, Bool, [Splash.Suggestion]) in
-            guard let runtime = Splash.findRuntime() else { return (nil, false, []) }
-            return (runtime, !Splash.families(of: runtime).isEmpty, Splash.suggestions(of: runtime))
+        let found = await Task.detached { () -> (Splash.Runtime?, Bool, [Splash.Suggestion], String?) in
+            guard let runtime = Splash.findRuntime() else { return (nil, false, [], nil) }
+            return (runtime, !Splash.families(of: runtime).isEmpty, Splash.suggestions(of: runtime), Splash.deviceProblem(of: runtime))
         }.value
-        (runtime, runs, suggestions) = found
+        (runtime, runs, suggestions, deviceProblem) = found
         checked = true
         if runs, let runtime, oqh.isEmpty {
             let (support, served) = await Task.detached { (SplashOQh.support(of: runtime), Array(Splash.families(of: runtime).keys)) }.value

@@ -19,7 +19,37 @@ enum SplashPortTests {
         return app
     }
 
+    /// A Splash engine folder whose report lists one family and whose engine's device check passes or refuses as
+    /// an M3-only Splash does on an M1.
+    static func engineThatChecks(in folder: URL, name: String, version: String, runsHere: Bool) throws -> Splash.Runtime {
+        let root = try SplashInstallTests.fakeEngine(in: folder, name: name, version: version)
+        let python = root.appendingPathComponent("python/bin/python3")
+        try Data("#!/bin/sh\necho '{\"Muse-Glimmer-1.5-30B\": {\"context_tokens\": 1048576}}'\n".utf8).write(to: python)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("engine"), withIntermediateDirectories: true)
+        let engine = root.appendingPathComponent("engine/splash")
+        let refusal = "echo 'error: Splash needs Apple GPU family 9 or newer (M3 or later) on macOS 26.4 or newer; this Mac has Apple M2 Max (Apple GPU family 8) on macOS 26.4.0 (apple_gpu_family_9_required)' >&2; exit 3"
+        try Data("#!/bin/sh\n[ \"$1\" = device-check ] && { \(runsHere ? "exit 0" : refusal); }\nexit 0\n".utf8).write(to: engine)
+        for file in [python, engine] { try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path) }
+        return Splash.Runtime(root: root, version: version)
+    }
+
     static let all: [Test] = [
+        Test(name: "splash port: the engine's own device check decides, since the family report lists families on any Mac") {
+            let folder = try SplashInstallTests.scratch()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let official = try engineThatChecks(in: folder, name: "official", version: "1.9.0", runsHere: false)
+            let port = try engineThatChecks(in: folder, name: "port", version: "1.8.2-m1.1", runsHere: true)
+            try expect(Splash.deviceProblem(of: official)?.contains("apple_gpu_family_9_required") == true, "the official engine's refusal")
+            try expect(Splash.families(of: official).isEmpty, "a Splash that can't run here serves nothing")
+            try expect(Splash.deviceProblem(of: port) == nil && !Splash.families(of: port).isEmpty, "the port runs")
+            try expectEqual(Splash.pick([official, port]) { !Splash.families(of: $0).isEmpty }?.version, "1.8.2-m1.1", "the port is used")
+        },
+        Test(name: "splash port: a device check's answer") {
+            try expect(Splash.deviceProblem(exit: 0, output: "") == nil, "passed")
+            try expect(Splash.deviceProblem(exit: 64, output: "error: unknown command device-check") == nil, "an older engine without it")
+            try expectEqual(Splash.deviceProblem(exit: 3, output: "error: Splash needs Apple GPU family 9 or newer\n"), "Splash needs Apple GPU family 9 or newer", "its reason")
+            try expect(Splash.deviceProblem(exit: 3, output: "") != nil, "a refusal without words")
+        },
         Test(name: "splash port: told apart by its release numbers") {
             try expect(SplashPort.isPort(version: "1.8.2-m1"), "1.8.2-m1")
             try expect(SplashPort.isPort(version: "1.8.2-m1.1"), "1.8.2-m1.1")

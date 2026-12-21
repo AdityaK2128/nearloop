@@ -15,6 +15,11 @@ enum Splash {
         var python: URL { root.appendingPathComponent("python/bin/python3") }
         var launcher: URL { root.appendingPathComponent("install/launcher.py") }
         var familyReport: URL { root.appendingPathComponent("install/families.py") }
+        /// Its native engine: engine/splash in a release, build/splash in a source checkout (as install/paths.py says).
+        var engine: URL? {
+            ["engine/splash", "build/splash"].map { root.appendingPathComponent($0) }
+                .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        }
     }
 
     /// What the runtime reports for a family it serves.
@@ -66,9 +71,17 @@ enum Splash {
     /// (Splash.app, or the port's), Homebrew's version folder, or a folder whose `current` link names one (the
     /// port's install folder, or Nearloop's). Nil when none of them is a Splash runtime.
     static func runtimeRoot(picked: URL) -> URL? {
-        [picked, picked.appendingPathComponent(appRuntime), picked.appendingPathComponent("libexec"),
-         picked.appendingPathComponent("current").resolvingSymlinksInPath()]
+        ([picked, picked.appendingPathComponent(appRuntime), picked.appendingPathComponent("libexec"),
+          picked.appendingPathComponent("current").resolvingSymlinksInPath()] + otherAppRuntimes(picked))
             .first { runtime(at: $0) != nil }?.standardizedFileURL
+    }
+
+    /// The folders in an app's Resources besides `appRuntime`, for an app that keeps its engine under another name.
+    static func otherAppRuntimes(_ app: URL) -> [URL] {
+        let resources = app.appendingPathComponent("Contents/Resources")
+        return ((try? FileManager.default.contentsOfDirectory(at: resources, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent != (appRuntime as NSString).lastPathComponent }
+            .filter { FileManager.default.fileExists(atPath: $0.appendingPathComponent("release.json").path) }
     }
 
     /// The folder picked in Settings › Engine, while it still holds a Splash.
@@ -146,6 +159,33 @@ enum Splash {
 
     private static let lock = NSLock()
     private static var reports: [String: [String: Family]] = [:]
+    private static var deviceChecks: [String: String?] = [:]
+
+    /// Why this runtime's engine can't run on this Mac, in its own words ("Splash needs Apple GPU family 9 or newer
+    /// (M3 or later) on macOS 26.4 or newer; this Mac has …"), from its device check (`splash device-check`), the
+    /// rule its launcher applies before any download. Nil when it can, and for an engine without that check (an
+    /// older Splash, or none found), whose family report then decides. Asked once per runtime version.
+    static func deviceProblem(of runtime: Runtime) -> String? {
+        let key = runtime.root.path + "@" + runtime.version
+        lock.lock()
+        if let cached = deviceChecks[key] { lock.unlock(); return cached }
+        lock.unlock()
+        var problem: String?
+        if let engine = runtime.engine,
+           let result = try? Kapitsa.runSync(engine.path, ["device-check"], env: environment(), timeout: 30) {
+            problem = deviceProblem(exit: result.code, output: result.output)
+        }
+        lock.lock(); deviceChecks[key] = problem; lock.unlock()
+        return problem
+    }
+
+    /// What a device check's exit and output say: nil when it passed or the engine doesn't know the check
+    /// (EX_USAGE, 64), else its error line, or a plain reason when it gave none.
+    static func deviceProblem(exit: Int32, output: String) -> String? {
+        guard exit != 0, exit != 64 else { return nil }
+        let line = output.split(whereSeparator: \.isNewline).map(String.init).first { $0.hasPrefix("error: ") }
+        return line.map { String($0.dropFirst("error: ".count)) } ?? "This Splash’s engine doesn’t run on this Mac."
+    }
     private static var found: Runtime?
 
     /// The runtime the last scan found, for starting a model without searching again.
@@ -160,7 +200,8 @@ enum Splash {
         if let cached = reports[key] { lock.unlock(); return cached }
         lock.unlock()
         var families: [String: Family] = [:]
-        if let result = try? Kapitsa.runSync(runtime.python.path, ["-u", runtime.familyReport.path], env: environment(), timeout: 30),
+        // The report doesn't check the Mac: a Splash that needs an M3 lists its families on an M1 too.
+        if deviceProblem(of: runtime) == nil, let result = try? Kapitsa.runSync(runtime.python.path, ["-u", runtime.familyReport.path], env: environment(), timeout: 30),
            result.code == 0,
            let start = result.output.firstIndex(of: "{"),
            let object = try? JSONSerialization.jsonObject(with: Data(result.output[start...].utf8)) as? [String: [String: Any]] {
@@ -547,7 +588,7 @@ enum SplashPort {
     static func runtimeFolders(commandFolders: [String]) -> [URL] {
         var folders = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: appIdentifier)
             .filter { !$0.path.contains("/.Trash/") && !$0.path.contains("/.Trashes/") }
-            .map { $0.appendingPathComponent(Splash.appRuntime) }
+            .flatMap { [$0.appendingPathComponent(Splash.appRuntime)] + Splash.otherAppRuntimes($0) }
         folders.append(folder.appendingPathComponent("current").resolvingSymlinksInPath())
         for path in commandFolders {
             let script = URL(fileURLWithPath: path).appendingPathComponent(command)
