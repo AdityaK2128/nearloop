@@ -244,8 +244,12 @@ struct SplashSection: View {
             } else if runtime == nil {
                 notInstalled
             } else if !runs {
-                Label("Splash \(runtime!.version) is installed but can’t run on this Mac, so its models can’t load here.", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange).card()
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Splash \(runtime!.version) is installed but can’t run on this Mac, so its models can’t load here.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Text("On an M1 or M2 Mac, Nearloop runs the unofficial M1/M2 build of Splash once it’s installed with its own installer, or a Splash folder chosen in Settings › Engine.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.card()
             } else {
                 if !others.isEmpty { otherDownloads }
                 SplashNewestSection()

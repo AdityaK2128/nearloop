@@ -993,6 +993,55 @@ struct ImagesSettings: View {
     }
 }
 
+/// Which Splash Nearloop runs: the one it found, or a folder picked here (a Splash app, Homebrew's, the M1/M2
+/// port's install folder, or any folder holding a Splash runtime). Back to the one found with Use Found Splash.
+struct SplashFolderRow: View {
+    let runtime: Splash.Runtime?
+    @State private var problem: String?
+
+    var body: some View {
+        LabeledContent(runtime == nil ? "Splash Folder" : "Engine Path") {
+            HStack(spacing: 8) {
+                if let runtime {
+                    Text((runtime.root.path as NSString).abbreviatingWithTildeInPath)
+                        .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(runtime.root.path)
+                }
+                if Prefs.splashFolder != nil {
+                    Button("Use Found Splash") { use(nil) }
+                        .help("Go back to the Splash Nearloop finds: the Splash app, Homebrew’s, its own, or the M1/M2 build.")
+                }
+                Button("Choose…") { choose() }
+                    .help("Run a Splash you installed somewhere Nearloop doesn’t look, such as the M1/M2 build or your own copy.")
+            }
+        }
+        if let problem {
+            Text(problem).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        // An app is a package, which the panel offers as a file.
+        panel.canChooseFiles = true
+        panel.treatsFilePackagesAsDirectories = false
+        panel.message = "Choose a Splash app or a folder that holds Splash’s engine (its python, install and release.json)."
+        panel.prompt = "Use This Splash"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard Splash.runtimeRoot(picked: url) != nil else {
+            problem = "\(url.lastPathComponent) isn’t a Splash: there’s no Splash engine in it (python, install and release.json)."
+            return
+        }
+        use(url.path)
+    }
+
+    private func use(_ path: String?) {
+        problem = nil
+        Prefs.splashFolder = path
+        Task { await SplashEngineInstaller.shared.rescan() }
+    }
+}
+
 /// Splash, the optional second engine: which one Nearloop found and the model families it serves, as its own report
 /// says, so it's clear what to install in Splash before it shows up in the Library.
 struct SplashEngineSection: View {
@@ -1019,8 +1068,13 @@ struct SplashEngineSection: View {
                 if !updater.looked {
                     HStack { ProgressView().controlSize(.small); Text("Looking for Splash…").foregroundStyle(.secondary) }
                 } else if let runtime = updater.runtime {
+                    let install = SplashUpdate.install(of: runtime)
                     LabeledContent("Version", value: "\(runtime.version) · " + Self.installName(runtime))
-                    LabeledContent("Engine Path", value: (runtime.root.path as NSString).abbreviatingWithTildeInPath)
+                    SplashFolderRow(runtime: runtime)
+                    if install == .port {
+                        Text("An unofficial build of Splash for M1 and M2 Macs, which official Splash doesn’t run on. It runs the same models; Nearloop uses it as you installed it and doesn’t update it.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     LabeledContent("Splash Update") {
                         HStack(spacing: 8) {
                             if updater.updating || updater.checking || (updater.check == nil && updater.result == nil) { ProgressView().controlSize(.small) }
@@ -1035,16 +1089,18 @@ struct SplashEngineSection: View {
                             }
                         }
                     }
-                    HStack {
-                        if let release = updater.available {
-                            Link("Release Notes", destination: release.page).font(.callout)
+                    if install.isOfficial {
+                        HStack {
+                            if let release = updater.available {
+                                Link("Release Notes", destination: release.page).font(.callout)
+                            }
+                            Spacer()
+                            Button("Check for Updates") { updater.recheck() }.disabled(updater.updating || updater.checking)
+                            Button(updater.updating ? "Updating…" : "Update") { updater.update() }
+                                .disabled(updater.updating || updater.available == nil)
                         }
-                        Spacer()
-                        Button("Check for Updates") { updater.recheck() }.disabled(updater.updating || updater.checking)
-                        Button(updater.updating ? "Updating…" : "Update") { updater.update() }
-                            .disabled(updater.updating || updater.available == nil)
                     }
-                    if SplashUpdate.install(of: runtime) != .other {
+                    if install.isOfficial {
                         Toggle("Keep Splash Up to Date", isOn: $keepUpdated)
                         if keepUpdated, updater.available != nil, !updater.updating, let busy {
                             Text("Installs by itself when Splash is idle; right now \(busy).")
@@ -1111,11 +1167,14 @@ struct SplashEngineSection: View {
                 } else {
                     LabeledContent("Splash", value: "Not installed")
                     SplashInstallControls()
+                    SplashFolderRow(runtime: nil)
                 }
             } header: {
                 Text("Splash")
             } footer: {
-                Text(updater.runtime == nil
+                Text(updater.runtime.map { !SplashUpdate.install(of: $0).isOfficial } == true
+                     ? "Nearloop runs this Splash as it is installed and doesn’t update it: install a newer one the way this one was installed, and Nearloop uses it. Use Found Splash goes back to the official Splash, if this Mac has one."
+                     : updater.runtime == nil
                      ? "Splash is an optional second engine (github.com/\(SplashUpdate.repository)). Nearloop can install it for you from Splash’s own app download, signed by Splash’s developer and notarized by Apple, keeping only the engine, in Nearloop’s own folder. The Splash app or Homebrew’s splash work too, if you have one."
                      : "Nearloop checks for a newer Splash when it opens and once a day. With Keep Splash Up to Date on, it installs by itself once no Splash model is loaded and the Splash app is closed, and Home says so; otherwise Home offers it. Update installs it the way this Splash was installed: the Splash app or Nearloop’s own engine from Splash’s release download, signed by its developer and checked against its published checksum; Homebrew’s with brew upgrade.")
                     .foregroundStyle(.secondary)
@@ -1158,7 +1217,8 @@ struct SplashEngineSection: View {
         case .app: return "Splash app"
         case .homebrew: return "Homebrew"
         case .nearloop: return "Installed by Nearloop"
-        case .other: return "Installed"
+        case .port: return "Unofficial M1/M2 build"
+        case .other: return Splash.chosenRoot.map { $0.path == runtime.root.standardizedFileURL.path } == true ? "Your folder" : "Installed"
         }
     }
 

@@ -3,8 +3,9 @@ import Foundation
 import SwiftUI
 
 /// Splash (github.com/incoai/splash, Apache 2.0), a second engine for the models it serves. Nearloop doesn't bundle it:
-/// it runs the runtime of a Splash on this Mac (the Splash app's, Homebrew's, or the engine Nearloop installs on first
-/// use, `SplashInstall`), and only the models Splash has installed. Everything about it is asked of that runtime, never assumed: the families it serves and their
+/// it runs the runtime of a Splash on this Mac (the Splash app's, Homebrew's, the engine Nearloop installs on first
+/// use, `SplashInstall`, the unofficial M1/M2 build, `SplashPort`, or a folder picked in Settings › Engine), and only
+/// the models Splash has installed. Everything about it is asked of that runtime, never assumed: the families it serves and their
 /// context windows come from its own family report, which also tells whether it runs on this Mac at all.
 enum Splash {
     /// A Splash runtime: its Python, its launcher (what `splash` runs) and its version.
@@ -42,19 +43,37 @@ enum Splash {
     /// Where the Splash app keeps its engine.
     static let appRuntime = "Contents/Resources/splash"
 
-    /// The runtime folder inside the app, Homebrew's beside its `splash` command, and the engine Nearloop installed
-    /// (`SplashInstall`, by its version folder, so what runs from it is found by that path): each holds python/ and install/.
+    /// The runtime folder inside the app, Homebrew's beside its `splash` command, the engine Nearloop installed
+    /// (`SplashInstall`, by its version folder, so what runs from it is found by that path), and the M1/M2 port
+    /// (`SplashPort`) wherever its installer or its app put it: each holds python/ and install/.
     private static func runtimeFolders() -> [URL] {
         var folders = apps(listed: NSWorkspace.shared.urlsForApplications(withBundleIdentifier: appIdentifier))
             .map { $0.appendingPathComponent(appRuntime) }
-        for folder in ["/opt/homebrew/bin", "/usr/local/bin"] + Kapitsa.loginPath.split(separator: ":").map(String.init) {
+        let commandFolders = ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.local/bin"]
+            + Kapitsa.loginPath.split(separator: ":").map(String.init)
+        for folder in commandFolders {
             let command = URL(fileURLWithPath: folder).appendingPathComponent("splash")
             guard FileManager.default.isExecutableFile(atPath: command.path) else { continue }
             // …/Cellar/splash/<version>/bin/splash → …/Cellar/splash/<version>/libexec
             folders.append(command.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("libexec"))
         }
         if let own = SplashInstall.installed { folders.append(own) }
+        folders += SplashPort.runtimeFolders(commandFolders: commandFolders)
         return folders
+    }
+
+    /// A Splash folder picked in Settings › Engine, as the runtime folder it holds: the folder itself, an app's
+    /// (Splash.app, or the port's), Homebrew's version folder, or a folder whose `current` link names one (the
+    /// port's install folder, or Nearloop's). Nil when none of them is a Splash runtime.
+    static func runtimeRoot(picked: URL) -> URL? {
+        [picked, picked.appendingPathComponent(appRuntime), picked.appendingPathComponent("libexec"),
+         picked.appendingPathComponent("current").resolvingSymlinksInPath()]
+            .first { runtime(at: $0) != nil }?.standardizedFileURL
+    }
+
+    /// The folder picked in Settings › Engine, while it still holds a Splash.
+    static var chosenRoot: URL? {
+        Prefs.splashFolder.map { URL(fileURLWithPath: $0) }.flatMap(runtimeRoot(picked:))
     }
 
     /// The Splash apps on this Mac: those Launch Services lists, and the one Nearloop remembers, which Launch Services
@@ -87,13 +106,42 @@ enum Splash {
         return Runtime(root: candidate.root, version: version)
     }
 
-    /// The newest Splash runtime on this Mac, or nil. Reads a few small files; call it off the main thread.
+    /// The Splash runtime Nearloop uses, or nil: the first of `preferred` that runs on this Mac, else the first.
+    /// With one Splash it reads a few small files; with more it asks them in turn whether they run here (their family
+    /// report, kept once read), so an official Splash that can't run on an M1 or M2 gives way to the port. Call it
+    /// off the main thread.
     static func findRuntime() -> Runtime? {
         var seen = Set<String>()
-        return runtimeFolders().compactMap { folder -> Runtime? in
+        var found = runtimeFolders().compactMap { folder -> Runtime? in
             guard seen.insert(folder.resolvingSymlinksInPath().path).inserted else { return nil }
             return runtime(at: folder)
-        }.max { Updater.isNewer($1.version, than: $0.version) }
+        }
+        if let chosen = chosenRoot, seen.insert(chosen.resolvingSymlinksInPath().path).inserted, let runtime = runtime(at: chosen) {
+            found.append(runtime)
+        }
+        let ordered = preferred(found, chosen: chosenRoot) { SplashUpdate.install(of: $0).isOfficial }
+        return pick(ordered) { !families(of: $0).isEmpty }
+    }
+
+    /// The first of `ordered` that runs here, else the first (so what's shown is why the preferred one can't).
+    /// `runs` is asked only when there is more than one.
+    static func pick(_ ordered: [Runtime], runs: (Runtime) -> Bool) -> Runtime? {
+        guard ordered.count > 1 else { return ordered.first }
+        return ordered.first(where: runs) ?? ordered.first
+    }
+
+    /// The order Splashes are tried in: the folder picked in Settings › Engine, then official Splash (the app,
+    /// Homebrew's, Nearloop's own), then other builds such as the M1/M2 port; newest first within each. Official
+    /// comes first whatever the version, so on a Mac that runs it a port's "1.8.2-m1.1" never wins over "1.8.2".
+    static func preferred(_ runtimes: [Runtime], chosen: URL?, official: (Runtime) -> Bool) -> [Runtime] {
+        let chosenPath = chosen?.resolvingSymlinksInPath().path
+        func rank(_ runtime: Runtime) -> Int {
+            if runtime.root.resolvingSymlinksInPath().path == chosenPath { return 0 }
+            return official(runtime) ? 1 : 2
+        }
+        return runtimes.sorted { a, b in
+            rank(a) != rank(b) ? rank(a) < rank(b) : Updater.isNewer(a.version, than: b.version)
+        }
     }
 
     private static let lock = NSLock()
@@ -472,5 +520,54 @@ struct SplashEngine: EngineDriver {
         var environment = [("PYTHONDONTWRITEBYTECODE", "1")]
         if !apiKey.isEmpty { environment.append(("SPLASH_API_KEY", apiKey)) }
         return AgentLaunch(command: command, environment: environment)
+    }
+}
+
+/// An unofficial build of Splash for M1 and M2 Macs (github.com/paperniuk/splash), whose GPUs official Splash
+/// doesn't run on. Nearloop never downloads it: it uses one the user installed with its own installer (the
+/// `splash-m1` command and its folder in Application Support) or its own app, as the official Splash's are found.
+/// It runs the same models and keeps them in the same place as official Splash. Nearloop doesn't update it.
+enum SplashPort {
+    /// Its app's identity, apart from the official app's.
+    static let appIdentifier = "io.github.paperniuk.splash-m1"
+    /// The command its installer writes.
+    static let command = "splash-m1"
+    /// Its versions' folders, with `current` naming the one in use: ~/Library/Application Support/Splash-M1.
+    static var folder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Splash-M1")
+    }
+
+    /// Its releases are numbered after the Splash they port: "1.8.2-m1", "1.8.2-m1.1".
+    static func isPort(version: String) -> Bool {
+        version.range(of: #"^\d+\.\d+\.\d+-m1(\.\d+)?$"#, options: .regularExpression) != nil
+    }
+
+    /// Its runtime folders: its app's, its install folder's `current`, and the one each `splash-m1` command runs
+    /// (its installer can put the folder elsewhere, and names it in the command).
+    static func runtimeFolders(commandFolders: [String]) -> [URL] {
+        var folders = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: appIdentifier)
+            .filter { !$0.path.contains("/.Trash/") && !$0.path.contains("/.Trashes/") }
+            .map { $0.appendingPathComponent(Splash.appRuntime) }
+        folders.append(folder.appendingPathComponent("current").resolvingSymlinksInPath())
+        for path in commandFolders {
+            let script = URL(fileURLWithPath: path).appendingPathComponent(command)
+            guard FileManager.default.isExecutableFile(atPath: script.path),
+                  let text = try? String(contentsOf: script, encoding: .utf8), let root = root(inCommand: text) else { continue }
+            folders.append(URL(fileURLWithPath: root).resolvingSymlinksInPath())
+        }
+        return folders
+    }
+
+    /// The runtime folder a `splash-m1` command runs: `exec "<folder>/python/bin/python3" …`.
+    static func root(inCommand text: String) -> String? {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let words = line.trimmingCharacters(in: .whitespaces)
+            guard words.hasPrefix("exec "), let open = words.firstIndex(of: "\"") else { continue }
+            let rest = words[words.index(after: open)...]
+            guard let close = rest.firstIndex(of: "\""), case let python = String(rest[..<close]),
+                  python.hasSuffix("/python/bin/python3") else { continue }
+            return String(python.dropLast("/python/bin/python3".count))
+        }
+        return nil
     }
 }

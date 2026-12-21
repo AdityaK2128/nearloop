@@ -43,15 +43,30 @@ enum SplashUpdate {
         case homebrew(brew: String, formula: String)
         /// Installed by Nearloop itself (`SplashInstall`).
         case nearloop
+        /// The unofficial M1/M2 build (`SplashPort`): it updates from its own releases, not Splash's.
+        case port
         case other
+
+        /// Splash's own build, which Nearloop updates from Splash's releases.
+        var isOfficial: Bool {
+            switch self {
+            case .app, .homebrew, .nearloop: return true
+            case .port, .other: return false
+            }
+        }
     }
 
     static func install(of runtime: Splash.Runtime) -> Install {
+        if SplashPort.isPort(version: runtime.version) { return .port }
         if SplashInstall.owns(runtime.root) { return .nearloop }
         let path = runtime.root.resolvingSymlinksInPath().path
         if let range = path.range(of: ".app/Contents/") {
-            return .app(URL(fileURLWithPath: String(path[..<range.lowerBound]) + ".app"))
+            let app = URL(fileURLWithPath: String(path[..<range.lowerBound]) + ".app")
+            let identity = (NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any])?["CFBundleIdentifier"] as? String
+            // The update itself checks the app is Splash's before replacing it.
+            return identity == SplashPort.appIdentifier ? .port : .app(app)
         }
+        if path.hasPrefix(SplashPort.folder.resolvingSymlinksInPath().path + "/") { return .port }
         if let cellar = path.range(of: "/Cellar/splash/") {
             let prefix = String(path[..<cellar.lowerBound])
             let version = path[cellar.upperBound...].split(separator: "/").first.map(String.init) ?? ""
@@ -113,6 +128,11 @@ enum SplashUpdate {
     }
 
     static func check(_ runtime: Splash.Runtime) async -> Check {
+        switch install(of: runtime) {
+        case .port: return .upToDate("Updated from its own releases, not through Nearloop")
+        case .other: return .upToDate("Update it the way it was installed")
+        default: break
+        }
         do {
             let release = try await latest()
             return Updater.isNewer(release.version, than: runtime.version) ? .available(release) : .upToDate("Up to date: \(runtime.version)")
@@ -145,6 +165,8 @@ enum SplashUpdate {
             }
         case .nearloop:
             _ = try await SplashInstall.install(release, step: { words, _ in step(words) })
+        case .port:
+            throw Kapitsa.Failure(errorDescription: "This is the unofficial M1/M2 build of Splash: update it from its own releases.")
         case .other:
             throw Kapitsa.Failure(errorDescription: "This Splash wasn’t installed as the app or with Homebrew, so update it the way it was installed.")
         }

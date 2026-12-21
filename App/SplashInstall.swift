@@ -344,6 +344,9 @@ final class SplashEngineInstaller: ObservableObject {
         }
     }
 
+    /// Looks for Splash again everywhere Nearloop shows it, after another Splash folder was picked.
+    func rescan() async { await settle() }
+
     /// Looks for Splash again everywhere Nearloop shows it.
     private func settle() async {
         await SplashUpdater.shared.look()

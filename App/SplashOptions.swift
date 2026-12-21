@@ -121,6 +121,12 @@ extension Prefs {
         set { defaults.set(newValue, forKey: "splashCacheSettings") }
     }
 
+    /// A Splash folder picked in Settings › Engine, used before the ones Nearloop finds (`Splash.chosenRoot`).
+    static var splashFolder: String? {
+        get { defaults.string(forKey: "splashFolder") }
+        set { defaults.set(newValue, forKey: "splashFolder") }
+    }
+
     /// Where the Splash app was last seen (`Splash.apps`), so an update that swaps it doesn't make it disappear.
     static var splashAppPath: String? {
         get { defaults.string(forKey: "splashAppPath") }
