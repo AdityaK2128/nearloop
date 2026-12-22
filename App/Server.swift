@@ -771,7 +771,11 @@ final class ServerController: ObservableObject {
     }
 
     private func refresh(tick: Int) async {
+        // Each wait below leaves time for a load, a stop or a switch: what was asked before it is then about a state
+        // that is gone, and must not be set over the new one.
         if let record {
+            // (By its log, since the pid changes once the engine behind the terminal wrapper is found.)
+            func current() -> Bool { self.record?.log == record.log && self.record?.logStart == record.logStart }
             readLog(record.log)
             if kill(record.pid, 0) != 0 && process == nil {
                 // An adopted server has no termination handler, nor an exit status to read.
@@ -781,7 +785,7 @@ final class ServerController: ObservableObject {
             let driver = (record.engine ?? .kapitsa).driver
             let enginePort = record.enginePort ?? record.port
             updateAwake()
-            if phase == .starting, await Self.healthy(enginePort, readiness: driver.readiness) {
+            if phase == .starting, await Self.healthy(enginePort, readiness: driver.readiness), phase == .starting, current() {
                 phase = .ready
                 served = true
                 if record.engine == .splash {
@@ -794,6 +798,7 @@ final class ServerController: ObservableObject {
                 // An engine that doesn't log its context and memory says them once it's ready. The context asked
                 // for stays as the context; what memory lets a conversation have is the usable one.
                 let status = await driver.servedStatus(port: enginePort, apiKey: apiKey, logStart: record.logStart)
+                guard current() else { return }
                 if let usable = status.usableContext {
                     if stats.context == nil { stats.context = requestedContext ?? usable }
                     stats.usableContext = usable
@@ -813,13 +818,16 @@ final class ServerController: ObservableObject {
                 // A run that served and has stopped answering shows as loading, and is watched for being stuck.
                 var healthy = false
                 if phase == .ready { healthy = await Self.healthy(enginePort, readiness: driver.readiness) }
+                guard current(), phase != .stopping else { return }
                 if phase == .ready, !healthy { phase = .starting }
                 if watchForFreeze(healthy: healthy, of: record) { return }
             }
             if tick % 4 == 0 {
                 let name = driver.name
-                processLabel = await Task.detached { Self.usage(record.pid, name: name) }.value
+                let label = await Task.detached { Self.usage(record.pid, name: name) }.value
                 let (level, swap) = await Task.detached { (SystemMemory.pressure(), SystemMemory.swapUsedGB()) }.value
+                guard current() else { return }
+                processLabel = label
                 memoryWarning = level >= 4 ? "Critical memory pressure. Close other apps or load a smaller model."
                     : swap - swapAtStart > 1 ? String(format: "Swap increased by %.1f GB since load. Performance may degrade.", swap - swapAtStart)
                     : level >= 2 ? "Elevated memory pressure." : nil
@@ -829,14 +837,20 @@ final class ServerController: ObservableObject {
             // iPhone Offload serves on the port it was started on, which is another one when an app held this one.
             let offload = Offload.shared
             let port = offload.serving ? offload.saved.port : Prefs.port
+            func idle() -> Bool { self.record == nil && gateway == nil }
             let pid = await Task.detached { Self.listener(port) }.value
+            guard idle() else { return }
             if pid != 0 {
-                externalPort = port
-                externalHolder = offload.owns(port: port) ? "" : await Task.detached { Self.holder(pid) }.value
+                let holder = offload.owns(port: port) ? "" : await Task.detached { Self.holder(pid) }.value
                 // iPhone Offload's server answers as Kapitsa's, so Kapitsa connects agents to it as to its own.
-                externalEngine = await Engines.serving(port: port, apiKey: Prefs.apiKey)
+                let engine = await Engines.serving(port: port, apiKey: Prefs.apiKey)
+                guard idle() else { return }
+                externalPort = port
+                externalHolder = holder
+                externalEngine = engine
                 if case .failed = phase {} else { phase = .external }
-                processLabel = await Task.detached { Self.usage(pid) }.value
+                let label = await Task.detached { Self.usage(pid) }.value
+                if idle() { processLabel = label }
             } else if phase == .external {
                 phase = .stopped
                 externalEngine = nil

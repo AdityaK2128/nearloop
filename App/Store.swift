@@ -153,10 +153,11 @@ final class AppStore: ObservableObject {
         let restored = await Task.detached { SplashStorage.restoreSetAside() }.value
         if restored > 0 { notice = "Put back \(restored) Splash model file\(restored == 1 ? "" : "s") a move had set aside when Nearloop stopped." }
         await scan()
-        await loadCatalog()
         if Prefs.autoStart, !server.running, let path = Prefs.lastModel, let model = model(at: path) {
             load(model, context: Prefs.context(for: model))
         }
+        // Last: it asks Hugging Face about every family, which takes a while and can hang on a poor connection.
+        await loadCatalog()
     }
 
     // MARK: Library
@@ -220,10 +221,28 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private var scans: Task<Void, Never>?
+    private var scanWanted = false
+
+    /// Reads the Library, the agents and the benchmarks again. Asked for while a scan runs, it scans once more after
+    /// that one, which may have passed the new model or folder already; it returns once a scan begun after the call ends.
     func scan() async {
-        guard !scanning else { return }
-        scanning = true
-        defer { scanning = false }
+        scanWanted = true
+        if let scans { await scans.value; return }
+        let task = Task {
+            scanning = true
+            while scanWanted {
+                scanWanted = false
+                await scanOnce()
+            }
+            scanning = false
+            scans = nil
+        }
+        scans = task
+        await task.value
+    }
+
+    private func scanOnce() async {
         let roots = allLibraries, verified = Registry.load()
         // The models engines installed themselves follow the folders' own; the search for those engines runs here,
         // off the main thread.
@@ -259,6 +278,20 @@ final class AppStore: ObservableObject {
             // Only Kapitsa's agents: a custom command is not asked for --version, which it may not understand.
             for (name, path) in found where Agents.custom(name) == nil { versions[name] = await Task.detached { Agents.version(path) }.value }
             agentVersions = versions
+        }
+        askSplashAgain()
+    }
+
+    private var splashRetries = 3
+    /// A Splash that didn't answer (a Mac busy after starting can take too long) has its models shown as ones that
+    /// can't run, so the scan is repeated once it may be asked again; a few times at most, since it may never answer.
+    private func askSplashAgain() {
+        guard splashRetries > 0, let runtime = Splash.runtime, Splash.silent(runtime) else { return }
+        splashRetries -= 1
+        Task {
+            try? await Task.sleep(for: .seconds(Splash.askAgainAfter + 1))
+            await scan()
+            await SplashUpdater.shared.look()
         }
     }
 
@@ -369,6 +402,10 @@ final class AppStore: ObservableObject {
             .max { $0.result.score.total != $1.result.score.total ? $0.result.score.total < $1.result.score.total
                 : ($0.result.date ?? .distantPast) < ($1.result.date ?? .distantPast) }
     }
+
+    #if NEARLOOP_TESTS
+    func setLibraries(_ paths: [String]) { libraries = paths }
+    #endif
 
     func clampContext() {
         guard let model = selected, model.loadable, !model.accepts(context) else { return }

@@ -208,7 +208,7 @@ enum TokenComparisons {
     }
 }
 
-/// What the same tokens would cost on a cloud API, at Anthropic's list prices (October 2026, per million
+/// What the same tokens would cost on a cloud API, at Anthropic's list prices (December 2026, per million
 /// tokens). Other tokenizers count text a little differently, so this is an estimate.
 enum CloudPrices {
     struct Model: Identifiable, Hashable {
@@ -220,7 +220,7 @@ enum CloudPrices {
     }
 
     static let models = [
-        Model(id: "sonnet", name: "Claude Sonnet 5.5", input: 2, cachedInput: 0.20, output: 10),
+        Model(id: "sonnet", name: "Claude Sonnet 5.5", input: 2, cachedInput: 0.10, output: 10),
         Model(id: "opus", name: "Claude Opus 5.5", input: 4, cachedInput: 0.20, output: 20),
     ]
 

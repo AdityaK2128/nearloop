@@ -209,6 +209,7 @@ svg { width: 22px; height: 22px; display: block; }
 .md h1 { font-size: 22px; } .md h2 { font-size: 20px; } .md h3 { font-size: 18px; } .md h4, .md h5, .md h6 { font-size: 17px; }
 .md ul, .md ol { padding-left: 24px; margin: 0 0 12px; }
 .md li { margin: 3px 0; }
+.md li > p, .md li > .code, .md li > .table { margin: 8px 0; }
 .md a { color: var(--accent); text-decoration: none; }
 .md code { font: 14.5px ui-monospace, "SF Mono", Menlo, monospace; background: var(--code); padding: 1px 5px; border-radius: 5px; }
 .md blockquote { margin: 0 0 12px; padding-left: 12px; border-left: 3px solid var(--line); color: var(--text2); }
@@ -367,19 +368,21 @@ function inline(text) {
 }
 
 const LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const FENCE = /^(\s*)(```|~~~)\s*([\w+#.-]*)/;
 const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const outdent = (line, spaces) => line.slice(Math.min(spaces, line.length - line.trimStart().length));
 function md(source) { return blocks(esc(source || '').split('\n')); }
 function blocks(lines) {
   const out = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
-    const fence = line.match(/^\s*(```|~~~)\s*([\w+#.-]*)/);
+    const fence = line.match(FENCE);
     if (fence) {
       const code = []; i++;
-      while (i < lines.length && !lines[i].trim().startsWith(fence[1])) code.push(lines[i++]);
+      while (i < lines.length && !lines[i].trim().startsWith(fence[2])) code.push(outdent(lines[i++], fence[1].length));
       i++;
-      out.push(`<div class="code"><div class="code-head"><span>${fence[2] || 'code'}</span><button data-copy>Copy</button></div><pre><code>${code.join('\n')}</code></pre></div>`);
+      out.push(`<div class="code"><div class="code-head"><span>${fence[3] || 'code'}</span><button data-copy>Copy</button></div><pre><code>${code.join('\n')}</code></pre></div>`);
       continue;
     }
     if (!line.trim()) { i++; continue; }
@@ -404,19 +407,41 @@ function blocks(lines) {
       const items = [];
       while (i < lines.length) {
         const m = lines[i].match(LIST);
-        if (m) { items.push({ indent: m[1].length, ordered: /\d/.test(m[2]), text: m[3] }); i++; continue; }
-        if (items.length && /^\s+\S/.test(lines[i])) { items[items.length - 1].text += ' ' + lines[i].trim(); i++; continue; }
-        if (!lines[i].trim() && i + 1 < lines.length && LIST.test(lines[i + 1])) { i++; continue; }
-        break;
+        if (m) { items.push({ indent: m[1].length, ordered: /\d/.test(m[2]), number: parseInt(m[2], 10), text: m[3], more: [] }); i++; continue; }
+        const item = items[items.length - 1];
+        if (!lines[i].trim()) {
+          // What follows an empty line is still the list's when it's another item, or indented under this one.
+          let next = i + 1;
+          while (next < lines.length && !lines[next].trim()) next++;
+          if (next === lines.length || !(LIST.test(lines[next]) || /^\s{2,}\S/.test(lines[next]))) break;
+          item.more.push('');
+          i = next;
+          continue;
+        }
+        if (!/^\s+\S/.test(lines[i])) break;
+        const inner = lines[i].match(FENCE);
+        if (inner) {
+          // A code block in the step: whole, whatever its lines look like.
+          item.more.push(lines[i++]);
+          while (i < lines.length && !lines[i].trim().startsWith(inner[2])) item.more.push(lines[i++]);
+          if (i < lines.length) item.more.push(lines[i++]);
+          continue;
+        }
+        if (item.more.length || /^\s*(#{1,6}\s|&gt;)/.test(lines[i]) || TABLE_RULE.test(lines[i + 1] || '')) item.more.push(lines[i++]);
+        else item.text += ' ' + lines[i++].trim();
       }
       let html = '';
       const stack = [];
       for (const item of items) {
         while (stack.length && item.indent < stack[stack.length - 1].indent) html += `</li></${stack.pop().tag}>`;
-        const top = stack[stack.length - 1];
-        if (!top || item.indent > top.indent) { const tag = item.ordered ? 'ol' : 'ul'; html += `<${tag}>`; stack.push({ indent: item.indent, tag }); }
+        let top = stack[stack.length - 1];
+        const tag = item.ordered ? 'ol' : 'ul';
+        // Bullets after numbers (or numbers after bullets) at the same depth are another list.
+        if (top && item.indent === top.indent && tag !== top.tag) { html += `</li></${stack.pop().tag}>`; top = null; }
+        // A list a code block or a paragraph cut in two goes on counting: it starts at its own first number.
+        if (!top || item.indent > top.indent) { html += tag === 'ol' && item.number !== 1 ? `<ol start="${item.number}">` : `<${tag}>`; stack.push({ indent: item.indent, tag }); }
         else html += '</li>';
-        html += `<li>${inline(item.text)}`;
+        html += `<li>${inline(item.text)}${blocks(item.more)}`;
       }
       while (stack.length) html += `</li></${stack.pop().tag}>`;
       out.push(html);
@@ -424,7 +449,7 @@ function blocks(lines) {
     }
     const paragraph = [];
     while (i < lines.length && lines[i].trim() && !LIST.test(lines[i]) && !/^\s*(#{1,6}\s|```|~~~|&gt;)/.test(lines[i])
-           && !(lines[i].includes('|') && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1]))) paragraph.push(lines[i++]);
+           && !(lines[i].includes('|') && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1]))) paragraph.push(lines[i++].trim());
     if (!paragraph.length) { out.push(`<p>${inline(lines[i++])}</p>`); continue; }
     out.push(`<p>${paragraph.map(inline).join('<br>')}</p>`);
   }

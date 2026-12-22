@@ -160,22 +160,35 @@ enum Splash {
     private static let lock = NSLock()
     private static var reports: [String: [String: Family]] = [:]
     private static var deviceChecks: [String: String?] = [:]
+    /// When a runtime last failed to answer. A Mac that is busy, as after it starts, can take too long over one check,
+    /// which says nothing about Splash: no answer is kept, only not asked for again right away.
+    private static var unanswered: [String: Date] = [:]
+    static let askAgainAfter: TimeInterval = 60
+
+    private static func key(_ runtime: Runtime) -> String { runtime.root.path + "@" + runtime.version }
+
+    /// Whether this runtime failed to answer within the last minute, so nothing is known about it yet.
+    static func silent(_ runtime: Runtime) -> Bool {
+        lock.withLock { unanswered[key(runtime)].map { Date().timeIntervalSince($0) < askAgainAfter } ?? false }
+    }
+
+    /// Lets every runtime be asked again now rather than after its minute.
+    static func askAgain() { lock.withLock { unanswered = [:] } }
 
     /// Why this runtime's engine can't run on this Mac, in its own words ("Splash needs Apple GPU family 9 or newer
     /// (M3 or later) on macOS 26.4 or newer; this Mac has …"), from its device check (`splash device-check`), the
     /// rule its launcher applies before any download. Nil when it can, and for an engine without that check (an
-    /// older Splash, or none found), whose family report then decides. Asked once per runtime version.
+    /// older Splash, or none found), whose family report then decides. Asked until it answers, once per runtime version.
     static func deviceProblem(of runtime: Runtime) -> String? {
-        let key = runtime.root.path + "@" + runtime.version
-        lock.lock()
-        if let cached = deviceChecks[key] { lock.unlock(); return cached }
-        lock.unlock()
-        var problem: String?
-        if let engine = runtime.engine,
-           let result = try? Kapitsa.runSync(engine.path, ["device-check"], env: environment(), timeout: 30) {
-            problem = deviceProblem(exit: result.code, output: result.output)
+        let key = key(runtime)
+        if let cached = lock.withLock({ deviceChecks[key] }) { return cached }
+        guard let engine = runtime.engine, !silent(runtime) else { return nil }
+        guard let result = try? Kapitsa.runSync(engine.path, ["device-check"], env: environment(), timeout: 30) else {
+            lock.withLock { unanswered[key] = Date() }
+            return nil
         }
-        lock.lock(); deviceChecks[key] = problem; lock.unlock()
+        let problem = deviceProblem(exit: result.code, output: result.output)
+        lock.withLock { deviceChecks[key] = problem }
         return problem
     }
 
@@ -193,24 +206,25 @@ enum Splash {
 
     /// The families this runtime serves, by name: its own report (`install/families.py`, which the Splash app reads
     /// too), which runs its engine's `families` command and loads no model. Empty when the engine can't run here.
-    /// Asked once per runtime version.
+    /// Asked until it answers, then kept for that runtime version.
     static func families(of runtime: Runtime) -> [String: Family] {
-        let key = runtime.root.path + "@" + runtime.version
-        lock.lock()
-        if let cached = reports[key] { lock.unlock(); return cached }
-        lock.unlock()
-        var families: [String: Family] = [:]
+        let key = key(runtime)
+        if let cached = lock.withLock({ reports[key] }) { return cached }
         // The report doesn't check the Mac: a Splash that needs an M3 lists its families on an M1 too.
-        if deviceProblem(of: runtime) == nil, let result = try? Kapitsa.runSync(runtime.python.path, ["-u", runtime.familyReport.path], env: environment(), timeout: 30),
-           result.code == 0,
-           let start = result.output.firstIndex(of: "{"),
-           let object = try? JSONSerialization.jsonObject(with: Data(result.output[start...].utf8)) as? [String: [String: Any]] {
-            let takesLoops = serveOptions(of: runtime).contains("--loop-adapter")
-            for (name, facts) in object {
-                if let family = Family.reported(facts, takesLoops: takesLoops) { families[name] = family }
-            }
+        guard deviceProblem(of: runtime) == nil, !silent(runtime) else { return [:] }
+        guard let result = try? Kapitsa.runSync(runtime.python.path, ["-u", runtime.familyReport.path], env: environment(), timeout: 30) else {
+            lock.withLock { unanswered[key] = Date() }
+            return [:]
         }
-        lock.lock(); reports[key] = families; lock.unlock()
+        guard result.code == 0, let start = result.output.firstIndex(of: "{"),
+              let object = try? JSONSerialization.jsonObject(with: Data(result.output[start...].utf8)) as? [String: [String: Any]] else { return [:] }
+        let options = serveOptions(of: runtime)
+        var families: [String: Family] = [:]
+        for (name, facts) in object {
+            if let family = Family.reported(facts, takesLoops: options.contains("--loop-adapter")) { families[name] = family }
+        }
+        // Kept only when every part of it was answered.
+        if !options.isEmpty, !families.isEmpty { lock.withLock { reports[key] = families } }
         return families
     }
 

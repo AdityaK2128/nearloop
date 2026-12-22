@@ -48,8 +48,9 @@ enum DictationError: LocalizedError {
     /// Whether the speech model is still loading for the dictation under way.
     @Published private(set) var starting = false
     /// The field whose button shows the choice of speech models now; nil when none does.
-    @Published var choosing: String?
-    /// The field to start dictating into once a model is chosen.
+    @Published var choosing: String? { didSet { if choosing == nil { pending = nil } } }
+    /// The field to start dictating into once a model is chosen, while its button shows the choice: closing that
+    /// calls it off, or a download ending minutes later would turn the microphone on.
     private var pending: (owner: String, text: Binding<String>)?
 
     /// The speech model dictation uses: `apple` for macOS's own, else a downloaded one's id; nil until one is chosen.
@@ -93,18 +94,18 @@ enum DictationError: LocalizedError {
     /// Shows the speech models to choose from at `owner`'s button; the one chosen then starts dictating there.
     func chooseModel(_ owner: String, text: Binding<String>) {
         if listening != nil, let listening { cancel(listening) }
-        pending = (owner, text)
         choosing = owner
+        pending = (owner, text)
     }
 
     /// Makes `model` (kept at `path`, for a downloaded one) the one dictation uses and starts dictating into the
-    /// field that asked.
+    /// field that asked, if its chooser is still open: a download can end long after it was closed.
     func choose(_ model: String, at path: String? = nil) {
         Self.choice = model
         Self.choicePath = path
+        let asked = pending
         choosing = nil
-        if let pending { start(pending.owner, text: pending.text, model: model) }
-        pending = nil
+        if let asked { start(asked.owner, text: asked.text, model: model) }
     }
 
     private func start(_ owner: String, text: Binding<String>, model: String) {

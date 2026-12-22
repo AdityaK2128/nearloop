@@ -47,20 +47,23 @@ final class FanControl: ObservableObject {
     private var approvalWatch: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     private let appIdentifier = Bundle.main.bundleIdentifier
+    /// Connects to the tests' own helper, in place of registering and reaching the real one.
+    private let testHelper: (() -> NSXPCConnection)?
 
     private var service: SMAppService? {
         appIdentifier.map { SMAppService.daemon(plistName: FanControlService.plistName(appIdentifier: $0)) }
     }
 
-    private init() {
+    init(testHelper: (() -> NSXPCConnection)? = nil) {
+        self.testHelper = testHelper
         let center = NSWorkspace.shared.notificationCenter
-        observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { FanControl.shared.release() }
+        observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.release() }
         })
-        observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+        observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard FanControl.shared.manual else { return }
-                Task { try? await Task.sleep(for: .seconds(3)); FanControl.shared.apply() }
+                guard let self, self.manual else { return }
+                Task { try? await Task.sleep(for: .seconds(3)); self.apply() }
             }
         })
     }
@@ -87,26 +90,7 @@ final class FanControl: ObservableObject {
 
     /// Registers the helper if it isn't yet, waits for approval if macOS asks for it, then sets the speed.
     func apply() {
-        guard manual, let service else { return }
-        if service.status != .enabled {
-            do { try service.register() } catch {
-                if service.status != .requiresApproval {
-                    problem = "Nearloop couldn’t add its fan helper: \(error.localizedDescription)"
-                    return
-                }
-            }
-        }
-        switch service.status {
-        case .enabled:
-            needsApproval = false
-        case .requiresApproval:
-            needsApproval = true
-            watchApproval()
-            return
-        default:
-            problem = "macOS didn’t add Nearloop’s fan helper."
-            return
-        }
+        guard manual, registered() else { return }
         busy = true
         let share = self.share
         helper { error in
@@ -117,6 +101,32 @@ final class FanControl: ObservableObject {
                 self.busy = false
                 self.problem = failure
             }
+        }
+    }
+
+    /// Whether macOS runs the helper, after registering it if it wasn't; says why not, or waits for the approval.
+    private func registered() -> Bool {
+        if testHelper != nil { return true }
+        guard let service else { return false }
+        if service.status != .enabled {
+            do { try service.register() } catch {
+                if service.status != .requiresApproval {
+                    problem = "Nearloop couldn’t add its fan helper: \(error.localizedDescription)"
+                    return false
+                }
+            }
+        }
+        switch service.status {
+        case .enabled:
+            needsApproval = false
+            return true
+        case .requiresApproval:
+            needsApproval = true
+            watchApproval()
+            return false
+        default:
+            problem = "macOS didn’t add Nearloop’s fan helper."
+            return false
         }
     }
 
@@ -134,8 +144,13 @@ final class FanControl: ObservableObject {
         approvalWatch?.cancel()
         needsApproval = false
         guard let connection else { return }
-        (connection.remoteObjectProxyWithErrorHandler { _ in } as? FanControlProtocol)?.setAutomatic { _ in
-            Task { @MainActor in FanControl.shared.release() }
+        (connection.remoteObjectProxyWithErrorHandler { _ in } as? FanControlProtocol)?.setAutomatic { [weak self] _ in
+            // A helper still busy with an earlier speed answers late, and Manual may have been chosen again since, on
+            // this same connection: letting go of it then would give the fans back to macOS.
+            Task { @MainActor in
+                guard let self, !self.manual else { return }
+                self.release()
+            }
         }
     }
 
@@ -146,15 +161,22 @@ final class FanControl: ObservableObject {
     }
 
     private func helper(onError: @escaping @MainActor (Error?) -> Void) -> FanControlProtocol? {
-        if connection == nil, let appIdentifier {
-            let connection = NSXPCConnection(machServiceName: FanControlService.label(appIdentifier: appIdentifier), options: .privileged)
+        if connection == nil, let connection = testHelper?() ?? appIdentifier.map({
+            NSXPCConnection(machServiceName: FanControlService.label(appIdentifier: $0), options: .privileged)
+        }) {
             connection.remoteObjectInterface = NSXPCInterface(with: FanControlProtocol.self)
-            connection.invalidationHandler = { Task { @MainActor in FanControl.shared.connection = nil } }
+            // By the time this is heard, a newer connection may hold the fans: that one stays.
+            connection.invalidationHandler = { [weak self, weak connection] in
+                Task { @MainActor in
+                    guard let self, let connection, self.connection === connection else { return }
+                    self.connection = nil
+                }
+            }
             // The helper stopped while it held the fans (and gave them back): set the speed again.
-            connection.interruptionHandler = {
+            connection.interruptionHandler = { [weak self] in
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(1))
-                    FanControl.shared.apply()
+                    self?.apply()
                 }
             }
             connection.resume()

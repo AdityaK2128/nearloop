@@ -53,11 +53,12 @@ static void clean_up(void) {
     socket_path[0] = info_path[0] = typed_path[0] = 0;
 }
 
-/// Writes all of `length` bytes, through interruptions; returns 0 when the other end is gone.
+/// Writes all of `length` bytes, through interruptions; returns 0 when the other end is gone or the window closed.
 static int write_all(int fd, const char *bytes, size_t length) {
     while (length > 0) {
         ssize_t written = write(fd, bytes, length);
         if (written < 0) {
+            if (hung_up) return 0;
             if (errno == EINTR || errno == EAGAIN) continue;
             return 0;
         }
@@ -65,6 +66,34 @@ static int write_all(int fd, const char *bytes, size_t length) {
         length -= (size_t)written;
     }
     return 1;
+}
+
+/// Input on its way to the command: what was typed, pasted or dictated and it hasn't taken yet. It takes input only
+/// as fast as it reads, so waiting for it here would stop its output, and one waiting to write would never read.
+static char pending[1 << 16];
+static size_t pending_length = 0;
+
+static int room_for_input(size_t length) { return pending_length + length <= sizeof pending; }
+
+/// Hands the command as much of the queue as it takes now.
+static void send_pending(int master) {
+    size_t sent = 0;
+    while (sent < pending_length) {
+        ssize_t written = write(master, pending + sent, pending_length - sent);
+        if (written < 0 && errno == EINTR) continue;
+        if (written < 0 && errno != EAGAIN) sent = pending_length;  // The command is gone: so is its input.
+        if (written <= 0) break;
+        sent += (size_t)written;
+    }
+    pending_length -= sent;
+    memmove(pending, pending + sent, pending_length);
+}
+
+/// Queues input there is room for (`room_for_input`), and sends what goes at once.
+static void send_input(int master, const char *bytes, size_t length) {
+    memcpy(pending + pending_length, bytes, length);
+    pending_length += length;
+    send_pending(master);
 }
 
 /// The label as a JSON string's contents: quotes, backslashes and control characters escaped.
@@ -186,6 +215,8 @@ int main(int argc, char **argv) {
         _exit(127);
     }
 
+    fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
+
     atexit(clean_up);
     if (interactive) {
         struct termios raw = original;
@@ -216,17 +247,21 @@ int main(int argc, char **argv) {
             resized = 0;
             if (ioctl(STDIN_FILENO, TIOCGWINSZ, &size) == 0) ioctl(master, TIOCSWINSZ, &size);
         }
-        fd_set readable;
+        fd_set readable, writable;
         FD_ZERO(&readable);
+        FD_ZERO(&writable);
         int highest = master;
         FD_SET(master, &readable);
-        if (input_open) { FD_SET(STDIN_FILENO, &readable); if (STDIN_FILENO > highest) highest = STDIN_FILENO; }
+        if (pending_length > 0) FD_SET(master, &writable);
+        // With the queue full, more input waits where it is until the command has read some.
+        int takes_input = room_for_input(sizeof buffer);
+        if (input_open && takes_input) { FD_SET(STDIN_FILENO, &readable); if (STDIN_FILENO > highest) highest = STDIN_FILENO; }
         if (listener >= 0) { FD_SET(listener, &readable); if (listener > highest) highest = listener; }
         for (int i = 0; i < MAX_CLIENTS; i++) {
-            if (clients[i] >= 0) { FD_SET(clients[i], &readable); if (clients[i] > highest) highest = clients[i]; }
+            if (clients[i] >= 0 && takes_input) { FD_SET(clients[i], &readable); if (clients[i] > highest) highest = clients[i]; }
         }
         struct timeval wait = {1, 0};
-        int ready = select(highest + 1, &readable, NULL, NULL, &wait);
+        int ready = select(highest + 1, &readable, &writable, NULL, &wait);
         if (ready < 0) {
             if (errno == EINTR) continue;
             break;
@@ -244,13 +279,14 @@ int main(int argc, char **argv) {
             }
             if (!write_all(STDOUT_FILENO, buffer, (size_t)count)) break;
         }
+        if (FD_ISSET(master, &writable)) send_pending(master);
         if (input_open && FD_ISSET(STDIN_FILENO, &readable)) {
             ssize_t count = read(STDIN_FILENO, buffer, sizeof buffer);
             if (count <= 0) {
                 if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
                 input_open = 0;
             } else {
-                write_all(master, buffer, (size_t)count);
+                send_input(master, buffer, (size_t)count);
                 // Coming into the window always counts at once, so the window clicked into last is the latest even
                 // within the same moment; keys count at most every 100 ms.
                 long long now = now_ms();
@@ -272,20 +308,22 @@ int main(int argc, char **argv) {
             }
         }
         for (int i = 0; i < MAX_CLIENTS; i++) {
-            if (clients[i] < 0 || !FD_ISSET(clients[i], &readable)) continue;
+            if (clients[i] < 0 || !FD_ISSET(clients[i], &readable) || !room_for_input(sizeof buffer)) continue;
             ssize_t count = read(clients[i], buffer, sizeof buffer);
             if (count <= 0) {
                 if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
                 close(clients[i]);
                 clients[i] = -1;
             } else {
-                write_all(master, buffer, (size_t)count);
+                send_input(master, buffer, (size_t)count);
             }
         }
     }
 
     if (hung_up && !child_done) kill(child, SIGHUP);
     clean_up();
+    // Closed as a terminal's window is, so a command still writing to it gets an error instead of waiting for good.
+    close(master);
     if (!child_done) {
         while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
     }

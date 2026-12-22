@@ -37,10 +37,16 @@ enum TestRunner {
     @MainActor
     static func main() async {
         let arguments = Set(CommandLine.arguments.dropFirst())
-        var tests = RecoveryTests.all + GatewayTests.all + ToolRepairTests.all + ContextTests.all + AgentTests.all + SplashUpdateTests.all + SplashUpdaterTests.all + SplashInstallTests.all + SplashInstallTests.live + SplashOptionsTests.all + RemoteNetworkTests.all + LoopAdapterTests.all + LoopMeasureTests.all + DictationTests.all + DictateAnywhereTests.all + DictateAnywhereTests.live + SpeechModelTests.all + SpeechAudioTests.all + HelperLinesTests.all + SpeechCatalogTests.all + ChatThinkingTests.all + ZoomTests.all + CacheTests.all + CacheTests.drives + SessionTests.all + LogicTests.all + LogicTests.oqhLive + SystemMonitorTests.all + SystemMonitorTests.cores + SystemMonitorTests.thermals + SystemMonitorTests.fanControl + SystemMonitorTests.display + ChatNamingTests.all + SplashNewestTests.all + SplashPortTests.all
+        var tests = RecoveryTests.all + GatewayTests.all + ToolRepairTests.all + ContextTests.all + AgentTests.all + SplashUpdateTests.all + SplashUpdaterTests.all + SplashInstallTests.all + SplashInstallTests.live + SplashOptionsTests.all + RemoteNetworkTests.all + LoopAdapterTests.all + LoopMeasureTests.all + DictationTests.all + DictateAnywhereTests.all + DictateAnywhereTests.live + SpeechModelTests.all + SpeechAudioTests.all + HelperLinesTests.all + SpeechCatalogTests.all + ChatThinkingTests.all + ZoomTests.all + CacheTests.all + CacheTests.drives + SessionTests.all + LogicTests.all + LogicTests.oqhLive + SystemMonitorTests.all + SystemMonitorTests.cores + SystemMonitorTests.thermals + SystemMonitorTests.fanControl + SystemMonitorTests.display + ChatNamingTests.all + SplashNewestTests.all + SplashPortTests.all + ReviewTests.all
         if arguments.contains("--engine") { tests += EngineTests.all }
         let only = ProcessInfo.processInfo.environment["NEARLOOP_TEST_FILTER"]
         if let only, !only.isEmpty { tests = tests.filter { $0.name.localizedCaseInsensitiveContains(only) } }
+        // "2/3": the second of three parts, for running them side by side (each from a copy of the program with a name
+        // of its own, which its settings go by).
+        if let part = ProcessInfo.processInfo.environment["NEARLOOP_TEST_PART"]?.split(separator: "/").compactMap({ Int($0) }),
+           part.count == 2, part[1] > 0 {
+            tests = tests.enumerated().filter { $0.offset % part[1] == part[0] % part[1] }.map(\.element)
+        }
 
         var failures: [(String, String)] = []
         let started = Date()

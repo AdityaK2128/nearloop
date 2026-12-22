@@ -75,7 +75,7 @@ struct UsageView: View {
                 .font(.system(size: 34, weight: .bold)).monospacedDigit()
             Text("is what these tokens would have cost on \(model.name). On your Mac they cost nothing beyond electricity.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text(String(format: "Anthropic list prices, October 2026: $%.2f input, $%.2f cached input, $%.0f output per million tokens. Tokenizers differ, so this is an estimate.",
+            Text(String(format: "Anthropic list prices, December 2026: $%.2f input, $%.2f cached input, $%.0f output per million tokens. Tokenizers differ, so this is an estimate.",
                         model.input, model.cachedInput, model.output))
                 .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }

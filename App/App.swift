@@ -298,11 +298,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             GlobalHotKey.all.forEach { $0.register() }
             Zoom.watchPlusKey()
-        // Audio goes to helpers through pipes (dictation); one that has exited must fail the write, not end the app.
-        signal(SIGPIPE, SIG_IGN)
-            await AppStore.shared.bootstrap()
+            // Audio goes to helpers through pipes (dictation); one that has exited must fail the write, not end the app.
+            signal(SIGPIPE, SIG_IGN)
+            // Neither needs the Library or the catalog, which can take a minute to look up.
             RemoteAccess.shared.startIfEnabled()
             FanControl.shared.resume()
+            await AppStore.shared.bootstrap()
         }
     }
 

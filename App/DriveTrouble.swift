@@ -48,8 +48,11 @@ struct DriveTrouble: Hashable {
         return errno == 0 ? nil : errno
     }
 
+    /// What's wrong, in a few words: "Backup isn’t connected".
+    var short: String { "\(name) " + (disconnected ? "isn’t connected" : "can’t be read") }
+
     /// One line on what's wrong, for a model's reason and Home.
-    var summary: String { disconnected ? "\(name) isn’t connected." : "\(name) can’t be read." }
+    var summary: String { short + "." }
 
     /// What to do about it.
     var advice: String {

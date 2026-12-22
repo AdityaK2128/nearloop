@@ -1187,7 +1187,9 @@ struct SplashEngineSection: View {
             }
             if updater.runtime != nil {
                 Section {
-                    if updater.families.isEmpty {
+                    if updater.families.isEmpty, updater.silent {
+                        Text("This Splash didn’t answer in time. The Mac may be busy; Nearloop asks it again.").foregroundStyle(.secondary)
+                    } else if updater.families.isEmpty {
                         Text("This Splash doesn’t run on this Mac, so its models aren’t offered.").foregroundStyle(.orange)
                     } else {
                         ForEach(updater.families, id: \.name) { family in

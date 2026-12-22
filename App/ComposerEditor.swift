@@ -22,8 +22,7 @@ struct ComposerEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let view = ComposerTextView()
-        view.delegate = context.coordinator
-        view.coordinator = context.coordinator
+        context.coordinator.attach(to: view)
         view.font = Zoom.nsFont(.body)  // at the app's zoom; the window is rebuilt when it changes
         view.textColor = .labelColor
         view.drawsBackground = false
@@ -54,7 +53,7 @@ struct ComposerEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let view = scroll.documentView as? ComposerTextView else { return }
-        if view.string != text { view.string = text }
+        if view.string != text { context.coordinator.show(text, in: view) }
         if context.coordinator.focused != focus {
             context.coordinator.focused = focus
             DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
@@ -64,11 +63,46 @@ struct ComposerEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerEditor
         var focused = -1
+        /// The field's own, so clearing it leaves the window's other fields alone.
+        private let undo = UndoManager()
+        private weak var view: ComposerTextView?
         init(_ parent: ComposerEditor) { self.parent = parent }
 
-        func textDidChange(_ notification: Notification) {
-            guard let view = notification.object as? NSTextView else { return }
+        func attach(to view: ComposerTextView) {
+            self.view = view
+            view.delegate = self
+            view.coordinator = self
+            // A text view doesn't say `textDidChange` for what undo and redo change.
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(self, selector: #selector(undone), name: name, object: undo)
+            }
+        }
+
+        func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
+        @objc private func undone() {
+            guard let view, parent.text != view.string else { return }
             parent.text = view.string
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView, parent.text != view.string else { return }
+            parent.text = view.string
+        }
+
+        /// Puts text in the field that wasn't typed there. Undo's steps hold places in the text they were made on, so
+        /// they can't stay when it changes without them. Emptying the field, as sending does, is a step of its own:
+        /// ⌘Z brings the message back. Any other text (dictation, another draft) starts undo over.
+        func show(_ text: String, in view: NSTextView) {
+            let all = NSRange(location: 0, length: (view.string as NSString).length)
+            view.breakUndoCoalescing()
+            if text.isEmpty, view.shouldChangeText(in: all, replacementString: "") {
+                view.textStorage?.replaceCharacters(in: all, with: "")
+                view.didChangeText()
+            } else {
+                view.string = text
+                undo.removeAllActions()
+            }
         }
     }
 }

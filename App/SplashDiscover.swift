@@ -60,6 +60,7 @@ extension Splash {
 
 /// Downloads and removes Splash models with Splash's own installer (`install/models.py`), as the Splash app and
 /// `splash serve` do: the files go where Splash keeps them, and the model shows in the Library under Splash.
+@MainActor
 final class SplashDownloads: ObservableObject {
     enum State: Equatable { case waiting, running, pausing, paused, failed(String), finished }
 
@@ -116,12 +117,9 @@ final class SplashDownloads: ObservableObject {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
-        var pending = ""
+        let output = OutputLines()
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            pending += String(decoding: handle.availableData, as: UTF8.self)
-            let lines = pending.components(separatedBy: "\n")
-            pending = lines.last ?? ""
-            for line in lines.dropLast() where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            for line in output.add(handle.availableData) where !line.trimmingCharacters(in: .whitespaces).isEmpty {
                 Task { @MainActor in self?.read(line, for: model) }
             }
         }
@@ -216,6 +214,23 @@ final class SplashDownloads: ObservableObject {
     }
 }
 
+/// A program's output as whole lines, however its pieces arrive.
+final class OutputLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = Data()
+
+    /// The lines `data` completes; what follows the last of them waits for more.
+    func add(_ data: Data) -> [String] {
+        lock.withLock {
+            pending += data
+            guard let end = pending.lastIndex(of: UInt8(ascii: "\n")) else { return [] }
+            let whole = pending[..<end]
+            pending = Data(pending[(end + 1)...])
+            return String(decoding: whole, as: UTF8.self).components(separatedBy: "\n")
+        }
+    }
+}
+
 /// Discover's Splash page: the models the installed Splash suggests, downloaded and removed with Splash itself.
 struct SplashSection: View {
     @ObservedObject var store = AppStore.shared
@@ -226,6 +241,8 @@ struct SplashSection: View {
     @State private var runs = true
     /// Why its engine can't run here, in its own words (`Splash.deviceProblem`).
     @State private var deviceProblem: String?
+    /// It gave no answer in time, so whether it runs here isn't known (`Splash.silent`).
+    @State private var silent = false
     @State private var suggestions: [Splash.Suggestion] = []
     @State private var checked = false
     @State private var other = ""
@@ -245,6 +262,13 @@ struct SplashSection: View {
                 ProgressView("Looking for Splash…").frame(maxWidth: .infinity).padding(40)
             } else if runtime == nil {
                 notInstalled
+            } else if !runs, silent {
+                HStack {
+                    Label("Splash \(runtime!.version) didn’t answer in time. The Mac may be busy.", systemImage: "clock")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Check Again") { checked = false; Splash.askAgain(); Task { await look() } }.controlSize(.small)
+                }.card()
             } else if !runs {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Splash \(runtime!.version) is installed but can’t run on this Mac, so its models can’t load here.", systemImage: "exclamationmark.triangle")
@@ -313,11 +337,12 @@ struct SplashSection: View {
     }
 
     private func look() async {
-        let found = await Task.detached { () -> (Splash.Runtime?, Bool, [Splash.Suggestion], String?) in
-            guard let runtime = Splash.findRuntime() else { return (nil, false, [], nil) }
-            return (runtime, !Splash.families(of: runtime).isEmpty, Splash.suggestions(of: runtime), Splash.deviceProblem(of: runtime))
+        let found = await Task.detached { () -> (Splash.Runtime?, Bool, [Splash.Suggestion], String?, Bool) in
+            guard let runtime = Splash.findRuntime() else { return (nil, false, [], nil, false) }
+            let runs = !Splash.families(of: runtime).isEmpty
+            return (runtime, runs, Splash.suggestions(of: runtime), Splash.deviceProblem(of: runtime), Splash.silent(runtime))
         }.value
-        (runtime, runs, suggestions, deviceProblem) = found
+        (runtime, runs, suggestions, deviceProblem, silent) = found
         checked = true
         if runs, let runtime, oqh.isEmpty {
             let (support, served) = await Task.detached { (SplashOQh.support(of: runtime), Array(Splash.families(of: runtime).keys)) }.value
@@ -509,13 +534,21 @@ struct SplashDownloadAction: View {
     let estimateGB: Int
     /// Installed once, with files that have gone since.
     var again = false
+    @ObservedObject var store = AppStore.shared
     @ObservedObject var downloads = SplashDownloads.shared
+
+    /// The trouble with the drive its files are on, if it's installed on one that can't be reached now.
+    private var trouble: DriveTrouble? { store.models.first { $0.engine == .splash && $0.engineModel == model }?.drive }
 
     var body: some View {
         switch downloads.jobs[model]?.state {
         case nil, .finished?:
-            Button(again ? "Download Again" : "Download") { downloads.start(model, estimateGB: estimateGB) }
-                .help(again ? "Some of its files are no longer on this Mac. Splash downloads them again." : "Download it with Splash.")
+            if let trouble {
+                SplashAwayLabel(trouble: trouble)
+            } else {
+                Button(again ? "Download Again" : "Download") { downloads.start(model, estimateGB: estimateGB) }
+                    .help(again ? "Some of its files are no longer on this Mac. Splash downloads them again." : "Download it with Splash.")
+            }
         case .waiting?, .running?:
             Button("Pause") { downloads.pause(model) }
         case .pausing?:
@@ -536,7 +569,18 @@ struct SplashDownloadAction: View {
     }
 }
 
-/// An installed Splash model: Load it, or remove it.
+/// In place of a download, for a model whose files are on a drive that isn't connected or can't be read: they are
+/// still there, and nothing needs downloading again.
+struct SplashAwayLabel: View {
+    let trouble: DriveTrouble
+
+    var body: some View {
+        Label(trouble.short, systemImage: "externaldrive.badge.exclamationmark")
+            .font(.caption).foregroundStyle(.orange).lineLimit(2)
+            .help("This model’s files are on \(trouble.name). " + trouble.advice)
+    }
+}
+
 /// An installed Splash model's row: Installed, Load (at the context last chosen for it) and Remove.
 struct SplashInstalledAction: View {
     let model: String
@@ -832,14 +876,19 @@ private struct SplashRecommendedCard: View {
 
     /// A build of the pick already here: the one Splash last loaded or was chosen with, else the pick's own variant,
     /// else the largest. Load it rather than download another.
-    private var installed: LocalModel? {
-        let builds = store.models.filter { $0.engine == .splash && $0.status != .incomplete && $0.architecture == pick.name }
+    private var installed: LocalModel? { build { $0.status != .incomplete } }
+
+    /// Else a build of it on a drive that can't be reached now: connecting the drive brings it back.
+    private var away: LocalModel? { build { $0.drive != nil } }
+
+    private func build(where wanted: (LocalModel) -> Bool) -> LocalModel? {
+        let builds = store.models.filter { $0.engine == .splash && $0.architecture == pick.name && wanted($0) }
         let last = Prefs.lastModelByEngine[Engine.splash.rawValue]
         return builds.first { $0.path == last } ?? builds.first { $0.engineModel == pick.id } ?? builds.max { $0.size < $1.size }
     }
 
     var body: some View {
-        let here = installed
+        let here = installed, away = here == nil && downloads.jobs[pick.id] == nil ? away : nil
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 18) {
                 Image(systemName: "star.fill").font(.title2).foregroundStyle(.yellow)
@@ -848,8 +897,8 @@ private struct SplashRecommendedCard: View {
                     Text("Recommended for Your Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(pick.name).font(.title3.weight(.semibold))
-                        if let here {
-                            Text(Splash.Suggestion(id: here.engineModel, name: pick.name, memoryGB: 0, downloadGB: 0, about: "").variant)
+                        if let build = here ?? away {
+                            Text(Splash.Suggestion(id: build.engineModel, name: pick.name, memoryGB: 0, downloadGB: 0, about: "").variant)
                                 .foregroundStyle(.secondary)
                         } else {
                             Text("\(pick.variant) · \(pick.downloadGB) GB download").foregroundStyle(.secondary).monospacedDigit()
@@ -861,6 +910,8 @@ private struct SplashRecommendedCard: View {
                 Spacer(minLength: 16)
                 if let here {
                     SplashInstalledAction(model: here.engineModel, removable: false)
+                } else if let trouble = away?.drive {
+                    SplashAwayLabel(trouble: trouble)
                 } else {
                     SplashDownloadAction(model: pick.id, estimateGB: pick.downloadGB).controlSize(.large)
                 }

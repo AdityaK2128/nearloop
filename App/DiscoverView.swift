@@ -55,7 +55,7 @@ private struct ActiveDownloads: View {
 
     private var shown: [Downloads.Job] {
         downloads.jobs.values.filter { job in
-            job.state != .finished && !excluding.contains(job.id) && !excluding.contains(downloads.attachedModel(of: job.id) ?? "")
+            job.state != .finished && !excluding.contains(job.id) && excluding.isDisjoint(with: downloads.attachedModels(of: job.id))
         }.sorted { $0.title < $1.title }
     }
 

@@ -168,6 +168,61 @@ enum DictateAnywhereTests {
             try expect(text.contains("GOT:hello world"), "the command got the corrected words: \(text.debugDescription)")
             try expect(!FileManager.default.fileExists(atPath: session.socket.path), "the socket is gone")
         },
+        Test(name: "agent window: a long paste reaches an agent that redraws as it reads, whole and in order", timeout: 60) {
+            let work = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-pty-\(UUID().uuidString.prefix(8))")
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: work) }
+            guard let helper = try buildHelper(in: work) else { return }
+            let agent = try buildAgent(in: work)
+            // Longer than the terminal's own buffers and the helper's queue together.
+            var paste = Data(capacity: 300_000), sum: UInt64 = 0
+            for index in 0..<300_000 {
+                let byte = UInt8(33 + (index * 7 + index / 251) % 90)
+                paste.append(byte)
+                sum = sum &* 31 &+ UInt64(byte)
+            }
+
+            let run = Process()
+            run.executableURL = helper
+            run.arguments = ["--", agent.path, "\(paste.count)"]
+            let output = Pipe(), input = Pipe()
+            run.standardOutput = output
+            run.standardInput = input
+            let seen = TailBuffer()
+            output.fileHandleForReading.readabilityHandler = { seen.add($0.availableData) }
+            try run.run()
+            defer {
+                output.fileHandleForReading.readabilityHandler = nil
+                if run.isRunning { run.terminate() }
+            }
+            try await waitFor("the agent to start", seconds: 10) { seen.text.contains("READY") }
+            DispatchQueue.global().async { try? input.fileHandleForWriting.write(contentsOf: paste) }
+            try await waitFor("the agent to read the paste", seconds: 20) { seen.text.contains("DONE") }
+            try expect(seen.text.contains("DONE \(sum)"), "every byte, in order: \(seen.text.suffix(40))")
+        },
+        Test(name: "agent window: closing it ends an agent that is still writing", timeout: 60) {
+            let work = FileManager.default.temporaryDirectory.appendingPathComponent("nearloop-pty-\(UUID().uuidString.prefix(8))")
+            try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: work) }
+            guard let helper = try buildHelper(in: work) else { return }
+            let agent = try buildAgent(in: work)
+            let run = Process()
+            run.executableURL = helper
+            // It writes without end and pays no attention to the hangup, so only its terminal's closing stops it.
+            run.arguments = ["--", agent.path, "forever"]
+            let output = Pipe()
+            run.standardOutput = output  // nobody reads it: the helper and the agent both wait to write
+            run.standardInput = Pipe()
+            try run.run()
+            defer { if run.isRunning { kill(run.processIdentifier, SIGKILL) } }
+            try await Task.sleep(for: .milliseconds(700))
+            let children = ServerController.children(of: run.processIdentifier)
+            try expectEqual(children.count, 1, "the agent runs")
+            defer { for pid in children where kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+            kill(run.processIdentifier, SIGHUP)
+            try await waitFor("the helper to end", seconds: 5) { !run.isRunning }
+            try expect(kill(children[0], 0) != 0, "and the agent with it")
+        },
         Test(name: "dictate anywhere: a session that stops reading makes a send give up rather than wait", timeout: 30) {
             // A listener that takes the connection and never reads, as a stuck agent's helper would.
             let path = FileManager.default.temporaryDirectory.appendingPathComponent("nl-\(UUID().uuidString.prefix(6)).sock").path
@@ -234,6 +289,61 @@ enum DictateAnywhereTests {
             try expect(try modified(typed) > keyed, "a key is typing")
         },
     ]
+
+    /// The end of what a program has written, collected as it comes.
+    final class TailBuffer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        func add(_ more: Data) { lock.withLock { data = (data + more).suffix(4_096) } }
+        var text: String { lock.withLock { String(decoding: data, as: UTF8.self) } }
+    }
+
+    /// Stands for a coding agent: a raw terminal, read 1 KB at a time, its screen redrawn after each read. It ends with
+    /// a sum of what it read, or, given no number, writes until its terminal is gone.
+    static func buildAgent(in work: URL) throws -> URL {
+        let source = work.appendingPathComponent("agent.c"), agent = work.appendingPathComponent("agent")
+        try """
+        #include <signal.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <string.h>
+        #include <termios.h>
+        #include <unistd.h>
+        static char in[1024], screen[16384];
+        static int redraw(void) {
+            for (size_t done = 0; done < sizeof screen;) {
+                ssize_t count = write(1, screen + done, sizeof screen - done);
+                if (count <= 0) return 0;
+                done += (size_t)count;
+            }
+            return 1;
+        }
+        int main(int argc, char **argv) {
+            struct termios raw;
+            tcgetattr(0, &raw); cfmakeraw(&raw); tcsetattr(0, TCSANOW, &raw);
+            memset(screen, ' ', sizeof screen);
+            unsigned long want = strtoul(argv[argc - 1], NULL, 10), got = 0;
+            unsigned long long sum = 0;
+            if (want == 0) { signal(SIGHUP, SIG_IGN); while (redraw()) {} return 0; }
+            if (write(1, "READY", 5) != 5) return 1;
+            while (got < want) {
+                ssize_t count = read(0, in, sizeof in);
+                if (count <= 0) return 1;
+                for (ssize_t i = 0; i < count; i++) sum = sum * 31 + (unsigned char)in[i];
+                got += (unsigned long)count;
+                if (!redraw()) return 1;
+            }
+            printf("DONE %llu\\r\\n", sum);
+            return 0;
+        }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let build = Process()
+        build.executableURL = URL(fileURLWithPath: "/usr/bin/clang")
+        build.arguments = ["-O2", source.path, "-o", agent.path]
+        try build.run(); build.waitUntilExit()
+        try expectEqual(build.terminationStatus, 0, "the stand-in agent builds")
+        return agent
+    }
 
     /// Builds nearloop-pty from its source into `work`; nil, and the test skipped, without clang or the source.
     static func buildHelper(in work: URL) throws -> URL? {

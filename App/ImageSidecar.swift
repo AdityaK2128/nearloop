@@ -136,9 +136,11 @@ enum ImageSidecar {
     /// Adds the line to one agent's file (made when there is none, inside the agent's own folder), or takes exactly
     /// that line out again, leaving everything else as it was. A file Nearloop itself made is removed again once
     /// only the line was in it; a file that was there before stays, whatever is left in it.
+    /// A file that is a link (as people who keep their settings in one folder have it) stays one: the line goes into
+    /// the file it leads to.
     static func setInstruction(_ on: Bool, for file: InstructionFile) throws {
         let fm = FileManager.default
-        let url = file.url
+        let url = linked(file.url)
         if on, !file.installed { throw Kapitsa.Failure(errorDescription: "\(file.agent) isn't installed (no \(file.home.path)).") }
         let existing = fm.fileExists(atPath: url.path) ? try String(contentsOf: url, encoding: .utf8) : nil
         var lines = (existing ?? "").components(separatedBy: "\n")
@@ -167,6 +169,18 @@ enum ImageSidecar {
             Prefs.imageToolCreated = created
         }
         try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// The file a link leads to, through any further links, whether that file is there or not; `url` itself when it is
+    /// no link. (An atomic write puts a new file in place of what it's given, link or not.)
+    static func linked(_ url: URL) -> URL {
+        var url = url
+        for _ in 0..<32 {
+            guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path) else { break }
+            // From where the link's folder really is, which can itself be reached through a link.
+            url = URL(fileURLWithPath: target, relativeTo: url.deletingLastPathComponent().resolvingSymlinksInPath()).standardizedFileURL
+        }
+        return url
     }
 
     /// Takes the line out of every agent's file.

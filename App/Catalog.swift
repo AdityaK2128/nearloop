@@ -491,6 +491,9 @@ final class Downloads: ObservableObject {
 
     static let shared = Downloads()
     @Published private(set) var jobs: [String: Job] = [:]
+    #if NEARLOOP_TESTS
+    func put(_ job: Job) { jobs[job.id] = job }
+    #endif
     var finished: (String) -> Void = { _ in }
     private var processes: [String: Process] = [:]
 
@@ -498,7 +501,7 @@ final class Downloads: ObservableObject {
 
     /// Starts or resumes a download. Ignored while one for the same model is preparing, running or pausing.
     func start(_ spec: String, title: String, expectedBytes: Int64) {
-        if attachments[spec] != nil { startFiles(spec, title: title, expectedBytes: expectedBytes); return }
+        if drafters.values.contains(spec) { startFiles(spec, title: title, expectedBytes: expectedBytes); return }
         // A model's drafter comes along whenever the model starts or resumes.
         if let drafter = attachedDrafter(of: spec), jobs[drafter]?.state != .finished, jobs[drafter]?.busy != true {
             startFiles(drafter, title: "\(spec) drafter", expectedBytes: jobs[drafter]?.expected ?? 0)
@@ -582,24 +585,43 @@ final class Downloads: ObservableObject {
         finished(spec)
     }
 
-    /// Drafter download → the model download it belongs to. Kept across launches, so a paused pair resumes
-    /// together.
-    private var attachments: [String: String] = UserDefaults.standard.dictionary(forKey: "downloadAttachments") as? [String: String] ?? [:] {
-        didSet { UserDefaults.standard.set(attachments, forKey: "downloadAttachments") }
+    /// Model download → the drafter that comes with it; models of the same shape can want the same one. Kept across
+    /// launches, so a paused pair resumes together.
+    private var drafters: [String: String] = Downloads.savedDrafters() {
+        didSet { UserDefaults.standard.set(drafters, forKey: "downloadDrafters") }
     }
+
+    /// Up to 3.13 they were kept the other way round, by drafter, under another key.
+    private static func savedDrafters() -> [String: String] {
+        if let saved = UserDefaults.standard.dictionary(forKey: "downloadDrafters") as? [String: String] { return saved }
+        let byDrafter = UserDefaults.standard.dictionary(forKey: "downloadAttachments") as? [String: String] ?? [:]
+        return Dictionary(byDrafter.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Where each drafter downloaded since launch went: into the first model that wanted it. The next one gets a copy.
+    private var placed: [String: URL] = [:]
+    /// The models a drafter is being copied into now.
+    private var receiving: Set<String> = []
 
     /// Once both are downloaded, the drafter moves into the model's folder as dflash2/, which makes it that
     /// model's own drafter (see ModelScanner.pairDrafters).
-    func attach(drafter: String, to model: String) { attachments[drafter] = model }
+    func attach(drafter: String, to model: String) { drafters[model] = drafter }
 
-    func attachedDrafter(of model: String) -> String? { attachments.first { $0.value == model }?.key }
+    func attachedDrafter(of model: String) -> String? { drafters[model] }
 
-    /// The model download a drafter download belongs to.
-    func attachedModel(of drafter: String) -> String? { attachments[drafter] }
+    /// The model downloads a drafter download belongs to.
+    func attachedModels(of drafter: String) -> [String] { drafters.filter { $0.value == drafter }.map(\.key) }
+
+    /// A finished drafter's files: still where they were downloaded, or in the model they were moved into.
+    private func files(of drafter: String) -> URL? {
+        [jobs[drafter]?.folder, placed[drafter]].compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
 
     /// Downloads a repository's config and weights straight from Hugging Face with curl (resumable), checking
     /// each file's SHA-256. For drafters, which `kapitsa pull` doesn't take (it pulls Qwen3.5-family models).
     func startFiles(_ repo: String, title: String, expectedBytes: Int64) {
+        // Downloaded since launch and gone again, with the model it went into: from the start.
+        if jobs[repo]?.state == .finished, files(of: repo) == nil { jobs[repo] = nil }
         guard processes[repo] == nil, jobs[repo]?.busy != true, jobs[repo]?.state != .finished else { return }
         if var job = jobs[repo] {
             job.state = .preparing
@@ -710,17 +732,48 @@ final class Downloads: ObservableObject {
         }
     }
 
-    private func placeDrafters() {
-        for (drafter, model) in attachments {
+    func placeDrafters() {
+        for (model, drafter) in drafters where !receiving.contains(model) {
+            guard let job = jobs[drafter], job.state == .finished, jobs[model]?.state == .finished else { continue }
             let modelFolder = jobs[model]?.folder ?? Kapitsa.downloads.appendingPathComponent(model.replacingOccurrences(of: "/", with: "--"))
-            guard jobs[drafter]?.state == .finished, jobs[model]?.state == .finished,
-                  let source = jobs[drafter]?.folder else { continue }
             let target = modelFolder.appendingPathComponent("dflash2")
-            attachments[drafter] = nil
-            if FileManager.default.fileExists(atPath: target.path) { continue }
-            do { try FileManager.default.moveItem(at: source, to: target) } catch {
+            if FileManager.default.fileExists(atPath: target.path) { drafters[model] = nil; continue }
+            guard let source = files(of: drafter) else {
+                startFiles(drafter, title: job.title, expectedBytes: job.expected)
+                continue
+            }
+            if source == placed[drafter] { copy(drafter, from: source, to: target, for: model); continue }
+            drafters[model] = nil
+            do {
+                try FileManager.default.moveItem(at: source, to: target)
+                placed[drafter] = target
+            } catch {
                 jobs[drafter]?.lastLine = "Drafter kept at \(source.path): \(error.localizedDescription)"
             }
+        }
+    }
+
+    /// Gives `model` its own copy of a drafter another model has, under another name until it's whole. (On an APFS
+    /// drive the copy takes a moment and no room; on others it's gigabytes, so it runs off the main thread.)
+    private func copy(_ drafter: String, from source: URL, to target: URL, for model: String) {
+        receiving.insert(model)
+        Task {
+            let failure = await Task.detached { () -> String? in
+                let partial = target.deletingLastPathComponent().appendingPathComponent(".dflash2-copying")
+                do {
+                    try? FileManager.default.removeItem(at: partial)
+                    try FileManager.default.copyItem(at: source, to: partial)
+                    try FileManager.default.moveItem(at: partial, to: target)
+                    return nil
+                } catch {
+                    try? FileManager.default.removeItem(at: partial)
+                    return error.localizedDescription
+                }
+            }.value
+            receiving.remove(model)
+            drafters[model] = nil
+            if let failure { jobs[drafter]?.lastLine = "Drafter not copied into \(model): \(failure)" }
+            await AppStore.shared.scan()
         }
     }
 
@@ -749,18 +802,22 @@ final class Downloads: ObservableObject {
     func cancel(_ spec: String) async throws {
         // A model's drafter downloads with it (startFiles, attached to the model): it goes too, or it would finish
         // in the downloads folder with no model to move into, and its attachment would stay in UserDefaults.
-        if let drafter = attachedDrafter(of: spec) { try await cancel(drafter) }
+        // One that another model wants as well stays.
+        if let drafter = attachedDrafter(of: spec) {
+            if attachedModels(of: drafter) == [spec] { try await cancel(drafter) }
+            drafters[spec] = nil
+        }
         pause(spec)
         for _ in 0..<100 where processes[spec] != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
         if let process = processes[spec], process.isRunning { process.terminate() }
-        if attachments[spec] != nil {
+        if drafters.values.contains(spec) {
             // The folder is made only once the Hugging Face API call succeeds: a drafter still preparing, or one that
             // failed before that, has none, and its cancel must not fail (it would stop the model's cancel too).
             if let folder = jobs[spec]?.folder, FileManager.default.fileExists(atPath: folder.path) {
                 try FileManager.default.removeItem(at: folder)
             }
             jobs[spec] = nil
-            attachments[spec] = nil
+            drafters = drafters.filter { $0.value != spec }
         } else {
             try await delete(spec)
         }

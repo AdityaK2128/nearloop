@@ -283,16 +283,22 @@ enum WebSearch {
         form.queryItems = [URLQueryItem(name: "q", value: query)]
         request.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
         let (data, response) = try await session.data(for: request)
-        let html = String(decoding: data, as: UTF8.self)
         // DuckDuckGo throttles with 202 and a page asking to prove a person is searching.
-        if (response as? HTTPURLResponse)?.statusCode == 202 || html.contains("anomaly") {
+        if (response as? HTTPURLResponse)?.statusCode == 202 {
             throw Failure(code: "rate_limited", message: "DuckDuckGo is limiting searches from this connection")
         }
         try check(response, "DuckDuckGo")
-        if html.range(of: "anomaly-modal", options: .caseInsensitive) != nil || html.contains("challenge-form") {
+        return try readDuckDuckGo(String(decoding: data, as: UTF8.self))
+    }
+
+    /// The results of a page DuckDuckGo answered with, or the failure when the page asks for a person instead. A page
+    /// with results is never that one, whatever words the results hold ("anomaly" is in each about anomalies).
+    static func readDuckDuckGo(_ html: String) throws -> [Result] {
+        let results = parseDuckDuckGo(html)
+        if results.isEmpty, html.range(of: "anomaly-modal", options: .caseInsensitive) != nil || html.contains("challenge-form") {
             throw Failure(code: "rate_limited", message: "DuckDuckGo asked to verify a person is searching. Try again later, or choose Brave Search or SearXNG in \(settingsHint).", needsUser: true)
         }
-        return parseDuckDuckGo(html)
+        return results
     }
 
     static func parseDuckDuckGo(_ html: String) -> [Result] {
