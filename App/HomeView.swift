@@ -3,6 +3,7 @@ import SwiftUI
 struct HomeView: View {
     @ObservedObject var store = AppStore.shared
     @ObservedObject var server = ServerController.shared
+    @AppStorage(Prefs.macMonitoringKey, store: Prefs.defaults) private var macMonitoring = true
 
     var body: some View {
         PageScaffold(title: "Nearloop", subtitle: "Local models for your coding agents, on your Mac. Powered by \(poweredBy).") {
@@ -17,9 +18,11 @@ struct HomeView: View {
                 // Models on a drive that can't be reached now aren't gone: say so instead of offering a download.
                 if store.driveTroubles.isEmpty { GetStarted(store: store) } else { ModelsOnDrive(store: store) }
             }
-            VStack(alignment: .leading, spacing: 14) {
-                SectionHeader(title: "System", detail: SystemSensors.machine) { SystemShowMenu() }
-                SystemCard()
+            if macMonitoring {
+                VStack(alignment: .leading, spacing: 14) {
+                    SectionHeader(title: "System", detail: SystemSensors.machine) { SystemShowMenu() }
+                    SystemCard()
+                }
             }
             VStack(alignment: .leading, spacing: 14) {
                 SectionHeader(title: "Coding Agents", detail: agentDetail) {

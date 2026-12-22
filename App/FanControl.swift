@@ -10,6 +10,17 @@ extension Prefs {
     /// Home's System section: whether it shows the temperatures and the fans.
     static let showTemperaturesKey = "systemShowTemperatures", showFansKey = "systemShowFans"
 
+    /// Whether Nearloop watches this Mac at all (Home's System section). Off, nothing is read.
+    static let macMonitoringKey = "macMonitoring"
+
+    /// Turns the System section and its readings on or off. Off also gives the fans back to macOS, since the
+    /// controls for a manual speed go with it.
+    @MainActor
+    static func setMacMonitoring(_ on: Bool) {
+        if !on, FanControl.shared.manual { FanControl.shared.setManual(false) }
+        defaults.set(on, forKey: macMonitoringKey)
+    }
+
     /// The manual speed, as a share of each fan's range (0 its minimum, 1 its maximum).
     static var fansShare: Double {
         get { defaults.object(forKey: "fansShare") == nil ? 0.5 : min(1, max(0, defaults.double(forKey: "fansShare"))) }

@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Home's System card: GPU, CPU, memory and power, each as its figure now and a graph of the last two minutes.
 /// Hovering a graph shows the figure at that moment. Readings come from `SystemMonitor`, which samples only while the
-/// card is on screen.
+/// card's window can be seen. Drawn to cost little: the graphs step once per reading rather than animating, and the
+/// fans are turned by Core Animation.
 struct SystemCard: View {
     @ObservedObject private var monitor = SystemMonitor.shared
 
@@ -23,9 +24,7 @@ struct SystemCard: View {
         }
         ThermalsCard(samples: samples)
         }
-        .animation(.easeOut(duration: 0.35), value: samples.last?.id)
-        .onAppear { monitor.watch() }
-        .onDisappear { monitor.unwatch() }
+        .background(WhileSeen(start: { monitor.watch() }, stop: { monitor.unwatch() }))
     }
 
     static func degrees(_ celsius: Double) -> String { String(format: "%.0f°", celsius) }
@@ -126,7 +125,6 @@ struct MeterPanel: View {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(shown.map { String(format: "%.\(decimals)f", $0.value) } ?? "–")
                         .font(.system(size: 28, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .contentTransition(.numericText(value: shown?.value ?? 0))
                     Text(unit).font(.callout).foregroundStyle(.secondary)
                 }
                 Text(hovered.map { Self.ago($0.date, from: end) } ?? detail)
@@ -380,13 +378,122 @@ struct SpinningFan: View {
     }
 
     var body: some View {
+        // The symbol gives the icon its size and baseline; the turning one is drawn over it.
+        let turns = share.map(Self.turnsPerSecond) ?? 0
         let spinning = share != nil && !reduceMotion
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !spinning)) { context in
-            let turns = spinning ? context.date.timeIntervalSinceReferenceDate * Self.turnsPerSecond(share: share ?? 0) : 0
-            Image(systemName: "fan")
-                .rotationEffect(.degrees(turns.truncatingRemainder(dividingBy: 1) * 360))
+        Image(systemName: "fan")
+            .opacity(spinning ? 0 : 1)
+            .overlay { if spinning { TurningFan(turnsPerSecond: turns) } }
+            .accessibilityHidden(true)
+    }
+}
+
+/// The turning fan, as a layer Core Animation rotates: the window server moves it, so it takes none of the app's own
+/// time however fast it turns, where a SwiftUI animation would redraw the page for every frame.
+private struct TurningFan: NSViewRepresentable {
+    let turnsPerSecond: Double
+
+    func makeNSView(context: Context) -> FanLayerView { FanLayerView() }
+    func updateNSView(_ view: FanLayerView, context: Context) { view.turnsPerSecond = turnsPerSecond }
+
+    final class FanLayerView: NSView {
+        private let fan = CALayer()
+        private var drawn: (size: CGSize, scale: CGFloat)?
+        var turnsPerSecond = 0.0 { didSet { if turnsPerSecond != oldValue { turn() } } }
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            fan.contentsGravity = .resizeAspect
+            layer?.addSublayer(fan)
         }
-        .accessibilityHidden(true)
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() { super.layout(); draw() }
+        override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); drawn = nil; draw() }
+        override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); draw() }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); draw(); turn() }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        private func draw() {
+            let scale = window?.backingScaleFactor ?? 2
+            guard bounds.width > 0, bounds.height > 0, drawn?.size != bounds.size || drawn?.scale != scale else { return }
+            drawn = (bounds.size, scale)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            fan.bounds = CGRect(origin: .zero, size: bounds.size)
+            fan.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            fan.contentsScale = scale
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let look = NSImage.SymbolConfiguration(pointSize: bounds.height, weight: .medium)
+                    .applying(NSImage.SymbolConfiguration(paletteColors: [.secondaryLabelColor]))
+                let image = NSImage(systemSymbolName: "fan", accessibilityDescription: nil)?.withSymbolConfiguration(look)
+                fan.contents = image?.layerContents(forContentsScale: scale)
+            }
+            CATransaction.commit()
+        }
+
+        /// Turns at the current speed from wherever it is now.
+        private func turn() {
+            let now = (fan.presentation()?.value(forKeyPath: "transform.rotation.z") as? NSNumber)?.doubleValue ?? 0
+            fan.removeAnimation(forKey: "turn")
+            guard window != nil, turnsPerSecond > 0 else { return }
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = now
+            spin.toValue = now - 2 * Double.pi
+            spin.duration = 1 / turnsPerSecond
+            spin.repeatCount = .infinity
+            spin.isRemovedOnCompletion = false
+            fan.add(spin, forKey: "turn")
+        }
+    }
+}
+
+/// Calls `start` when the view's window can be seen, and `stop` when it can't (closed, minimized, its app hidden,
+/// on another Space or wholly behind other windows) or the view goes away. Each start has one stop.
+private struct WhileSeen: NSViewRepresentable {
+    let start: () -> Void
+    let stop: () -> Void
+
+    func makeNSView(context: Context) -> SeenView { SeenView(start: start, stop: stop) }
+    func updateNSView(_ view: SeenView, context: Context) {}
+    static func dismantleNSView(_ view: SeenView, coordinator: ()) { view.end() }
+
+    final class SeenView: NSView {
+        private let start: () -> Void, stop: () -> Void
+        private var seen = false
+        private var observer: NSObjectProtocol?
+
+        init(start: @escaping () -> Void, stop: @escaping () -> Void) {
+            (self.start, self.stop) = (start, stop)
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observer.map(NotificationCenter.default.removeObserver)
+            observer = window.map { window in
+                NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.look() }
+                }
+            }
+            look()
+        }
+
+        func end() {
+            observer.map(NotificationCenter.default.removeObserver)
+            observer = nil
+            set(false)
+        }
+
+        private func look() { set(window?.occlusionState.contains(.visible) ?? false) }
+
+        private func set(_ now: Bool) {
+            guard now != seen else { return }
+            seen = now
+            if now { start() } else { stop() }
+        }
     }
 }
 
@@ -399,10 +506,12 @@ struct SystemShowMenu: View {
         Menu {
             Toggle("Temperatures", isOn: $showTemperatures)
             Toggle("Fans", isOn: $showFans)
+            Divider()
+            Button("Turn Off Mac Monitoring") { Prefs.setMacMonitoring(false) }
         } label: {
             Label("Show", systemImage: "eye")
         }
         .menuStyle(.borderlessButton).fixedSize()
-        .help("Show or hide the temperatures and the fans. A manual fan speed stays while they're hidden.")
+        .help("Show or hide the temperatures and the fans; a manual fan speed stays while they're hidden. Turning monitoring off removes this section, stops every reading and gives the fans back to macOS. Settings › General turns it back on.")
     }
 }

@@ -114,6 +114,7 @@ struct GeneralSettings: View {
     @AppStorage("terminalApp") private var terminal = "terminal"
     @AppStorage("autoStartLastModel") private var autoStart = false
     @AppStorage(Page.experimentalKey) private var experimental = false
+    @AppStorage(Prefs.macMonitoringKey, store: Prefs.defaults) private var macMonitoring = true
     @State private var loginItem = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -136,6 +137,11 @@ struct GeneralSettings: View {
                 }
             } footer: {
                 Text("The terminal app a coding agent opens in when you launch it from Nearloop.")
+            }
+            Section {
+                Toggle("Mac Monitoring", isOn: Binding(get: { macMonitoring }, set: { Prefs.setMacMonitoring($0) }))
+            } footer: {
+                Text("Shows this Mac’s CPU, GPU, memory, power, temperatures and fans on Home. Nearloop reads them only while Home can be seen. Off, it reads none of them, and macOS runs the fans.")
             }
             Section {
                 Toggle("Show Experimental Features", isOn: Binding(get: { experimental }, set: { on in

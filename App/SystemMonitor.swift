@@ -64,7 +64,13 @@ final class SystemSensors: @unchecked Sendable {
     static let gpuTemperaturePrefixes = ["Tg"]
     static let systemPowerKey = "PSTR"
 
-    func read() -> Reading {
+    /// One reading at a time: a new watch can start while the last one's reading is still under way.
+    private let reading = NSLock()
+
+    /// `fans`: whether to read the fans, which nothing needs while they're hidden.
+    func read(fans: Bool = true) -> Reading {
+        self.reading.lock()
+        defer { self.reading.unlock() }
         var reading = Reading(memoryUsedGB: max(0, SystemMemory.totalGB - SystemMemory.availableGB()), memoryTotalGB: SystemMemory.totalGB,
                               pressure: SystemMemory.pressure(), swapGB: SystemMemory.swapUsedGB())
         if let ticks = Self.cpuTicks() {
@@ -81,15 +87,13 @@ final class SystemSensors: @unchecked Sendable {
         reading.gpuPower = gpuEnergy?.watts()
         if let smc {
             let keys = temperatureKeys
-            reading.cpuTemperature = Self.temperature(keys.cpu.compactMap { smc.float($0) })
-            reading.gpuTemperature = Self.temperature(keys.gpu.compactMap { smc.float($0) })
             let cpu = keys.cpu.compactMap { smc.float($0) }, gpu = keys.gpu.compactMap { smc.float($0) }
             reading.cpuTemperature = Self.temperature(cpu)
             reading.gpuTemperature = Self.temperature(gpu)
             reading.cpuHottest = Self.hottest(cpu)
             reading.gpuHottest = Self.hottest(gpu)
             reading.totalPower = keys.power.flatMap { smc.float($0) }.flatMap { $0 > 0 && $0 < 2_000 ? Double($0) : nil }
-            reading.fans = (0..<fanCount).compactMap { fan in
+            reading.fans = !fans ? [] : (0..<fanCount).compactMap { fan in
                 guard let rpm = smc.float(named: "F\(fan)Ac"), let low = smc.float(named: "F\(fan)Mn"), let high = smc.float(named: "F\(fan)Mx"),
                       high > 0, rpm >= 0 else { return nil }
                 return Fan(rpm: Double(rpm), minimum: Double(low), maximum: Double(high))
@@ -309,7 +313,7 @@ final class GPUEnergy {
     }
 }
 
-/// Samples SystemSensors every two seconds while something on screen watches, keeping the last two minutes.
+/// Samples SystemSensors every second while something that can be seen watches, keeping the last two minutes.
 @MainActor
 final class SystemMonitor: ObservableObject {
     static let shared = SystemMonitor()
@@ -336,7 +340,9 @@ final class SystemMonitor: ObservableObject {
         loop = Task { [weak self] in
             while !Task.isCancelled, let self {
                 let sensors = self.sensors
-                let reading = await Task.detached(priority: .utility) { sensors.read() }.value
+                let fans = Prefs.defaults.object(forKey: Prefs.showFansKey) as? Bool ?? true
+                let reading = await Task.detached(priority: .utility) { sensors.read(fans: fans) }.value
+                guard !Task.isCancelled else { return }
                 self.record(reading)
                 try? await Task.sleep(for: .seconds(Date() < self.burstUntil ? Self.burstInterval : Self.interval))
             }

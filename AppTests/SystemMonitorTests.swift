@@ -164,6 +164,28 @@ extension SystemMonitorTests {
             try expectEqual(SystemMonitor.interval, 1, "every second")
             try expect(SystemMonitor.burstInterval < SystemMonitor.interval, "faster after a change")
         },
+        Test(name: "system: monitoring is on until turned off, and off gives the fans back to macOS") {
+            defer { [Prefs.macMonitoringKey, "fansManual"].forEach { Prefs.defaults.removeObject(forKey: $0) } }
+            try expect(Prefs.defaults.object(forKey: Prefs.macMonitoringKey) == nil, "nothing stored: on (AppStorage default true)")
+            await MainActor.run { Prefs.setMacMonitoring(false) }
+            try expect(!Prefs.defaults.bool(forKey: Prefs.macMonitoringKey), "off is kept")
+            try expect(!Prefs.fansManual, "no manual speed without its controls")
+            await MainActor.run { Prefs.setMacMonitoring(true) }
+            try expect(Prefs.defaults.bool(forKey: Prefs.macMonitoringKey), "on again")
+        },
+        Test(name: "system: readings run only while something watches") {
+            try await MainActor.run { try expect(SystemMonitor.shared.samples.isEmpty, "nothing read before Home is seen") }
+            await MainActor.run { SystemMonitor.shared.watch() }
+            try await Task.sleep(for: .milliseconds(2500))
+            let read = await MainActor.run { SystemMonitor.shared.unwatch(); return SystemMonitor.shared.samples.count }
+            try expect(read >= 1, "read while watched")
+            try await Task.sleep(for: .milliseconds(1500))
+            let after = await MainActor.run { SystemMonitor.shared.samples.count }
+            try expectEqual(after, read, "nothing read once unwatched")
+        },
+        Test(name: "system: hidden fans aren't read") {
+            try expect(SystemSensors().read(fans: false).fans.isEmpty, "no fan readings")
+        },
         Test(name: "system: temperatures and fans show until hidden") {
             defer { [Prefs.showTemperaturesKey, Prefs.showFansKey].forEach { Prefs.defaults.removeObject(forKey: $0) } }
             try expect(Prefs.defaults.object(forKey: Prefs.showTemperaturesKey) == nil, "nothing stored: shown (AppStorage default true)")
