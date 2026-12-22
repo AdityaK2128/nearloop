@@ -291,7 +291,9 @@ final class AppStore: ObservableObject {
         Task {
             try? await Task.sleep(for: .seconds(Splash.askAgainAfter + 1))
             await scan()
-            await SplashUpdater.shared.look()
+            let updater = SplashUpdater.shared
+            await updater.look()
+            if updater.check == nil, Prefs.checkForUpdates || Prefs.keepSplashUpdated { await updater.checkNow() }
         }
     }
 

@@ -121,8 +121,9 @@ enum Splash {
 
     /// The Splash runtime Nearloop uses, or nil: the first of `preferred` that runs on this Mac, else the first.
     /// With one Splash it reads a few small files; with more it asks them in turn whether they run here (their family
-    /// report, kept once read), so an official Splash that can't run on an M1 or M2 gives way to the port. Call it
-    /// off the main thread.
+    /// report, kept once read), so an official Splash that can't run on an M1 or M2 gives way to the port. The one it
+    /// finds is remembered (`runtime`), so whoever looks for Splash, everything after uses that one. Call it off the
+    /// main thread.
     static func findRuntime() -> Runtime? {
         var seen = Set<String>()
         var found = runtimeFolders().compactMap { folder -> Runtime? in
@@ -133,7 +134,9 @@ enum Splash {
             found.append(runtime)
         }
         let ordered = preferred(found, chosen: chosenRoot) { SplashUpdate.install(of: $0).isOfficial }
-        return pick(ordered) { !families(of: $0).isEmpty }
+        let picked = pick(ordered) { !families(of: $0).isEmpty }
+        lock.withLock { Splash.found = picked }
+        return picked
     }
 
     /// The first of `ordered` that runs here, else the first (so what's shown is why the preferred one can't).
@@ -201,7 +204,7 @@ enum Splash {
     }
     private static var found: Runtime?
 
-    /// The runtime the last scan found, for starting a model without searching again.
+    /// The runtime last found (`findRuntime`), for starting a model or a download without searching again.
     static var runtime: Runtime? { lock.lock(); defer { lock.unlock() }; return found }
 
     /// The families this runtime serves, by name: its own report (`install/families.py`, which the Splash app reads
@@ -274,9 +277,7 @@ enum Splash {
     /// The models Splash has installed (models/OWNER/REPO:VARIANT, each with the model.json Splash writes), as
     /// Library rows that run with Splash. None when no runtime is found or it can't run on this Mac.
     static func installedModels() -> [LocalModel] {
-        let runtime = findRuntime()
-        lock.lock(); found = runtime; lock.unlock()
-        guard let runtime else { return [] }
+        guard let runtime = findRuntime() else { return [] }
         let families = families(of: runtime)
         guard !families.isEmpty else { return [] }
         let fm = FileManager.default
@@ -591,13 +592,41 @@ enum SplashPort {
     static let repository = "paperniuk/splash"
     static var page: URL { URL(string: "https://github.com/\(repository)")! }
 
-    /// Whether its latest release runs on this Mac's GPU, read from its own device rules as Splash's are.
-    static func runsHere() async -> Bool {
-        guard let latest = try? await SplashUpdate.latest(of: repository),
-              let required = await SplashInstall.requiredGPUFamily(of: latest),
-              let gpu = SplashInstall.thisGPU() else { return false }
-        return gpu.family >= required
+    /// Whether its latest release runs on this Mac's GPU, as far as is known.
+    enum Fit: Equatable {
+        case unasked, runs, refuses
+        /// GitHub couldn't be read just now, which says nothing about the Mac.
+        case unread
+
+        /// What to tell someone whose Mac official Splash doesn't run on; nil when this build doesn't help either.
+        var advice: String? {
+            let steps = "Install it with the Terminal command on its page, then click Check Again."
+            switch self {
+            case .runs: return "The unofficial M1/M2 build of Splash runs on this Mac. " + steps
+            case .unread: return "The unofficial M1/M2 build of Splash may run on this Mac; what it needs couldn’t be read from GitHub just now. " + steps
+            case .unasked, .refuses: return nil
+            }
+        }
     }
+
+    /// Asks its latest release, by its own device rules, which are read as Splash's are.
+    static func fit() async -> Fit {
+        guard let latest = try? await SplashUpdate.latest(of: repository) else { return .unread }
+        return fit(required: await SplashInstall.requiredGPUFamily(of: latest), gpu: SplashInstall.thisGPU())
+    }
+
+    static func fit(required: Int?, gpu: SplashInstall.GPU?) -> Fit {
+        guard let required else { return .unread }
+        return gpu.map { $0.family >= required } == true ? .runs : .refuses
+    }
+
+    /// Whether this build may help where a Splash can't run: its engine names the rule it applied, a GPU too old for
+    /// it rather than macOS, and it isn't this build already.
+    static func mayHelp(_ problem: String?, of runtime: Splash.Runtime? = nil) -> Bool {
+        guard problem?.contains("gpu_family") == true else { return false }
+        return runtime.map { SplashUpdate.install(of: $0) != .port } ?? true
+    }
+
     /// Its versions' folders, with `current` naming the one in use: ~/Library/Application Support/Splash-M1.
     static var folder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Splash-M1")

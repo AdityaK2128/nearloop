@@ -20,6 +20,8 @@ final class SplashUpdater: ObservableObject {
     @Published private(set) var optionDefaults: [String: String] = [:]
     /// The families whose models can keep their context in 4 bits, as its report lists them.
     @Published private(set) var fourBitKVFamilies: [String] = []
+    /// Why its engine can't run on this Mac, in its own words (`Splash.deviceProblem`).
+    @Published private(set) var deviceProblem: String?
     /// It gave no answer in time, so whether it runs here isn't known (`Splash.silent`).
     @Published private(set) var silent = false
     /// Whether the first look for Splash has finished.
@@ -80,23 +82,25 @@ final class SplashUpdater: ObservableObject {
 
     /// Finds the Splash in use and the families it serves, off the main thread.
     func look() async {
-        let (found, served, takes, defaults, fourBit, noAnswer) = await Task.detached {
-            () -> (Splash.Runtime?, [(name: String, context: Int)], Set<String>, [String: String], [String], Bool) in
-            guard let runtime = Splash.findRuntime() else { return (nil, [], [], [:], [], false) }
+        let (found, served, takes, defaults, fourBit, noAnswer, refusal) = await Task.detached {
+            () -> (Splash.Runtime?, [(name: String, context: Int)], Set<String>, [String: String], [String], Bool, String?) in
+            guard let runtime = Splash.findRuntime() else { return (nil, [], [], [:], [], false, nil) }
             let report = Splash.families(of: runtime)
             let served = report.map { (name: $0.key, context: $0.value.contextTokens) }
             let fourBit = report.filter { $0.value.kvFormats.contains(Splash.fourBitKV) }.map(\.key).sorted()
             return (runtime, served.sorted { $0.name < $1.name }, Splash.serveOptions(of: runtime), Splash.serveDefaults(of: runtime), fourBit,
-                    report.isEmpty && Splash.silent(runtime))
+                    report.isEmpty && Splash.silent(runtime), Splash.deviceProblem(of: runtime))
         }.value
+        // What was learned about updates was about another Splash.
+        if found != runtime { check = nil }
         runtime = found
         families = served
         options = takes
         optionDefaults = defaults
         fourBitKVFamilies = fourBit
         silent = noAnswer
+        deviceProblem = refusal
         looked = true
-        if found == nil { check = nil }
     }
 
     /// Asks GitHub whether a newer Splash is out. An error from an automatic check is kept quiet on Home.

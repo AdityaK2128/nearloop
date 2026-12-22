@@ -115,5 +115,131 @@ enum SplashPortTests {
             guard case .upToDate(let words) = check else { throw TestFailure(description: "the port was offered an update: \(check)") }
             try expect(words.contains("its own releases"), words)
         },
+        Test(name: "splash port: found where its installer puts it, by the version its current link names") {
+            let folder = try SplashInstallTests.scratch()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let fm = FileManager.default
+            // As install-m1.sh leaves a Mac that had an older version: both folders, the link, and the command.
+            let home = folder.appendingPathComponent("Application Support/Splash-M1"), bin = folder.appendingPathComponent("bin")
+            for part in [home, bin] { try fm.createDirectory(at: part, withIntermediateDirectories: true) }
+            for version in ["1.8.2-m1.1", "1.9.1-m1"] { _ = try SplashInstallTests.fakeEngine(in: home, name: version, version: version) }
+            try fm.createSymbolicLink(atPath: home.appendingPathComponent("current").path, withDestinationPath: "1.9.1-m1")
+            let command = bin.appendingPathComponent(SplashPort.command)
+            try Data("""
+            #!/bin/sh
+            export PYTHONDONTWRITEBYTECODE=1
+            exec "\(home.path)/current/python/bin/python3" -u "\(home.path)/current/install/launcher.py" "$@"
+            """.utf8).write(to: command)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: command.path)
+            let mine = folder.resolvingSymlinksInPath().path
+            let found = SplashPort.runtimeFolders(commandFolders: [bin.path]).filter { $0.path.hasPrefix(mine) }.compactMap(Splash.runtime(at:))
+            try expectEqual(found.map(\.version), ["1.9.1-m1"], "the version in use")
+            try expect(found.allSatisfy { SplashUpdate.install(of: $0) == .port }, "known as the port")
+            try expect(Updater.isNewer("1.9.1-m1", than: "1.8.2-m1.1") && Updater.isNewer("1.9.1-m1.1", than: "1.9.1-m1"), "newer versions first")
+        },
+        Test(name: "splash port: one installed while Nearloop is open is used everywhere once looked for", timeout: 120) {
+            let folder = try SplashInstallTests.scratch(), picked = Prefs.splashFolder
+            defer { try? FileManager.default.removeItem(at: folder); Prefs.splashFolder = picked }
+            // A picked folder comes first, whatever Splash this Mac has.
+            let before = try engineThatChecks(in: folder, name: "before", version: "1.9.1", runsHere: true)
+            let after = try engineThatChecks(in: folder, name: "after", version: "1.9.1-m1", runsHere: true)
+            let installer = await SplashEngineInstaller.shared, updater = await SplashUpdater.shared
+            Prefs.splashFolder = before.root.path
+            await installer.rescan()
+            try expectEqual(Splash.runtime?.version, "1.9.1", "the first one")
+            let changes = await installer.changes
+            Prefs.splashFolder = after.root.path
+            await installer.refresh(found: Splash.findRuntime())
+            try expectEqual(Splash.runtime?.version, "1.9.1-m1", "downloads and loads")
+            try expectEqual(await updater.runtime?.version, "1.9.1-m1", "Settings")
+            try expectEqual(await installer.changes, changes + 1, "Discover and Home are told")
+            try expect(await !installer.rescanning, "and the look is over")
+            await installer.refresh(found: Splash.findRuntime())
+            try expectEqual(await installer.changes, changes + 1, "nothing is looked for when nothing changed")
+            Prefs.splashFolder = before.root.path
+            await installer.rescan()
+            try expectEqual(await updater.runtime?.version, "1.9.1", "Check Again")
+            try expectEqual(Splash.runtime?.version, "1.9.1", "Check Again, for downloads and loads")
+        },
+        Test(name: "splash port: a look for Splash is remembered without a Library scan") {
+            let folder = try SplashInstallTests.scratch(), picked = Prefs.splashFolder
+            defer { try? FileManager.default.removeItem(at: folder); Prefs.splashFolder = picked }
+            let port = try engineThatChecks(in: folder, name: "port", version: "1.9.1-m1", runsHere: true)
+            Prefs.splashFolder = port.root.path
+            _ = Splash.findRuntime()
+            try expectEqual(Splash.runtime?.version, "1.9.1-m1", "what a download then uses")
+        },
+        Test(name: "splash port: GitHub failing once doesn't hide it, and it's asked again", timeout: 60) {
+            let answers = Answers()
+            let installer = await SplashEngineInstaller(questions: .init(
+                latest: { SplashPortTests.release }, system: { _ in nil }, gpuFamily: { _ in answers.next(\.official) },
+                gpu: { .init(family: 7, name: "Apple M1") },
+                port: { SplashPort.fit(required: answers.next(\.port), gpu: .init(family: 7, name: "Apple M1")) }))
+            await installer.prepare()
+            try expect(await installer.unmet == nil && !installer.gpuTooOld, "nothing is said about a rule that wasn't read")
+            await installer.prepare()
+            try expect(await installer.unmet?.contains("Apple M1 is family 7") == true && installer.gpuTooOld, "asked again, it's read")
+            await installer.askPort()
+            try expect(await installer.port == .unread && installer.port.advice?.contains("may run") == true, "the build is still named")
+            await installer.askPort()
+            try expect(await installer.port == .runs && installer.port.advice?.contains("runs on this Mac") == true, "asked again, it runs")
+            let asked = answers.asked
+            await installer.prepare()
+            await installer.askPort()
+            try expectEqual(answers.asked, asked, "what is known isn't asked for again")
+        },
+        Test(name: "splash port: a page that closes while GitHub is asked doesn't turn the answer into a failure", timeout: 30) {
+            let installer = await SplashEngineInstaller(questions: .init(
+                latest: { try await Task.sleep(for: .milliseconds(200)); return SplashPortTests.release }, system: { _ in nil },
+                gpuFamily: { _ in 9 }, gpu: { .init(family: 7, name: "Apple M1") },
+                port: { (try? await Task.sleep(for: .milliseconds(200))) == nil ? .unread : .runs }))
+            let page = Task { async let release: Void = installer.prepare(); async let port: Void = installer.askPort(); _ = await (release, port) }
+            try await Task.sleep(for: .milliseconds(50))
+            page.cancel()
+            // The page opened next waits for the same answers.
+            await installer.prepare()
+            await installer.askPort()
+            try expect(await installer.gpuTooOld && installer.problem == nil, "Splash's release was read")
+            try expect(await installer.port == .runs, "and whether the M1/M2 build runs")
+        },
+        Test(name: "splash port: Install reads a rule it couldn't before, and downloads nothing this Mac can't run", timeout: 120) {
+            let answers = Answers()
+            let installer = await SplashEngineInstaller(questions: .init(
+                latest: { SplashPortTests.release }, system: { _ in nil }, gpuFamily: { _ in answers.next(\.official) },
+                gpu: { .init(family: 8, name: "Apple M2") }, port: { .runs }))
+            await installer.prepare()
+            await installer.install()
+            while await installer.working { try await Task.sleep(for: .milliseconds(50)) }
+            try expect(await installer.unmet?.contains("Apple M2 is family 8") == true, "why it can't run")
+            try expectEqual(await installer.problem, nil, "nothing was tried")
+        },
+        Test(name: "splash port: offered for a GPU that's too old, not for macOS and not in place of itself") {
+            let gpu = "Splash needs Apple GPU family 9 or newer (M3 or later) on macOS 26.4 or newer; this Mac has Apple M1 (Apple GPU family 7) on macOS 26.4.0 (apple_gpu_family_9_required)"
+            try expect(SplashPort.mayHelp(gpu, of: runtime("/somewhere/else", "1.9.1")), "official Splash")
+            try expect(!SplashPort.mayHelp(gpu, of: runtime("/somewhere/else", "1.9.1-m1")), "the port itself")
+            try expect(!SplashPort.mayHelp("Splash needs … (macos_26_4_required)", of: runtime("/somewhere/else", "1.9.1")), "macOS")
+            try expect(!SplashPort.mayHelp(nil), "nothing wrong")
+            try expect(SplashPort.fit(required: 7, gpu: .init(family: 7, name: "Apple M1")) == .runs, "an M1")
+            try expect(SplashPort.fit(required: 8, gpu: .init(family: 7, name: "Apple M1")) == .refuses, "a build that needs more")
+            try expect(SplashPort.fit(required: nil, gpu: .init(family: 7, name: "Apple M1")) == .unread, "a rule that wasn't read")
+            try expect(SplashPort.Fit.refuses.advice == nil, "a build that can't run isn't advised")
+        },
     ]
+
+    /// A Splash release whose download goes nowhere.
+    static var release: SplashUpdate.Release {
+        let nowhere = URL(fileURLWithPath: "/nowhere/Splash.dmg")
+        return SplashUpdate.Release(version: "1.9.1", published: nil, notes: [], page: nowhere, dmg: nowhere, sums: nil,
+                                    image: .init(name: "Splash.dmg", url: nowhere, size: 1))
+    }
+
+    /// GitHub's answers about the GPU each Splash needs: the first request fails.
+    final class Answers: @unchecked Sendable {
+        var official: [Int?] = [nil, 9], port: [Int?] = [nil, 7]
+        private(set) var asked = 0
+        func next(_ which: ReferenceWritableKeyPath<Answers, [Int?]>) -> Int? {
+            asked += 1
+            return self[keyPath: which].isEmpty ? nil : self[keyPath: which].removeFirst()
+        }
+    }
 }

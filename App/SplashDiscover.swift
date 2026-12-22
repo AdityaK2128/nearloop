@@ -267,7 +267,7 @@ struct SplashSection: View {
                     Label("Splash \(runtime!.version) didn’t answer in time. The Mac may be busy.", systemImage: "clock")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Check Again") { checked = false; Splash.askAgain(); Task { await look() } }.controlSize(.small)
+                    SplashCheckAgain { checked = false }
                 }.card()
             } else if !runs {
                 VStack(alignment: .leading, spacing: 6) {
@@ -277,11 +277,8 @@ struct SplashSection: View {
                         Text(deviceProblem).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    // The engine names the rule it applied: a GPU too old for it, rather than macOS.
-                    if deviceProblem?.contains("gpu_family") == true {
-                        Text("On an M1 or M2 Mac, Nearloop runs the unofficial M1/M2 build of Splash once it’s installed with its own installer, or a Splash folder chosen in Settings › Engine.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                    if SplashPort.mayHelp(deviceProblem, of: runtime) { SplashPortAdvice().padding(.top, 4) }
+                    HStack { Spacer(); SplashCheckAgain { checked = false } }
                 }.card()
             } else {
                 if !others.isEmpty { otherDownloads }
@@ -332,7 +329,10 @@ struct SplashSection: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .task { await look() }
+        .task {
+            await look()
+            await installer.refresh(found: runtime)
+        }
         .onChange(of: installer.changes) { _, _ in checked = false; Task { await look() } }
     }
 
@@ -366,7 +366,7 @@ struct SplashSection: View {
                 Text("Already use the Splash app or Homebrew’s splash? Nearloop uses that one instead.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button("Check Again") { checked = false; Task { await look() } }.controlSize(.small)
+                SplashCheckAgain { checked = false }
             }
         }.card()
     }

@@ -1171,7 +1171,9 @@ struct SplashEngineSection: View {
                         }
                     }
                 } else {
-                    LabeledContent("Splash", value: "Not installed")
+                    LabeledContent("Splash") {
+                        HStack(spacing: 8) { Text("Not installed").foregroundStyle(.secondary); SplashCheckAgain() }
+                    }
                     SplashInstallControls()
                     SplashFolderRow(runtime: nil)
                 }
@@ -1188,9 +1190,24 @@ struct SplashEngineSection: View {
             if updater.runtime != nil {
                 Section {
                     if updater.families.isEmpty, updater.silent {
-                        Text("This Splash didn’t answer in time. The Mac may be busy; Nearloop asks it again.").foregroundStyle(.secondary)
+                        HStack {
+                            Text("This Splash didn’t answer in time. The Mac may be busy; Nearloop asks it again.").foregroundStyle(.secondary)
+                            Spacer()
+                            SplashCheckAgain()
+                        }
                     } else if updater.families.isEmpty {
-                        Text("This Splash doesn’t run on this Mac, so its models aren’t offered.").foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("This Splash doesn’t run on this Mac, so its models aren’t offered.").foregroundStyle(.orange)
+                                Spacer()
+                                SplashCheckAgain()
+                            }
+                            if let problem = updater.deviceProblem {
+                                Text(problem).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if SplashPort.mayHelp(updater.deviceProblem, of: updater.runtime) { SplashPortAdvice() }
+                        }
                     } else {
                         ForEach(updater.families, id: \.name) { family in
                             LabeledContent(family.name, value: shortTokens(family.context) + " context")
@@ -1207,7 +1224,11 @@ struct SplashEngineSection: View {
             }
         }
         .task {
-            if !updater.looked { await updater.look() }
+            if updater.looked {
+                await installer.refresh(found: await Task.detached { Splash.findRuntime() }.value)
+            } else {
+                await updater.look()
+            }
             if updater.check == nil, !updater.checking, updater.result == nil { await updater.checkNow() }
             if let runtime = updater.runtime { busy = await updater.busyReason(runtime) }
             engineBytes = await Task.detached { SplashInstall.bytesOnDisk }.value

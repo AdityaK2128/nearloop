@@ -323,8 +323,10 @@ final class SplashEngineInstaller: ObservableObject {
     @Published private(set) var release: SplashUpdate.Release?
     /// Why this Mac can't run that release; nil when it can.
     @Published private(set) var unmet: String?
-    /// The page of a Splash build that runs on this Mac's GPU when Splash's own doesn't (`SplashPort`).
-    @Published private(set) var port: URL?
+    /// It's this Mac's GPU that can't run it, which the M1/M2 build may (`SplashPortAdvice`).
+    @Published private(set) var gpuTooOld = false
+    /// Whether the M1/M2 build of Splash runs on this Mac.
+    @Published private(set) var port = SplashPort.Fit.unasked
     @Published private(set) var looking = false
     @Published private(set) var working = false
     @Published private(set) var step = ""
@@ -332,29 +334,67 @@ final class SplashEngineInstaller: ObservableObject {
     @Published private(set) var fraction: Double?
     /// Why the last install or removal failed.
     @Published private(set) var problem: String?
-    /// Counts finished installs and removals, for views to look for Splash again.
+    /// Counts finished installs, removals and looks for Splash, for views to read it again.
     @Published private(set) var changes = 0
+    /// Looks for Splash asked for (`rescan`) that haven't finished.
+    @Published private var rescans = 0
+    var rescanning: Bool { rescans > 0 }
 
     private var task: Task<Void, Never>?
+    /// The release's GPU rule was read. Until it is, it's asked for again each time.
+    private var rulesRead = false
+    /// The questions being asked. A page that closes meanwhile doesn't cut them off, which would read as GitHub
+    /// failing, and one that opens waits for the same answer.
+    private var reading: Task<Void, Never>?
+    private var askingPort: Task<Void, Never>?
 
-    /// Reads Splash's latest release and whether this Mac can run it.
+    /// What is asked of GitHub and this Mac. The tests answer for them.
+    struct Questions {
+        var latest: () async throws -> SplashUpdate.Release = { try await SplashUpdate.latest() }
+        var system: (SplashUpdate.Release) async -> String? = { await SplashInstall.systemUnmet($0) }
+        var gpuFamily: (SplashUpdate.Release) async -> Int? = { await SplashInstall.requiredGPUFamily(of: $0) }
+        var gpu: () -> SplashInstall.GPU? = { SplashInstall.thisGPU() }
+        var port: () async -> SplashPort.Fit = { await SplashPort.fit() }
+    }
+    private let questions: Questions
+
+    init(questions: Questions = Questions()) { self.questions = questions }
+
+    /// Reads Splash's latest release and whether this Mac can run it. What couldn't be read is asked for again the
+    /// next time.
     func prepare() async {
-        guard release == nil, !looking else { return }
+        guard release == nil || !rulesRead else { return }
+        if reading == nil { reading = Task { await read(); reading = nil } }
+        await reading?.value
+    }
+
+    private func read() async {
         looking = true
         defer { looking = false }
         do {
-            let latest = try await SplashUpdate.latest()
-            if let why = await SplashInstall.systemUnmet(latest) {
+            let latest: SplashUpdate.Release
+            if let release { latest = release } else { latest = try await questions.latest() }
+            if let why = await questions.system(latest) {
                 unmet = why
-            } else if let why = SplashInstall.gpuUnmet(required: await SplashInstall.requiredGPUFamily(of: latest), version: latest.version) {
-                unmet = why
-                port = await SplashPort.runsHere() ? SplashPort.page : nil
+                rulesRead = true
+            } else {
+                let family = await questions.gpuFamily(latest)
+                rulesRead = family != nil
+                unmet = SplashInstall.gpuUnmet(required: family, version: latest.version, gpu: questions.gpu())
+                gpuTooOld = unmet != nil
             }
             release = latest
             if latest.image == nil { problem = "Splash \(latest.version) publishes no signed app download, so Nearloop can’t install it." }
         } catch {
             problem = "Couldn’t read Splash’s latest release: \(error.localizedDescription)"
         }
+    }
+
+    /// Asks whether the M1/M2 build runs here, until it's known.
+    func askPort() async {
+        guard port == .unasked || port == .unread else { return }
+        if askingPort == nil { askingPort = Task { port = await questions.port(); askingPort = nil } }
+        await askingPort?.value
     }
 
     func install() {
@@ -365,14 +405,18 @@ final class SplashEngineInstaller: ObservableObject {
         fraction = nil
         task = Task {
             do {
-                if release == nil { problem = nil; await prepare() }
+                if release == nil || !rulesRead { problem = nil; await prepare() }
+                try Task.checkCancellation()
                 guard let release else { throw Kapitsa.Failure(errorDescription: problem ?? "Splash’s latest release couldn’t be read.") }
-                _ = try await SplashInstall.install(release) { words, fraction in
-                    Task { @MainActor in
-                        let installer = SplashEngineInstaller.shared
-                        guard installer.working else { return }
-                        installer.step = words
-                        installer.fraction = fraction
+                // Learned only now that it can't run here: `unmet` says so in place of the button.
+                if unmet == nil {
+                    _ = try await SplashInstall.install(release) { words, fraction in
+                        Task { @MainActor in
+                            let installer = SplashEngineInstaller.shared
+                            guard installer.working else { return }
+                            installer.step = words
+                            installer.fraction = fraction
+                        }
                     }
                 }
                 problem = nil
@@ -406,15 +450,35 @@ final class SplashEngineInstaller: ObservableObject {
         }
     }
 
-    /// Looks for Splash again everywhere Nearloop shows it, after another Splash folder was picked.
-    func rescan() async { await settle() }
+    /// Looks for Splash again everywhere Nearloop shows it: for Check Again, and after another Splash folder was picked.
+    func rescan() async {
+        rescans += 1
+        defer { rescans -= 1 }
+        // Asked to look: a Splash that didn't answer is asked again now, not after its minute.
+        Splash.askAgain()
+        async let settled: Void = settle()
+        if port == .unread { await askPort() }
+        await settled
+    }
 
-    /// Looks for Splash again everywhere Nearloop shows it.
+    /// For a page that shows Splash, as it opens: `found` is the Splash on this Mac now. One installed, updated or
+    /// removed outside Nearloop since the last look, as the M1/M2 build is with its own installer, then shows
+    /// everywhere and not on that page alone.
+    func refresh(found: Splash.Runtime?) async {
+        let updater = SplashUpdater.shared
+        guard updater.looked, !working, !updater.updating, !rescanning, found != updater.runtime else { return }
+        // In a task of its own: the page can close before it's done.
+        await Task { await rescan() }.value
+    }
+
+    /// Looks for Splash again everywhere Nearloop shows it: Settings, then Discover and Home (`changes`), and the
+    /// Library. GitHub, which can take long to answer, is asked for updates only once those show it.
     private func settle() async {
         await SplashUpdater.shared.look()
-        if SplashUpdater.shared.runtime != nil { await SplashUpdater.shared.checkNow() }
         changes += 1
-        await AppStore.shared.scan()
+        async let scanned: Void = AppStore.shared.scan()
+        if SplashUpdater.shared.runtime != nil { await SplashUpdater.shared.checkNow() }
+        await scanned
     }
 }
 
@@ -438,11 +502,7 @@ struct SplashInstallControls: View {
             } else if let unmet = installer.unmet {
                 Label(unmet, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
-                if let port = installer.port {
-                    Text("The unofficial M1/M2 build of Splash runs on this Mac. Install it with its own installer and Nearloop finds it, or choose its folder in Settings › Engine.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Link("Open the M1/M2 Build’s Page", destination: port)
-                }
+                if installer.gpuTooOld { SplashPortAdvice() }
             } else {
                 HStack(spacing: 10) {
                     Button(title) { installer.install() }
@@ -453,6 +513,8 @@ struct SplashInstallControls: View {
             }
             if let problem = installer.problem, !installer.working {
                 Text(problem).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                // The engine's own check, after the download, can be the first to say so.
+                if installer.unmet == nil, SplashPort.mayHelp(problem) { SplashPortAdvice() }
             }
         }
         .task { await installer.prepare() }
@@ -461,5 +523,38 @@ struct SplashInstallControls: View {
     private var title: String {
         guard let release = installer.release, let image = release.image, image.size > 0 else { return "Install Splash Engine" }
         return "Install Splash \(release.version) (\(ByteCountFormatter.string(fromByteCount: image.size, countStyle: .file)))"
+    }
+}
+
+/// What someone with an M1 or M2 Mac can do, wherever Nearloop says official Splash doesn't run on it: the unofficial
+/// build (`SplashPort`), with its page. Nothing when that build doesn't run on this Mac either.
+struct SplashPortAdvice: View {
+    @ObservedObject private var installer = SplashEngineInstaller.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let advice = installer.port.advice {
+                Text(advice).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Link("Open the M1/M2 Build’s Page", destination: SplashPort.page)
+            } else if installer.port == .unasked {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task { await installer.askPort() }
+    }
+}
+
+/// Looks for Splash again, everywhere Nearloop shows it.
+struct SplashCheckAgain: View {
+    @ObservedObject private var installer = SplashEngineInstaller.shared
+    /// What the page does as the look starts.
+    var started: () -> Void = {}
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if installer.rescanning { ProgressView().controlSize(.small) }
+            Button("Check Again") { started(); Task { await installer.rescan() } }
+                .controlSize(.small).disabled(installer.rescanning || installer.working)
+        }
     }
 }
