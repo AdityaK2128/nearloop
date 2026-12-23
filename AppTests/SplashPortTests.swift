@@ -178,11 +178,11 @@ enum SplashPortTests {
             await installer.prepare()
             try expect(await installer.unmet == nil && !installer.gpuTooOld, "nothing is said about a rule that wasn't read")
             await installer.prepare()
-            try expect(await installer.unmet?.contains("Apple M1 is family 7") == true && installer.gpuTooOld, "asked again, it's read")
+            try expect(await installer.unmet?.contains("Apple M1") == true && installer.gpuTooOld, "asked again, it's read")
             await installer.askPort()
-            try expect(await installer.port == .unread && installer.port.advice?.contains("may run") == true, "the build is still named")
+            try expect(await installer.port == .unread, "nothing is concluded, so the build is still offered")
             await installer.askPort()
-            try expect(await installer.port == .runs && installer.port.advice?.contains("runs on this Mac") == true, "asked again, it runs")
+            try expect(await installer.port == .runs, "asked again, it runs")
             let asked = answers.asked
             await installer.prepare()
             await installer.askPort()
@@ -210,7 +210,7 @@ enum SplashPortTests {
             await installer.prepare()
             await installer.install()
             while await installer.working { try await Task.sleep(for: .milliseconds(50)) }
-            try expect(await installer.unmet?.contains("Apple M2 is family 8") == true, "why it can't run")
+            try expect(await installer.unmet?.contains("Apple M2") == true, "why it can't run")
             try expectEqual(await installer.problem, nil, "nothing was tried")
         },
         Test(name: "splash port: offered for a GPU that's too old, not for macOS and not in place of itself") {
@@ -222,7 +222,6 @@ enum SplashPortTests {
             try expect(SplashPort.fit(required: 7, gpu: .init(family: 7, name: "Apple M1")) == .runs, "an M1")
             try expect(SplashPort.fit(required: 8, gpu: .init(family: 7, name: "Apple M1")) == .refuses, "a build that needs more")
             try expect(SplashPort.fit(required: nil, gpu: .init(family: 7, name: "Apple M1")) == .unread, "a rule that wasn't read")
-            try expect(SplashPort.Fit.refuses.advice == nil, "a build that can't run isn't advised")
         },
     ]
 

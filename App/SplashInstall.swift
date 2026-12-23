@@ -105,7 +105,7 @@ enum SplashInstall {
     /// Why `gpu` can't run a Splash that needs GPU family `required`, in words; nil when it can or either isn't known.
     static func gpuUnmet(required: Int?, version: String, gpu: GPU? = thisGPU()) -> String? {
         guard let required, let gpu, gpu.family < required else { return nil }
-        return "Splash \(version) needs a GPU of Apple family \(required) or newer, and this Mac’s \(gpu.name) is family \(gpu.family)."
+        return "Splash \(version) doesn’t run on this Mac’s \(gpu.name)."
     }
 
     // MARK: Installing
@@ -482,9 +482,16 @@ final class SplashEngineInstaller: ObservableObject {
     }
 }
 
-/// The Install Splash Engine button, its progress and Cancel, or why this Mac can't run Splash.
+/// The Install Splash button, its progress and Cancel, or what this Mac needs instead.
 struct SplashInstallControls: View {
     @ObservedObject private var installer = SplashEngineInstaller.shared
+    /// Puts Check Again beside the button, and what the page does as that look starts.
+    var checkAgain: (() -> Void)?
+
+    /// Official Splash doesn't run on this Mac's GPU: read before the download, or said by its engine after it.
+    private var needsPort: Bool {
+        (installer.gpuTooOld || SplashPort.mayHelp(installer.problem)) && installer.port != .refuses
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -499,45 +506,44 @@ struct SplashInstallControls: View {
                     Spacer()
                     if installer.step != "Removing…" { Button("Cancel") { installer.cancel() } }
                 }
-            } else if let unmet = installer.unmet {
-                Label(unmet, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                if installer.gpuTooOld { SplashPortAdvice() }
+            } else if needsPort {
+                SplashPortAdvice(checkAgain: checkAgain)
             } else {
+                if let words = installer.unmet ?? installer.problem {
+                    Text(words).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 10) {
-                    Button(title) { installer.install() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(installer.looking || installer.release?.image == nil && installer.release != nil)
+                    if installer.unmet == nil {
+                        Button(title) { installer.install() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(installer.looking || installer.release?.image == nil && installer.release != nil)
+                    }
+                    if let checkAgain { SplashCheckAgain(started: checkAgain) }
                     if installer.looking { ProgressView().controlSize(.small) }
                 }
-            }
-            if let problem = installer.problem, !installer.working {
-                Text(problem).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                // The engine's own check, after the download, can be the first to say so.
-                if installer.unmet == nil, SplashPort.mayHelp(problem) { SplashPortAdvice() }
             }
         }
         .task { await installer.prepare() }
     }
 
     private var title: String {
-        guard let release = installer.release, let image = release.image, image.size > 0 else { return "Install Splash Engine" }
+        guard let release = installer.release, let image = release.image, image.size > 0 else { return "Install Splash" }
         return "Install Splash \(release.version) (\(ByteCountFormatter.string(fromByteCount: image.size, countStyle: .file)))"
     }
 }
 
-/// What someone with an M1 or M2 Mac can do, wherever Nearloop says official Splash doesn't run on it: the unofficial
-/// build (`SplashPort`), with its page. Nothing when that build doesn't run on this Mac either.
+/// What a Mac whose GPU official Splash doesn't run on needs: the unofficial build (`SplashPort`), from its page.
 struct SplashPortAdvice: View {
     @ObservedObject private var installer = SplashEngineInstaller.shared
+    var checkAgain: (() -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let advice = installer.port.advice {
-                Text(advice).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Link("Open the M1/M2 Build’s Page", destination: SplashPort.page)
-            } else if installer.port == .unasked {
-                ProgressView().controlSize(.small)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("This Mac needs the unofficial M1/M2 build of Splash.").font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Link("Get the M1/M2 Build", destination: SplashPort.page).buttonStyle(.borderedProminent)
+                    .help("Opens its page on GitHub, which has the command that installs it.")
+                if let checkAgain { SplashCheckAgain(started: checkAgain) }
             }
         }
         .task { await installer.askPort() }
@@ -552,9 +558,9 @@ struct SplashCheckAgain: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if installer.rescanning { ProgressView().controlSize(.small) }
             Button("Check Again") { started(); Task { await installer.rescan() } }
-                .controlSize(.small).disabled(installer.rescanning || installer.working)
+                .disabled(installer.rescanning || installer.working)
+            if installer.rescanning { ProgressView().controlSize(.small) }
         }
     }
 }

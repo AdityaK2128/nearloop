@@ -163,7 +163,7 @@ enum SplashInstallTests {
             try expect(SplashInstall.requiredGPUFamily(inSource: "int main() {}") == nil, "rules that don't say")
             let older = SplashInstall.GPU(family: 8, name: "Apple GPU A")
             try expectEqual(SplashInstall.gpuUnmet(required: 9, version: "1.9.0", gpu: older),
-                            "Splash 1.9.0 needs a GPU of Apple family 9 or newer, and this Mac’s Apple GPU A is family 8.")
+                            "Splash 1.9.0 doesn’t run on this Mac’s Apple GPU A.")
             try expect(SplashInstall.gpuUnmet(required: 7, version: "1.8.2-m1.1", gpu: older) == nil, "new enough")
             try expect(SplashInstall.gpuUnmet(required: 8, version: "1.9.0", gpu: older) == nil, "exactly the family needed")
             try expect(SplashInstall.gpuUnmet(required: nil, version: "1.9.0", gpu: older) == nil, "rules that couldn't be read")
@@ -223,7 +223,7 @@ enum SplashInstallTests {
                     (try release("1.8.6", in: served, starts: false), "doesn’t start"),
                     (try release("1.8.7", in: served, minimum: "99.0"), "needs macOS 99.0"),
                     (try release("1.8.8", in: served, refuses: true), "can’t run on this Mac, so it wasn’t installed: Splash needs Apple GPU family 99"),
-                    (try needingGPU(99, release("1.8.9", in: served), in: served), "needs a GPU of Apple family 99 or newer"),
+                    (try needingGPU(99, release("1.8.9", in: served), in: served), "doesn’t run on this Mac’s"),
                 ]
                 for (candidate, words) in cases {
                     do {

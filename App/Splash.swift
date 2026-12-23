@@ -597,16 +597,6 @@ enum SplashPort {
         case unasked, runs, refuses
         /// GitHub couldn't be read just now, which says nothing about the Mac.
         case unread
-
-        /// What to tell someone whose Mac official Splash doesn't run on; nil when this build doesn't help either.
-        var advice: String? {
-            let steps = "Install it with the Terminal command on its page, then click Check Again."
-            switch self {
-            case .runs: return "The unofficial M1/M2 build of Splash runs on this Mac. " + steps
-            case .unread: return "The unofficial M1/M2 build of Splash may run on this Mac; what it needs couldn’t be read from GitHub just now. " + steps
-            case .unasked, .refuses: return nil
-            }
-        }
     }
 
     /// Asks its latest release, by its own device rules, which are read as Splash's are.

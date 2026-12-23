@@ -267,18 +267,20 @@ struct SplashSection: View {
                     Label("Splash \(runtime!.version) didn’t answer in time. The Mac may be busy.", systemImage: "clock")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    SplashCheckAgain { checked = false }
+                    SplashCheckAgain { checked = false }.controlSize(.small)
                 }.card()
             } else if !runs {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("Splash \(runtime!.version) is installed but can’t run on this Mac, so its models can’t load here.", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                    if let deviceProblem {
-                        Text(deviceProblem).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Splash can’t run on this Mac").font(.headline)
+                    if SplashPort.mayHelp(deviceProblem, of: runtime), installer.port != .refuses {
+                        SplashPortAdvice { checked = false }
+                    } else {
+                        if let deviceProblem {
+                            Text(deviceProblem).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        SplashCheckAgain { checked = false }
                     }
-                    if SplashPort.mayHelp(deviceProblem, of: runtime) { SplashPortAdvice().padding(.top, 4) }
-                    HStack { Spacer(); SplashCheckAgain { checked = false } }
                 }.card()
             } else {
                 if !others.isEmpty { otherDownloads }
@@ -359,15 +361,7 @@ struct SplashSection: View {
     private var notInstalled: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Splash isn’t installed").font(.headline)
-            Text("Splash is a second engine Nearloop can run, with its own models. Nearloop can install Splash’s engine for you, and keeps it up to date with Splash’s releases. Its models then download here.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            SplashInstallControls()
-            HStack(spacing: 6) {
-                Text("Already use the Splash app or Homebrew’s splash? Nearloop uses that one instead.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                SplashCheckAgain { checked = false }
-            }
+            SplashInstallControls { checked = false }
         }.card()
     }
 

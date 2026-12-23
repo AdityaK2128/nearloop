@@ -1172,7 +1172,7 @@ struct SplashEngineSection: View {
                     }
                 } else {
                     LabeledContent("Splash") {
-                        HStack(spacing: 8) { Text("Not installed").foregroundStyle(.secondary); SplashCheckAgain() }
+                        HStack(spacing: 8) { Text("Not installed").foregroundStyle(.secondary); SplashCheckAgain().controlSize(.small) }
                     }
                     SplashInstallControls()
                     SplashFolderRow(runtime: nil)
@@ -1183,7 +1183,7 @@ struct SplashEngineSection: View {
                 Text(updater.runtime.map { !SplashUpdate.install(of: $0).isOfficial } == true
                      ? "Nearloop runs this Splash as it is installed and doesn’t update it: install a newer one the way this one was installed, and Nearloop uses it. Use Found Splash goes back to the official Splash, if this Mac has one."
                      : updater.runtime == nil
-                     ? "Splash is an optional second engine (github.com/\(SplashUpdate.repository)). Nearloop can install it for you from Splash’s own app download, signed by Splash’s developer and notarized by Apple, keeping only the engine, in Nearloop’s own folder. The Splash app or Homebrew’s splash work too, if you have one."
+                     ? "An optional second engine with its own models."
                      : "Nearloop checks for a newer Splash when it opens and once a day. With Keep Splash Up to Date on, it installs by itself once no Splash model is loaded and the Splash app is closed, and Home says so; otherwise Home offers it. Update installs it the way this Splash was installed: the Splash app or Nearloop’s own engine from Splash’s release download, signed by its developer and checked against its published checksum; Homebrew’s with brew upgrade.")
                     .foregroundStyle(.secondary)
             }
@@ -1193,20 +1193,21 @@ struct SplashEngineSection: View {
                         HStack {
                             Text("This Splash didn’t answer in time. The Mac may be busy; Nearloop asks it again.").foregroundStyle(.secondary)
                             Spacer()
-                            SplashCheckAgain()
+                            SplashCheckAgain().controlSize(.small)
                         }
                     } else if updater.families.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text("This Splash doesn’t run on this Mac, so its models aren’t offered.").foregroundStyle(.orange)
+                                Text("Splash can’t run on this Mac.")
                                 Spacer()
-                                SplashCheckAgain()
+                                SplashCheckAgain().controlSize(.small)
                             }
-                            if let problem = updater.deviceProblem {
+                            if SplashPort.mayHelp(updater.deviceProblem, of: updater.runtime), installer.port != .refuses {
+                                SplashPortAdvice()
+                            } else if let problem = updater.deviceProblem {
                                 Text(problem).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            if SplashPort.mayHelp(updater.deviceProblem, of: updater.runtime) { SplashPortAdvice() }
                         }
                     } else {
                         ForEach(updater.families, id: \.name) { family in
