@@ -36,6 +36,15 @@ enum LogicTests {
     ] : []
 
     static let all: [Test] = [
+        Test(name: "memory: a declined model says how to load it anyway, unless the Mac could never hold it") {
+            let small = SystemMemory.shortfall("Small", needGB: 4.3, budgetGB: 0.9, margin: 2, total: 8)
+            try expectEqual(small, "Not enough free memory: Small needs about 4.3 GB, and 0.9 GB is free after keeping 2.0 GB for other apps. "
+                + "Close some apps, or turn off Memory Protection in Settings › Memory to load it anyway, at your own risk.")
+            let big = SystemMemory.shortfall("Big", needGB: 18.2, budgetGB: 0.9, margin: 2, total: 8)
+            try expectEqual(big, "Big needs about 18.2 GB, more than this Mac has (8 GB).")
+            try expect(SystemMemory.shortfall("Phone", needGB: 6, budgetGB: 5, margin: 2, total: 8, with: " with a 32K-token prompt")
+                .contains("about 6.0 GB with a 32K-token prompt, and 5.0 GB is free"), "what was counted")
+        },
         Test(name: "kapitsa: the model types it runs come from its own message, not from the Qwen version") {
             let engine = Data(("<div>Ask anything. Kapitsa runs the model on this Mac.</div>\u{0}"
                 + "Kapitsa runs the Qwen3.5 family (Qwen3.5, 3.6 and 3.8: qwen3_5, qwen3_5_moe), Qwen3.8-Flash-Next (qwen4_exp), NVIDIA's Nemotron-H (nemotron_h: Nemotron Nano, Nemotron 3.5), Nemotron Labs Dory (dory), Recursive's Flint (flint), DiffuSpace's Clover (clover_moe) and Thinking Machines' Inkling-2 (inkling2_loop).\u{0}"

@@ -518,9 +518,9 @@ final class ServerController: ObservableObject {
     private func memoryBudget(for model: LocalModel) throws -> Double? {
         guard Prefs.protectMemory else { return nil }
         let budget = SystemMemory.safeBudgetGB(), need = SystemMemory.estimatedNeedGB(model)
-        if budget < 2 { throw Kapitsa.Failure(errorDescription: "Insufficient memory: less than 2 GB available. Close other apps and try again.") }
-        if need > budget {
-            throw Kapitsa.Failure(errorDescription: String(format: "Not enough free memory: %@ needs about %.0f GB and %.0f GB is free now, keeping %.0f GB for other apps. Close some apps, or turn off Memory Protection in Settings › Memory.", model.name, need, budget, Prefs.memoryMargin))
+        // An engine needs 2 GB to work in, however small the model.
+        if max(need, 2) > budget {
+            throw Kapitsa.Failure(errorDescription: SystemMemory.shortfall(model.name, needGB: max(need, 2), budgetGB: budget))
         }
         return budget
     }

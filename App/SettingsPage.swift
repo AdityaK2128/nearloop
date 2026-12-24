@@ -231,7 +231,11 @@ struct MemorySettings: View {
                 Toggle("Memory Protection", isOn: $protect)
                 Slider(value: $margin, in: 1...8, step: 0.5) { Text("Reserved for Other Apps: \(margin, specifier: "%.1f") GB") }.disabled(!protect)
             } footer: {
-                Text("Before a model loads, Nearloop checks that it fits beside what your other apps are using, keeping this reserve free, and holds the engine to that budget, so a model never drives macOS into heavy swapping. Models that don’t fit are declined with an explanation. Applies to Kapitsa and Splash alike.")
+                if protect {
+                    Text("Only loads models that fit beside your other apps, with this reserve kept free. Turn it off to load any model at your own risk.")
+                } else {
+                    Text("Off: any model loads, at your own risk. One that doesn’t fit can slow down or freeze your Mac.").foregroundStyle(.orange)
+                }
             }
             Section {
                 LabeledContent("System Memory", value: String(format: "%.0f GB total · %.0f GB available", SystemMemory.totalGB, SystemMemory.availableGB()))

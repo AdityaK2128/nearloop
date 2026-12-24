@@ -41,6 +41,19 @@ enum SystemMemory {
         return (budget * 10).rounded(.down) / 10
     }
 
+    /// How to load a model Memory Protection declines.
+    static let anywayHint = "turn off Memory Protection in Settings › Memory to load it anyway, at your own risk"
+
+    /// Why Memory Protection declines a model, and what the user can do about it. A model larger than the Mac's
+    /// whole memory isn't offered the way around: turning the protection off wouldn't make it run.
+    static func shortfall(_ name: String, needGB: Double, budgetGB: Double, margin: Double = Prefs.memoryMargin,
+                          total: Double = totalGB, with detail: String = "") -> String {
+        let need = String(format: "%.1f GB", needGB) + detail
+        if needGB > total { return "\(name) needs about \(need), more than this Mac has (\(String(format: "%.0f", total)) GB)." }
+        return String(format: "Not enough free memory: %@ needs about %@, and %.1f GB is free after keeping %.1f GB for other apps. Close some apps, or %@.",
+                      name, need, budgetGB, margin, anywayHint)
+    }
+
     enum Fit { case comfortable, reclaims, tight }
 
     /// How a model sits on this Mac right now at this need. An engine that fits the model itself (Splash) holds

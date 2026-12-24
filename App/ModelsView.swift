@@ -245,7 +245,7 @@ private struct ModelDetail: View {
                          need, SystemMemory.totalGB) + {
                 switch fit {
                 case .comfortable: return ""
-                case .reclaims: return Prefs.protectMemory ? "  ·  More than is free now: close apps, or turn off Memory Protection in Settings"
+                case .reclaims: return Prefs.protectMemory ? "  ·  More than is free now: close apps, or \(SystemMemory.anywayHint)"
                                                            : "  ·  macOS will compress idle app memory to make room"
                 case .tight: return "  ·  May not fit on this Mac"
                 }
