@@ -133,7 +133,7 @@ final class BenchmarkRunner: ObservableObject {
             let need = SystemMemory.estimatedNeedGB(model)
             let budget = SystemMemory.safeBudgetGB()
             guard need <= budget else {
-                throw Kapitsa.Failure(errorDescription: SystemMemory.shortfall(model.name, needGB: need, budgetGB: budget))
+                throw Kapitsa.Failure(errorDescription: SystemMemory.shortfall(needGB: need))
             }
         }
         let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])

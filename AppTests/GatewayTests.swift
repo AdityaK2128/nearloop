@@ -140,7 +140,8 @@ enum GatewayTests {
             host.routes["gpt-4o"] = .rename("served-id")
             let gateway = try makeGateway(host)
             defer { gateway.stop() }
-            _ = try await send(httpRequest(json: ["model": "gpt-4o", "messages": []]), to: gateway.port)
+            let reply = try await send(httpRequest(json: ["model": "gpt-4o", "messages": []]), to: gateway.port)
+            try expectEqual(reply.status, 200, "status; \(reply.text)")
             try expectEqual(try first(engine.requests).modelName, "served-id", "model")
         },
 
@@ -167,7 +168,7 @@ enum GatewayTests {
             try await Task.sleep(nanoseconds: 100_000_000)
             host.restart(to: restarted, after: 0.4)
             let answer = try await reply
-            try expectEqual(answer.status, 200, "status")
+            try expectEqual(answer.status, 200, "status; \(answer.text)")
             try expectEqual(answer.text, #"{"answer":"from the new engine"}"#, "the new engine's answer")
             try expectEqual(crashed.requests.count, 1, "the old engine got it once")
             try expectEqual(try first(restarted.requests).body, try first(crashed.requests).body, "the same request went again")
@@ -198,7 +199,7 @@ enum GatewayTests {
             defer { gateway.stop() }
             let started = Date()
             let reply = try await send(httpRequest(json: ["model": "local"]), to: gateway.port)
-            try expectEqual(reply.status, 200, "answered, not told no model is loaded")
+            try expectEqual(reply.status, 200, "answered, not told no model is loaded; \(reply.text)")
             try expect(Date().timeIntervalSince(started) >= 0.5, "it waited for the restart")
             try expectEqual(host.restartAsked, 0, "it never reached the old engine")
         },

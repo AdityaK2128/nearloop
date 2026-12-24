@@ -827,7 +827,7 @@ final class Offload: ObservableObject {
             let budget = SystemMemory.safeBudgetGB()
             let need = SystemMemory.estimatedNeedGB(model, tokens: Self.promptTokens) ?? SystemMemory.estimatedNeedGB(model) + 1.5
             if need > budget {
-                throw Kapitsa.Failure(errorDescription: SystemMemory.shortfall(model.name, needGB: need, budgetGB: budget, with: " with a \(shortTokens(Self.promptTokens))-token prompt"))
+                throw Kapitsa.Failure(errorDescription: SystemMemory.shortfall(needGB: need))
             }
             arguments += ["--memory-guard-gb", String(format: "%.1f", budget)]
         }

@@ -520,7 +520,7 @@ final class ServerController: ObservableObject {
         let budget = SystemMemory.safeBudgetGB(), need = SystemMemory.estimatedNeedGB(model)
         // An engine needs 2 GB to work in, however small the model.
         if max(need, 2) > budget {
-            throw Kapitsa.Failure(errorDescription: SystemMemory.shortfall(model.name, needGB: max(need, 2), budgetGB: budget))
+            throw Kapitsa.Failure(errorDescription: SystemMemory.shortfall(needGB: max(need, 2)))
         }
         return budget
     }
