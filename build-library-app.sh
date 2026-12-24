@@ -4,8 +4,8 @@
 set -euo pipefail
 project_dir=${0:A:h}
 app="$project_dir/Nearloop.app"
-version=${APP_VERSION:-3.13}
-build=${APP_BUILD:-32}
+version=${APP_VERSION:-3.14}
+build=${APP_BUILD:-33}
 
 # The Kapitsa binary to bundle: KAPITSA_BIN, else the installed Homebrew copy, else vendor/kapitsa
 # (bin/kapitsa with share/kapitsa/LICENSE and THIRD_PARTY_NOTICES beside it, as Homebrew lays it out).
