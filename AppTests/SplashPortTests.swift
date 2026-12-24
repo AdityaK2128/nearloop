@@ -221,6 +221,8 @@ enum SplashPortTests {
             try expect(!SplashPort.mayHelp(nil), "nothing wrong")
             try expect(SplashPort.fit(required: 7, gpu: .init(family: 7, name: "Apple M1")) == .runs, "an M1")
             try expect(SplashPort.fit(required: 8, gpu: .init(family: 7, name: "Apple M1")) == .refuses, "a build that needs more")
+            try expectEqual(SplashPort.installLine, "curl -fsSL \(SplashPort.page.absoluteString)/releases/latest/download/install-m1.sh | sh",
+                            "the line its page gives")
             try expect(SplashPort.fit(required: nil, gpu: .init(family: 7, name: "Apple M1")) == .unread, "a rule that wasn't read")
         },
     ]

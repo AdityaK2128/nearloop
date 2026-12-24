@@ -532,19 +532,33 @@ struct SplashInstallControls: View {
     }
 }
 
-/// What a Mac whose GPU official Splash doesn't run on needs: the unofficial build (`SplashPort`), from its page.
+/// What a Mac whose GPU official Splash doesn't run on needs: the unofficial build (`SplashPort`), by its own install line.
 struct SplashPortAdvice: View {
     @ObservedObject private var installer = SplashEngineInstaller.shared
     var checkAgain: (() -> Void)?
+    @State private var copied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("This Mac needs the unofficial M1/M2 build of Splash.").font(.callout).foregroundStyle(.secondary)
+            Text("This Mac needs the unofficial M1/M2 build. Run this in Terminal, then check again.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(SplashPort.installLine).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
             HStack(spacing: 10) {
-                Link("Get the M1/M2 Build", destination: SplashPort.page).buttonStyle(.borderedProminent)
-                    .help("Opens its page on GitHub, which has the command that installs it.")
+                Button(copied ? "Copied" : "Copy Command") {
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(SplashPort.installLine, forType: .string)
+                }.buttonStyle(.borderedProminent)
                 if let checkAgain { SplashCheckAgain(started: checkAgain) }
+                Link("View on GitHub", destination: SplashPort.page).font(.callout)
             }
+        }
+        .task(id: copied) {
+            guard copied, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            copied = false
         }
         .task { await installer.askPort() }
     }

@@ -591,6 +591,8 @@ enum SplashPort {
     /// Where it's published, with how to install it.
     static let repository = "paperniuk/splash"
     static var page: URL { URL(string: "https://github.com/\(repository)")! }
+    /// Its own install line, which always gets its newest release. Nearloop shows it and never runs it.
+    static var installLine: String { "curl -fsSL https://github.com/\(repository)/releases/latest/download/install-m1.sh | sh" }
 
     /// Whether its latest release runs on this Mac's GPU, as far as is known.
     enum Fit: Equatable {
