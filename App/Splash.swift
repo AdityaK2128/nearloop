@@ -431,21 +431,29 @@ enum Splash {
         return found
     }
 
-    /// The agents this runtime's launcher connects, from its own help: the usage line lists its commands,
-    /// `{serve,claude,opencode,…}`, and every one but serve starts an agent. Asked once per runtime version.
+    /// The agents this runtime's launcher connects, from its own help. Asked once per runtime version.
     static func agents(of runtime: Runtime) -> [(id: String, name: String)]? {
         let key = runtime.root.path + "@" + runtime.version
         lock.lock()
         if let cached = agentLists[key] { lock.unlock(); return cached }
         lock.unlock()
-        guard let help = try? Kapitsa.runSync(runtime.python.path, ["-u", runtime.launcher.path, "--help"], env: environment(), timeout: 30).output,
-              let usage = help.split(separator: "\n").first(where: { $0.hasPrefix("usage:") }),
-              let open = usage.firstIndex(of: "{"), let close = usage[open...].firstIndex(of: "}") else { return nil }
-        let list = usage[usage.index(after: open)..<close].split(separator: ",").map(String.init).filter { $0 != "serve" }
-            .map { (id: $0, name: $0) }
+        guard let help = try? Kapitsa.runSync(runtime.python.path, ["-u", runtime.launcher.path, "--help"], env: environment(), timeout: 30).output else { return nil }
+        let list = agents(inHelp: help).map { (id: $0, name: $0) }
         guard !list.isEmpty else { return nil }
         lock.lock(); agentLists[key] = list; lock.unlock()
         return list
+    }
+
+    /// The commands that start an agent, in the help's order. Its usage lists every command,
+    /// `{list,remove,serve,claude,opencode,…}`, on a line of its own when they are many; an agent's is described as
+    /// "connect claude to the running server". Should that wording change, all but Splash's own commands count.
+    static func agents(inHelp help: String) -> [String] {
+        let text = help.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard text.hasPrefix("usage:") || text.contains(" usage:"),
+              let open = text.firstIndex(of: "{"), let close = text[open...].firstIndex(of: "}") else { return [] }
+        let commands = text[text.index(after: open)..<close].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let described = commands.filter { text.contains(" \($0) connect \($0) to ") }
+        return described.isEmpty ? commands.filter { !["serve", "list", "remove"].contains($0) } : described
     }
 
     /// What the running server reports once it's ready (`/status`): the context it serves and the memory it holds.
@@ -544,8 +552,9 @@ struct SplashEngine: EngineDriver {
         await Splash.servedStatus(port: port, apiKey: apiKey, logStart: logStart)
     }
 
-    /// Splash's line for a finished request: "12:04:31 Done · request 3 · input 1,234 · cached 0 · output 56 · TTFT 0.4s · 41.2 tok/s · 3.1 tok/cycle".
-    private static let request = LogStats.regex(#"^\d\d:\d\d:\d\d (Done|Cancelled)(?: · request \d+)? · input ([\d,]+) · cached ([\d,]+)(?: · deduplicated [\d,]+)? · output ([\d,]+)(?: · tools \S*)?(?: · TTFT ([\d.]+)s)?(?: · ([\d.]+) tok/s)?"#)
+    /// Splash's line for a finished request: "2026-12-31 12:04:31 Done · request 3 · input 1,234 · cached 0 · output 56 · TTFT 0.4s · 41.2 tok/s · 3.1 tok/cycle".
+    /// Before 1.9.3 it began with the time alone.
+    private static let request = LogStats.regex(#"^(?:\d{4}-\d\d-\d\d )?\d\d:\d\d:\d\d (Done|Cancelled)(?: · request \d+)? · input ([\d,]+) · cached ([\d,]+)(?: · deduplicated [\d,]+)? · output ([\d,]+)(?: · tools \S*)?(?: · TTFT ([\d.]+)s)?(?: · ([\d.]+) tok/s)?"#)
     private static let cycle = LogStats.regex(#"([\d.]+) tok/cycle"#)
 
     /// Its speed is the stream's after the first token, which TTFT covers. Context and memory come from /status.

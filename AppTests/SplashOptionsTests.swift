@@ -273,6 +273,57 @@ enum SplashOptionsTests {
             try expect(stats.weightsReleased, "released on request")
             try expectEqual(stats.requests.count, 0, "none of these is a request")
         },
+        Test(name: "splash: a finished request is read from its log line, dated (1.9.3 on) or not") {
+            // As Splash 1.9.1 and 1.9.3 print them.
+            for date in ["", "2026-12-31 "] {
+                var stats = LogStats(engine: .splash)
+                try expect(stats.consume(date + "19:07:06 Done · request 3 · input 1,234 · cached 1,000 · output 56 · TTFT 0.4s · 41.2 tok/s · 3.1 tok/cycle"), "\(date)done")
+                try expect(stats.consume(date + "19:07:06 Done · request 4 · input 1,234 · cached 0 · deduplicated 512 · output 56 · tools 2·ab12 · TTFT 0.4s · 41.2 tok/s · 3.1 tok/cycle"), "\(date)with tools")
+                try expect(stats.consume(date + "19:07:06 Cancelled · request 5 · input 1,234 · cached 0 · output 0"), "\(date)cancelled")
+                try expect(!stats.consume(date + "19:07:06 Started · request 6 · input 1,234 · cached 0"), "\(date)only started")
+                try expectEqual(stats.requests.count, 3, "\(date)requests")
+                try expectEqual(stats.requests[0].prompt, 1234, "\(date)prompt")
+                try expectEqual(stats.requests[0].cached, 1000, "\(date)cached")
+                try expectEqual(stats.requests[0].tokensPerSecond, 41.2, "\(date)speed")
+                try expectEqual(stats.requests[0].prefillMs, 400, "\(date)time to first token")
+                try expectEqual(stats.requests[0].draftYield, 3.1, "\(date)draft yield")
+                try expectEqual(stats.requests[1].tokensPerSecond, 41.2, "\(date)speed with tools")
+                try expectEqual(stats.requests[2].finish, "cancelled", "\(date)finish")
+                try expect(abs((stats.meanSpeed ?? 0) - 41.2) < 0.01, "\(date)mean speed")
+            }
+        },
+        Test(name: "splash: the agents are its commands that connect one, however its help wraps") {
+            let agents = ["claude", "opencode", "codex", "hermes", "pi"]
+            let lines = agents.map { "    \($0.padding(toLength: 20, withPad: " ", startingAt: 0))connect \($0) to the running server" }.joined(separator: "\n")
+            // 1.9.1's help, then 1.9.3's, whose two new commands push the list to a second line.
+            let earlier = """
+                usage: splash [-h] [--version] {serve,claude,opencode,codex,hermes,pi} ...
+
+                positional arguments:
+                  {serve,claude,opencode,codex,hermes,pi}
+                    serve               run the local server; Ctrl+C stops it
+
+                """ + lines
+            let later = """
+                usage: splash [-h] [--version]
+                              {list,remove,serve,claude,opencode,codex,hermes,pi} ...
+
+                Serve in the foreground, list or remove installed models, or connect an installed
+                agent to the local server.
+
+                positional arguments:
+                  {list,remove,serve,claude,opencode,codex,hermes,pi}
+                    list                list the installed models, their sizes and commits
+                    remove              delete an installed model's files that no other model
+                                        uses
+                    serve               run the local server; Ctrl+C stops it
+
+                """ + lines
+            try expectEqual(Splash.agents(inHelp: earlier), agents, "1.9.1")
+            try expectEqual(Splash.agents(inHelp: later), agents, "1.9.3")
+            try expectEqual(Splash.agents(inHelp: later.replacingOccurrences(of: "connect ", with: "start ")), agents, "described in other words")
+            try expectEqual(Splash.agents(inHelp: "error: no such file"), [], "no help")
+        },
         Test(name: "home: a model already on this Mac, by any engine and in any state, isn't recommended again") {
             var heretic = splashModel("Qwen4-35B-A3B-Heretic-GGUF:IQ4_XS")
             heretic.architecture = "Qwen4-35B-A3B"
