@@ -6,8 +6,8 @@ import Foundation
 /// prompt takes to read, how fast it writes, and how long a conversation fits in memory. Nearloop loads the model as
 /// for a chat, with the memory rule and the benchmark's watchdog, runs the tasks against its engine, and stops it.
 enum AgentBenchmark {
-    /// The tools a coding agent offers, in the shape most of them use.
-    static let tools: [[String: Any]] = [
+    /// The tools a coding agent offers, in the shape most of them use, written the same for every model and every run.
+    static let tools: JSONText = [
         tool("read_file", "Read a UTF-8 text file from the workspace, optionally a range of lines.",
              ["path": ["type": "string", "description": "Workspace-relative path"],
               "start_line": ["type": "integer", "description": "First line to read (1-based)"],
@@ -24,9 +24,9 @@ enum AgentBenchmark {
              ["path": ["type": "string"]], required: ["path"]),
     ]
 
-    static func tool(_ name: String, _ description: String, _ properties: [String: Any], required: [String]) -> [String: Any] {
-        ["type": "function", "function": ["name": name, "description": description,
-                                          "parameters": ["type": "object", "properties": properties, "required": required]]]
+    static func tool(_ name: String, _ description: String, _ properties: JSONText, required: [String]) -> JSONText {
+        ["type": "function", "function": ["name": JSONText(name), "description": JSONText(description),
+                                          "parameters": ["type": "object", "properties": properties, "required": JSONText(encoding: required)]]]
     }
 
     static let system = APIBenchmark.agentSystem + " The workspace is a small Python web service. Call one tool at a time."
@@ -97,7 +97,7 @@ enum AgentBenchmark {
     /// Judges one answer (an OpenAI chat completion) as written, then as the mender would pass it on.
     static func judge(_ task: ToolTask, answer: Data) -> Outcome {
         if check(task, answer) { return .right }
-        let mender = ToolCallMender(api: .chat, toolbox: ToolRepair.Toolbox(request: ["tools": tools]))
+        let mender = ToolCallMender(api: .chat, toolbox: ToolRepair.Toolbox(request: ["tools": tools.value as Any]))
         if let mended = mender.mendWhole(answer), check(task, mended) { return .mended }
         return .wrong
     }
@@ -131,7 +131,7 @@ enum AgentBenchmark {
         var body = body
         body["stream"] = false
         body["stream_options"] = nil
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = JSONFields(body).data
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             throw APIBenchmark.Failure(errorDescription: "The server answered \(http.statusCode): \(String(decoding: data.prefix(300), as: UTF8.self))")

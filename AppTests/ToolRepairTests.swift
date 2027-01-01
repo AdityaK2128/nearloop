@@ -10,20 +10,24 @@ enum ToolRepairTests {
     static let toolbox = ToolRepair.Toolbox(schemas: ["read_file": schema, "write_file": ["type": "object", "properties": ["path": ["type": "string"]]]])
     static let tools: [[String: Any]] = [["type": "function", "function": ["name": "read_file", "parameters": schema]]]
 
-    static func parsed(_ text: String) throws -> [String: Any] {
+    static func parsed(_ text: String) throws -> JSONFields {
         guard let (object, _) = ToolRepair.parseObject(text) else { throw TestFailure(description: "couldn’t read \(text)") }
         return object
     }
 
+    /// Whether two values mean the same, whatever the order of their fields.
     static func same(_ a: Any?, _ b: Any?) -> Bool {
-        guard let a, let b else { return a == nil && b == nil }
+        guard let a = (a as? JSONFields)?.json.value ?? a, let b else { return a == nil && b == nil }
         return (a as AnyObject).isEqual(b)
     }
 
     // MARK: Answers as an engine sends them, and as the app reads them
 
     static func jsonAnswer(_ object: [String: Any], status: Int = 200) -> Data {
-        let body = try! JSONSerialization.data(withJSONObject: object)
+        jsonAnswer(try! JSONSerialization.data(withJSONObject: object), status: status)
+    }
+
+    static func jsonAnswer(_ body: Data, status: Int = 200) -> Data {
         var data = Data("HTTP/1.1 \(status) OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
         data.append(body)
         return data
@@ -147,20 +151,20 @@ enum ToolRepairTests {
         },
 
         Test(name: "tool repair: arguments are matched to the tool's schema") {
-            let (object, fixes) = ToolRepair.mend(object: [
+            let (object, fixes) = ToolRepair.mend(object: JSONFields([
                 "path": "a.txt", "limit": "20", "ratio": "0.5", "force": "TRUE", "options": #"{"x": 1}"#,
                 "files": #"["a", "b"]"#, "note": "42", "mode": "fast",
-            ], schema: schema)
+            ]), schema: schema)
             try expect(same(object, ["path": "a.txt", "limit": 20, "ratio": 0.5, "force": true, "options": ["x": 1],
                                      "files": ["a", "b"], "note": "42", "mode": "fast"]), "mended: \(object)")
             try expectEqual(fixes, [.quoted, .nested], "fixes")
-            let (unsure, none) = ToolRepair.mend(object: ["path": "a", "limit": "twenty", "options": "x"], schema: schema)
+            let (unsure, none) = ToolRepair.mend(object: JSONFields(["path": "a", "limit": "twenty", "options": "x"]), schema: schema)
             try expect(same(unsure, ["path": "a", "limit": "twenty", "options": "x"]) && none.isEmpty, "what can’t be read stays: \(unsure)")
-            let (unwrapped, wrapped) = ToolRepair.mend(object: ["name": "read_file", "arguments": ["path": "a", "limit": 3]], schema: schema)
+            let (unwrapped, wrapped) = ToolRepair.mend(object: JSONFields(["name": "read_file", "arguments": ["path": "a", "limit": 3]]), schema: schema)
             try expect(same(unwrapped, ["path": "a", "limit": 3]), "the call inside its arguments: \(unwrapped)")
             try expectEqual(wrapped, [.wrapped], "fix")
             let takesArguments: [String: Any] = ["type": "object", "properties": ["name": ["type": "string"], "arguments": ["type": "object"]]]
-            let (kept, _) = ToolRepair.mend(object: ["name": "x", "arguments": ["a": 1]], schema: takesArguments)
+            let (kept, _) = ToolRepair.mend(object: JSONFields(["name": "x", "arguments": ["a": 1]]), schema: takesArguments)
             try expect(same(kept, ["name": "x", "arguments": ["a": 1]]), "a tool that takes those keys keeps them")
         },
 
@@ -410,6 +414,52 @@ enum ToolRepairTests {
             try expectEqual(wholeMender.report.fixes, [.quoted: 1, .shape: 1], "fixes")
         },
 
+        Test(name: "tool repair: what was right in a call stays as the model wrote it") {
+            // The order of the fields, nested ones too, and the model's own digits.
+            let written = #"{"path": "a.txt", "options": {"z": 1, "a": {"y": 0.10, "b": [1, 2]}}, "limit": "20", "ratio": "0.10", "force": true}"#
+            let mended = #"{"path":"a.txt","options":{"z": 1, "a": {"y": 0.10, "b": [1, 2]}},"limit":20,"ratio":0.10,"force":true}"#
+            var stream = streamAnswer([
+                chatChunk(["tool_calls": [["index": 0, "id": "call_1", "type": "function", "function": ["name": "read_file", "arguments": written]]]]),
+                chatChunk([:], finish: "tool_calls"), "data: [DONE]\n\n",
+            ])
+            try expectEqual(try chatStream(read(run(ToolCallMender(api: .chat, toolbox: toolbox), stream, size: 40)).body).calls.first?.arguments, mended, "chat")
+
+            stream = streamAnswer([
+                chatChunk(["content": "<function=read_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=options>\n{\"z\": 1, \"a\": 0.10}\n</parameter>\n<parameter=limit>20</parameter>\n</function>"]),
+                chatChunk([:], finish: "stop"), "data: [DONE]\n\n",
+            ])
+            try expectEqual(try chatStream(read(run(ToolCallMender(api: .chat, toolbox: toolbox), stream, size: 40)).body).calls.first?.arguments,
+                            #"{"path":"a.txt","options":{"z": 1, "a": 0.10},"limit":20}"#, "a call written as text")
+
+            // Anthropic's whole answer has the input as an object, and the calls beside it stay too.
+            let whole = #"{"id":"msg_1","content":[{"type":"text","text":"Reading."},{"type":"tool_use","id":"t1","name":"read_file","input":\#(written)},{"type":"tool_use","id":"t2","name":"read_file","input":{"path":"b.txt","note":"0.10","mode":"fast"}}],"usage":{"input_tokens":1}}"#
+            let out = try read(run(ToolCallMender(api: .messages, toolbox: toolbox), jsonAnswer(Data(whole.utf8)), size: 50)).body
+            try expectEqual(String(decoding: out, as: UTF8.self), whole.replacingOccurrences(of: written, with: mended), "Anthropic, whole")
+
+            let start = #"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"read_file","input":\#(written)}}"# + "\n\n"
+            stream = streamAnswer([start, event(["type": "content_block_stop", "index": 0]), event(["type": "message_stop"])])
+            let sent = try events(read(run(ToolCallMender(api: .messages, toolbox: toolbox), stream, size: 50)).body)
+            let delta = (sent[1].data as? [String: Any])?["delta"] as? [String: Any]
+            try expectEqual(delta?["partial_json"] as? String, mended, "Anthropic, streamed with its input at the start")
+        },
+
+        Test(name: "tool repair: a call written as text gives a tool its text, even when that reads as JSON") {
+            let schema: [String: Any] = ["type": "object", "properties": ["path": ["type": "string"], "content": ["type": "string"], "mode": ["type": ["integer", "string"]], "data": ["type": "object"]]]
+            let box = ToolRepair.Toolbox(schemas: ["write": schema])
+            func arguments(_ text: String) throws -> String? {
+                let stream = streamAnswer([chatChunk(["content": text]), chatChunk([:], finish: "stop"), "data: [DONE]\n\n"])
+                return try chatStream(read(run(ToolCallMender(api: .chat, toolbox: box), stream, size: 30)).body).calls.first?.arguments
+            }
+            let file = "{\n  \"name\": \"x\",\n  \"list\": [1, 2,],\n}"
+            let call = try json(Data((arguments("<function=write>\n<parameter=path>\n42\n</parameter>\n<parameter=content>\n\(file)\n</parameter>\n<parameter=mode>\n7\n</parameter>\n<parameter=data>\n{\"a\": [1,]}\n</parameter>\n</function>") ?? "").utf8))
+            try expectEqual(call["content"] as? String, file, "a file's content, trailing commas and all")
+            try expectEqual(call["path"] as? String, "42", "a name made of digits")
+            try expectEqual(call["mode"] as? Int, 7, "a number where the tool takes one")
+            try expect(same(call["data"], ["a": [1]]), "an object where the tool takes one: \(call)")
+            try expectEqual(try arguments(#"<tool_call>{"name": "write", "arguments": {"path": "a.json", "content": {"b": 1, "a": 0.10}}}</tool_call>"#),
+                            #"{"path":"a.json","content":"{\"b\": 1, \"a\": 0.10}"}"#, "the JSON form")
+        },
+
         Test(name: "tool repair: Responses API calls are mended once, wherever they appear") {
             let item: [String: Any] = ["type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read_file", "arguments": #"{"path": "a.txt""#]
             var added = item
@@ -483,7 +533,7 @@ enum ToolRepairTests {
         },
     ]
 
-    static func expectRead(_ text: String) throws -> (object: [String: Any], mended: Bool) {
+    static func expectRead(_ text: String) throws -> (object: JSONFields, mended: Bool) {
         guard let result = ToolRepair.parseObject(text) else { throw TestFailure(description: "couldn’t read \(text)") }
         return result
     }

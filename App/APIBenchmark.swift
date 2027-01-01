@@ -35,7 +35,7 @@ enum APIBenchmark {
     static let decodeUser = "Write a complete, well-commented Python module that implements an LRU cache with TTL expiry, a thread-safe wrapper, and a pytest test suite. Write at least 600 lines. Do not stop early."
     static let agentSystem = "You are Nace, a local coding agent. You help the user with their repository. Be precise. Use tools when you need to read files or run commands."
     static let followUp = "Now name one function defined in that file."
-    static let tools: [[String: Any]] = [
+    static let tools: JSONText = [
         ["type": "function", "function": [
             "name": "read_file",
             "description": "Read a UTF-8 text file from the user's workspace and return its contents.",
@@ -75,7 +75,7 @@ enum APIBenchmark {
         request.timeoutInterval = 1800
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !target.key.isEmpty { request.setValue("Bearer \(target.key)", forHTTPHeaderField: "Authorization") }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = JSONFields(body).data
         let started = Date()
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {

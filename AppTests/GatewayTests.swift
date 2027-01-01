@@ -276,6 +276,10 @@ enum GatewayTests {
             try expect((chat["chat_template_kwargs"] as? [String: Any])?["enable_thinking"] == nil, "the app's own switch is gone")
             let messages = try json(engine.requests[1].body)
             try expectEqual((messages["thinking"] as? [String: Any])?["type"] as? String, "disabled", "messages thinking")
+            // The model reads the tools in the request, so the engine gets them as the agent wrote them.
+            let body = #"{"model":"local","tools":\#(JSONTextTests.tools),"reasoning_effort":"high","stream":false}"#
+            _ = try await send(httpRequest(body: Data(body.utf8)), to: gateway.port)
+            try expectEqual(JSONTextTests.text(engine.requests[2].body), body.replacingOccurrences(of: #""high""#, with: #""none""#), "the rest as it came")
         },
     ]
 }

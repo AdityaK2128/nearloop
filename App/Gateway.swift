@@ -361,12 +361,11 @@ struct HTTPRequest {
         return object["model"] as? String
     }
 
-    /// Names another model in the body, leaving it as it was when it names that one already.
+    /// Names another model in the body, and leaves everything else in it as the app wrote it.
     mutating func rename(to id: String) {
-        guard var object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              object["model"] as? String != id else { return }
-        object["model"] = id
-        if let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) { body = data }
+        guard var request = JSONFields(body), request["model"]?.string != id else { return }
+        request["model"] = JSONText(id)
+        body = request.data
     }
 
     /// Whether a Host header names this Mac's loopback, with any port: localhost or a name under .localhost, or a

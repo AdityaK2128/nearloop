@@ -77,6 +77,10 @@ final class UsageStore: ObservableObject {
     }()
 
     private init() {
+        // What is shown for today, the streak and the year move on at midnight too, with no request to redraw them.
+        NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.objectWillChange.send() }
+        }
         guard let data = try? Data(contentsOf: Self.url) else { return }
         if let saved = try? JSONDecoder().decode([String: DayUsage].self, from: data) {
             days = saved

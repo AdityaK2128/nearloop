@@ -73,24 +73,15 @@ enum ToolRepair {
 
     // MARK: Arguments
 
-    /// Mends one call's arguments, as text, against its tool's schema. The arguments as JSON text, and what was
-    /// mended (empty when they were right); nil when they can't be made into an object, so they stay as written.
-    static func mend(arguments: String, schema: [String: Any]?) -> (text: String, fixes: Set<Fix>)? {
-        guard let (object, mended) = parseObject(arguments) else { return nil }
-        var (result, fixes) = mend(object: object, schema: schema)
-        if mended { fixes.insert(.json) }
-        guard !fixes.isEmpty else { return (arguments, []) }
-        return (serialize(result) ?? arguments, fixes)
-    }
-
-    /// Mends arguments that are already an object (Anthropic's input) against the schema.
-    static func mend(object: [String: Any], schema: [String: Any]?) -> ([String: Any], Set<Fix>) {
+    /// Mends a call's arguments against its tool's schema. What was right stays as the model wrote it, in its order:
+    /// the agent sends the call back with its next request, and the model goes on from how its own calls read.
+    static func mend(object: JSONFields, schema: [String: Any]?) -> (JSONFields, Set<Fix>) {
         var object = object, fixes = Set<Fix>()
         let properties = schema?["properties"] as? [String: Any] ?? [:]
         // {"name": "read_file", "arguments": {"path": …}} for a tool that takes no "arguments": the call itself.
         if !properties.isEmpty, properties["arguments"] == nil, properties["parameters"] == nil {
             for key in ["arguments", "parameters", "input"] {
-                guard let inner = (object[key] as? [String: Any]) ?? (object[key] as? String).flatMap({ parseObject($0)?.object }),
+                guard let value = object[key], let inner = value.fields ?? value.string.flatMap({ parseObject($0)?.object }),
                       Set(object.keys).isSubset(of: [key, "name", "tool", "function", "type"]),
                       !inner.isEmpty, inner.keys.allSatisfy({ properties[$0] != nil }) else { continue }
                 object = inner
@@ -98,48 +89,67 @@ enum ToolRepair {
                 break
             }
         }
-        for (key, value) in object {
-            guard let text = value as? String, let property = properties[key] as? [String: Any] else { continue }
-            let types = Set((property["type"] as? [String]) ?? [(property["type"] as? String)].compactMap { $0 })
-            if types.isEmpty || types.contains("string") { continue }
+        for key in object.keys {
+            let types = allowed(properties[key])
+            guard let text = object[key]?.string, !types.isEmpty, !types.contains("string") else { continue }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if types.contains("object"), let inner = parseObject(trimmed)?.object {
-                object[key] = inner
+                object[key] = inner.json
                 fixes.insert(.nested)
-            } else if types.contains("array"), trimmed.hasPrefix("["),
-                      let list = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)) as? [Any] {
+            } else if types.contains("array"), trimmed.hasPrefix("["), let list = json(trimmed) {
                 object[key] = list
                 fixes.insert(.nested)
             } else if types.contains("integer"), let number = Int(trimmed) {
-                object[key] = number
+                object[key] = JSONText(encoding: number)
                 fixes.insert(.quoted)
             } else if types.contains("number"), let number = Double(trimmed), number.isFinite {
-                object[key] = number
+                // In the model's own digits, unless it wrote them as JSON can't have them (".5").
+                object[key] = json(trimmed) ?? JSONText(encoding: number)
                 fixes.insert(.quoted)
             } else if types.contains("boolean"), ["true", "false"].contains(trimmed.lowercased()) {
-                object[key] = trimmed.lowercased() == "true"
+                object[key] = JSONText(encoding: trimmed.lowercased() == "true")
                 fixes.insert(.quoted)
             }
         }
         return (object, fixes)
     }
 
-    static func serialize(_ object: [String: Any]) -> String? {
-        guard JSONSerialization.isValidJSONObject(object),
-              let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return nil }
-        return String(decoding: data, as: UTF8.self)
+    /// What JSON Schema says an argument may be ("string", "integer", …); empty when it doesn't say.
+    private static func allowed(_ property: Any?) -> Set<String> {
+        let type = (property as? [String: Any])?["type"]
+        return Set(type as? [String] ?? [type as? String].compactMap { $0 })
+    }
+
+    /// The arguments of a call the model wrote as text, where a value that reads as JSON (a package.json's content, a
+    /// name like 42) was taken as that: a tool that takes text there gets the text.
+    static func asText(_ object: JSONFields, schema: [String: Any]?) -> JSONFields {
+        var object = object
+        let properties = schema?["properties"] as? [String: Any] ?? [:]
+        for key in object.keys {
+            let types = allowed(properties[key])
+            guard let value = object[key], types.contains("string"), value.kind != "null", !types.contains(value.kind),
+                  value.kind != "number" || !types.contains("integer") else { continue }
+            object[key] = JSONText(value.text)
+        }
+        return object
     }
 
     // MARK: Text to JSON
 
+    /// Text that is a JSON value, as it is written but for trailing commas. Foundation's reader lets those through, and
+    /// a byte order mark before the value; JavaScript's and Python's don't.
+    static func json(_ text: String) -> JSONText? {
+        guard !text.hasPrefix("\u{FEFF}"),
+              (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed)) != nil else { return nil }
+        return JSONText(written: Data(withoutTrailingCommas(text).utf8))
+    }
+
     /// The JSON object some text holds, mending what it can; `mended` when it wasn't valid JSON as it was.
-    static func parseObject(_ text: String) -> (object: [String: Any], mended: Bool)? {
-        // Foundation's reader lets trailing commas through, which JavaScript's and Python's don't: those are mended.
-        if let object = jsonObject(text) { return (object, withoutTrailingCommas(text) != text) }
+    static func parseObject(_ text: String) -> (object: JSONFields, mended: Bool)? {
+        if let valid = json(text), let object = valid.fields { return (object, valid.text != text) }
         var candidate = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Arguments encoded twice: a JSON string holding the object.
-        if candidate.hasPrefix("\""), let inner = try? JSONSerialization.jsonObject(with: Data(candidate.utf8), options: .fragmentsAllowed) as? String,
-           let object = jsonObject(inner) {
+        if let inner = json(candidate)?.string, let object = json(inner)?.fields {
             return (object, true)
         }
         candidate = withoutFences(candidate)
@@ -147,13 +157,9 @@ enum ToolRepair {
         candidate = String(candidate[start...])
         for step in [balanced, withoutTrailingCommas, withPythonLiterals, withDoubleQuotes] {
             candidate = step(candidate)
-            if let object = jsonObject(candidate) { return (object, true) }
+            if let object = json(candidate)?.fields { return (object, true) }
         }
         return nil
-    }
-
-    private static func jsonObject(_ text: String) -> [String: Any]? {
-        try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
     }
 
     /// The text inside a Markdown code fence, when it is in one.

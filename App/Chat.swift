@@ -1008,7 +1008,7 @@ final class ChatStore: ObservableObject {
         body.merge(ChatThinking.fields(choice, thinks: thinks)) { $1 }
         if tools { body["tools"] = WebSearch.tools }
         // The last round sends no tools: its request has no tool traffic left in it (see answerMessages).
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = JSONFields(body).data
 
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {

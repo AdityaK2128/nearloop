@@ -58,8 +58,9 @@ final class ToolCallMender {
 
     private struct Mended {
         var name: String
+        /// Its arguments as JSON, or as they came when they can't be read.
         var text: String
-        var object: [String: Any]?
+        var readable: Bool
         var changed: Bool
     }
 
@@ -68,8 +69,9 @@ final class ToolCallMender {
     private var memo: [String: Mended] = [:]
 
     /// Mends one call's name and arguments. `arguments` is as the model sent it: text (where the API has a string of
-    /// JSON, or Anthropic's streamed pieces put together), an object (Anthropic's input), or nothing. `wantsText` says
-    /// which form the API has; `emptyIsFine` that no text at all means no arguments, as in Anthropic's stream.
+    /// JSON, or Anthropic's streamed pieces put together), an object (Anthropic's input: `JSONFields`, which keep the
+    /// model's order), or nothing. `wantsText` says which form the API has; `emptyIsFine` that no text at all means no
+    /// arguments, as in Anthropic's stream.
     private func mend(key: String? = nil, name: String, arguments: Any?, wantsText: Bool, emptyIsFine: Bool = false,
                       written: Bool = false) -> Mended {
         if let key, let done = memo[key] { return done }
@@ -81,22 +83,25 @@ final class ToolCallMender {
         if tool == nil { failed = true }
         let schema = toolbox.schemas[tool ?? name]
 
-        var object: [String: Any]?
+        var object: JSONFields?
         switch arguments {
         case let text as String:
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                object = [:]
+                object = JSONFields()
                 if !emptyIsFine { fixes.insert(wantsText ? .json : .shape) }
             } else if let (parsed, wasBroken) = ToolRepair.parseObject(text) {
                 object = parsed
                 if wasBroken { fixes.insert(.json) }
                 if !wantsText { fixes.insert(.shape) }
             }
-        case let given as [String: Any]:
+        case let given as JSONFields:
             object = given
             if wantsText { fixes.insert(.shape) }
+        case let given as [String: Any]:
+            object = JSONFields(given)
+            if wantsText { fixes.insert(.shape) }
         case nil, is NSNull:
-            object = [:]
+            object = JSONFields()
             fixes.insert(.shape)
         default:
             break
@@ -105,15 +110,15 @@ final class ToolCallMender {
         if written { fixes.remove(.shape) }
         var result: Mended
         if var object {
+            if written { object = ToolRepair.asText(object, schema: schema) }
             let (mended, more) = ToolRepair.mend(object: object, schema: schema)
             object = mended
             fixes.formUnion(more)
-            let original = arguments as? String
-            let text = fixes.isEmpty ? (original ?? ToolRepair.serialize(object) ?? "{}") : (ToolRepair.serialize(object) ?? original ?? "{}")
-            result = Mended(name: tool ?? name, text: text, object: object, changed: !fixes.isEmpty)
+            let text = fixes.isEmpty ? (arguments as? String ?? object.text) : object.text
+            result = Mended(name: tool ?? name, text: text, readable: true, changed: !fixes.isEmpty)
         } else {
             failed = true
-            result = Mended(name: tool ?? name, text: arguments as? String ?? "", object: nil, changed: tool != nil && tool != name)
+            result = Mended(name: tool ?? name, text: arguments as? String ?? "", readable: false, changed: tool != nil && tool != name)
         }
         report.calls += 1
         if failed { report.failed += 1 }
@@ -367,7 +372,7 @@ final class ToolCallMender {
         let payload = data.joined(separator: "\n")
         if payload == "[DONE]" { return encode(endOfStreamEvents(), named: false) + unchanged }
         guard let object = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
-              let events = handle(object) else { return unchanged }
+              let events = handle(object, written: payload) else { return unchanged }
         return encode(events, named: name != nil)
     }
 
@@ -383,11 +388,11 @@ final class ToolCallMender {
         return out
     }
 
-    /// The events one event becomes; nil when it goes unchanged.
-    private func handle(_ event: [String: Any]) -> [[String: Any]]? {
+    /// The events one event becomes; nil when it goes unchanged. `written` is the event's own text.
+    private func handle(_ event: [String: Any], written: String) -> [[String: Any]]? {
         switch api {
         case .chat: return chatEvent(event)
-        case .messages: return messagesEvent(event)
+        case .messages: return messagesEvent(event, written: written)
         case .responses: return responsesEvent(event)
         }
     }
@@ -414,7 +419,7 @@ final class ToolCallMender {
         var id: String?
         var name = ""
         var arguments = ""
-        var object: [String: Any]?
+        var object: JSONFields?
         var written = false
     }
 
@@ -495,7 +500,7 @@ final class ToolCallMender {
             let function = piece["function"] as? [String: Any] ?? [:]
             if let name = function["name"] as? String { call.name += name }
             if let text = function["arguments"] as? String { call.arguments += text }
-            if let object = function["arguments"] as? [String: Any] { call.object = object }
+            if let object = function["arguments"] as? [String: Any] { call.object = JSONFields(object) }
             calls[index] = call
         }
         heldCalls[choice] = calls
@@ -505,7 +510,7 @@ final class ToolCallMender {
         var calls = heldCalls[choice] ?? [:]
         let index = (calls.keys.max() ?? -1) + 1
         var held = HeldCall(name: call.name, written: true)
-        if let text = call.arguments as? String { held.arguments = text } else { held.object = call.arguments as? [String: Any] ?? [:] }
+        if let text = call.arguments as? String { held.arguments = text } else { held.object = call.arguments as? JSONFields ?? JSONFields() }
         calls[index] = held
         heldCalls[choice] = calls
     }
@@ -540,14 +545,14 @@ final class ToolCallMender {
     /// Tool-use blocks being held, by block index: the tool's name and the input's pieces.
     private var blocks: [Int: (name: String, json: String)] = [:]
 
-    private func messagesEvent(_ event: [String: Any]) -> [[String: Any]]? {
+    private func messagesEvent(_ event: [String: Any], written: String) -> [[String: Any]]? {
         let index = event["index"] as? Int ?? -1
         switch event["type"] as? String {
         case "content_block_start":
             guard var block = event["content_block"] as? [String: Any], block["type"] as? String == "tool_use",
                   let name = block["name"] as? String else { return nil }
             var json = ""
-            if let input = block["input"] as? [String: Any], !input.isEmpty { json = ToolRepair.serialize(input) ?? "" }
+            if let input = JSONFields(Data(written.utf8))?["content_block"]?.fields?["input"]?.fields, !input.isEmpty { json = input.text }
             blocks[index] = (name, json)
             let tool = toolbox.name(for: name) ?? name
             guard tool != name || !json.isEmpty else { return nil }
@@ -694,17 +699,7 @@ final class ToolCallMender {
             }
             object["choices"] = choices
         case .messages:
-            guard var content = object["content"] as? [[String: Any]] else { return nil }
-            for (index, var block) in content.enumerated() {
-                guard block["type"] as? String == "tool_use", let name = block["name"] as? String else { continue }
-                let result = mend(name: name, arguments: block["input"], wantsText: false)
-                guard result.changed || result.name != name, let input = result.object else { continue }
-                block["name"] = result.name
-                block["input"] = input
-                content[index] = block
-                changed = true
-            }
-            object["content"] = content
+            return mendMessage(body)
         case .responses:
             guard let mended = responsesOutput(object) else { return nil }
             object = mended
@@ -712,6 +707,27 @@ final class ToolCallMender {
         }
         guard changed else { return nil }
         return try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
+    }
+
+    /// Anthropic's whole answer, changed in its own text: a call's input is an object in it, which the agent keeps in
+    /// the order it comes in.
+    private func mendMessage(_ body: Data) -> Data? {
+        guard var message = JSONFields(body), var content = message["content"]?.items else { return nil }
+        var changed = false
+        for (index, item) in content.enumerated() {
+            guard var block = item.fields, block["type"]?.string == "tool_use", let name = block["name"]?.string else { continue }
+            let input = block["input"]
+            let arguments: Any? = if let fields = input?.fields { fields } else { input?.value }
+            let result = mend(name: name, arguments: arguments, wantsText: false)
+            guard result.changed || result.name != name, result.readable else { continue }
+            block["name"] = JSONText(result.name)
+            block["input"] = JSONText(written: Data(result.text.utf8))
+            content[index] = block.json
+            changed = true
+        }
+        guard changed else { return nil }
+        message["content"] = JSONText(content)
+        return message.data
     }
 }
 
@@ -725,7 +741,7 @@ final class ToolCallMender {
 struct WrittenCalls {
     struct Call {
         var name: String
-        /// An object, or text to be read as one.
+        /// An object (`JSONFields`, in the order the model wrote it), or text to be read as one.
         var arguments: Any
     }
 
@@ -824,9 +840,10 @@ struct WrittenCalls {
         if let call = named(inner) { return [call] }
         if let call = nameAndParameters(inner) { return [call] }
         if let (object, _) = ToolRepair.parseObject(inner),
-           let name = (object["name"] ?? object["function"] ?? object["tool"]) as? String, !name.isEmpty {
-            let arguments = object["arguments"] ?? object["parameters"] ?? object["input"] ?? [String: Any]()
-            return [Call(name: name, arguments: arguments is NSNull ? [String: Any]() : arguments)]
+           let name = (object["name"] ?? object["function"] ?? object["tool"])?.string, !name.isEmpty {
+            let arguments = object["arguments"] ?? object["parameters"] ?? object["input"]
+            if let text = arguments?.string { return [Call(name: name, arguments: text)] }
+            return [Call(name: name, arguments: arguments?.fields ?? JSONFields())]
         }
         if let call = nameThenJSON(inner) { return [call] }
         if let call = toolTag(inner) { return [call] }
@@ -839,7 +856,7 @@ struct WrittenCalls {
         guard let open = text.range(of: "<function="), let end = text[open.upperBound...].firstIndex(of: ">") else { return nil }
         let name = text[open.upperBound..<end].trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return nil }
-        var arguments: [String: Any] = [:]
+        var arguments = JSONFields()
         var rest = text[text.index(after: end)...]
         while let start = rest.range(of: "<parameter=") {
             guard let close = rest[start.upperBound...].firstIndex(of: ">") else { break }
@@ -852,13 +869,13 @@ struct WrittenCalls {
         return Call(name: name, arguments: arguments)
     }
 
-    /// A value as written: JSON when it reads as JSON other than a string (a number, a list), else the text.
-    static func value(_ text: String) -> Any {
+    /// A value as written: JSON when it is JSON other than a string (a number, a list), else the text.
+    static func value(_ text: String) -> JSONText {
         var text = text
         if text.hasPrefix("\n") { text.removeFirst() }
         if text.hasSuffix("\n") { text.removeLast() }
-        if let json = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed), !(json is String) { return json }
-        return text
+        if let json = ToolRepair.json(text), json.string == nil, json.text == text { return json }
+        return JSONText(text)
     }
 
     private static func matches(_ pattern: String, in text: String) -> [[String]] {
@@ -871,8 +888,8 @@ struct WrittenCalls {
 
     /// The arguments inside a call: "<parameter=key>v</parameter>", "<parameter name="key">v</parameter>", or, when
     /// there are none of those, "<key>v</key>" for each.
-    static func parameters(_ text: String) -> [String: Any] {
-        var arguments: [String: Any] = [:]
+    static func parameters(_ text: String) -> JSONFields {
+        var arguments = JSONFields()
         for m in matches(#"<parameter\s*=\s*["']?([^"'>\s]+)["']?\s*>(.*?)</parameter>"#, in: text) { arguments[m[1]] = value(m[2]) }
         for m in matches(#"<parameter\s+name\s*=\s*["']([^"']+)["']\s*>(.*?)</parameter>"#, in: text) { arguments[m[1]] = value(m[2]) }
         if arguments.isEmpty {
@@ -898,7 +915,7 @@ struct WrittenCalls {
     static func nameAndParameters(_ text: String) -> Call? {
         guard let m = matches(#"^<(?:function_name|name|tool_name)>\s*([^<]+?)\s*</(?:function_name|name|tool_name)>(.*)$"#, in: text).first else { return nil }
         let body = matches(#"<(parameters|arguments|input)>(.*?)</\1>"#, in: m[2]).first?[2] ?? ""
-        let arguments: Any = ToolRepair.parseObject(body)?.0 ?? (body.isEmpty ? [String: Any]() : body)
+        let arguments: Any = ToolRepair.parseObject(body)?.0 ?? (body.isEmpty ? JSONFields() : body)
         return Call(name: m[1], arguments: arguments)
     }
 

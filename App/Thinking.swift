@@ -60,40 +60,39 @@ extension HTTPRequest {
     static let thinkingPaths: Set<String> = ["/v1/chat/completions", "/v1/responses", "/v1/messages", "/api/chat", "/api/generate"]
 
     /// Sets the request's thinking to `level` in the fields its API has for it, replacing what the app sent, as
-    /// Kapitsa and Splash both read them.
+    /// Kapitsa and Splash both read them. Everything else stays as the app wrote it: the model reads the tools in it.
     mutating func setThinking(_ level: String, path: String) {
-        guard Self.thinkingPaths.contains(path), body.first == UInt8(ascii: "{"),
-              var object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return }
+        guard Self.thinkingPaths.contains(path), var request = JSONFields(body) else { return }
         let off = level == Thinking.off
         switch path {
         case "/v1/chat/completions":
             // reasoning_effort alone decides: a template switch the app sent would outrank it.
-            object["reasoning_effort"] = level
-            object.removeValue(forKey: "enable_thinking")
-            if var kwargs = object["chat_template_kwargs"] as? [String: Any] {
-                kwargs.removeValue(forKey: "enable_thinking")
-                kwargs.removeValue(forKey: "reasoning_effort")
-                object["chat_template_kwargs"] = kwargs
+            request["reasoning_effort"] = JSONText(level)
+            request["enable_thinking"] = nil
+            if var kwargs = request["chat_template_kwargs"]?.fields {
+                kwargs["enable_thinking"] = nil
+                kwargs["reasoning_effort"] = nil
+                request["chat_template_kwargs"] = kwargs.json
             }
         case "/v1/responses":
-            var reasoning = object["reasoning"] as? [String: Any] ?? [:]
-            reasoning["effort"] = level
-            object["reasoning"] = reasoning
+            var reasoning = request["reasoning"]?.fields ?? JSONFields()
+            reasoning["effort"] = JSONText(level)
+            request["reasoning"] = reasoning.json
         case "/v1/messages":
             if off {
-                object["thinking"] = ["type": "disabled"]
+                request["thinking"] = ["type": "disabled"]
             } else {
                 // An app's own budget stays; thinking it left off comes on, adaptive, which needs no budget.
-                let type = (object["thinking"] as? [String: Any])?["type"] as? String
-                if type != "enabled" && type != "adaptive" { object["thinking"] = ["type": "adaptive"] }
-                var config = object["output_config"] as? [String: Any] ?? [:]
+                let type = request["thinking"]?.fields?["type"]?.string
+                if type != "enabled" && type != "adaptive" { request["thinking"] = ["type": "adaptive"] }
+                var config = request["output_config"]?.fields ?? JSONFields()
                 // Messages' efforts start at low.
-                config["effort"] = level == "minimal" ? "low" : level
-                object["output_config"] = config
+                config["effort"] = level == "minimal" ? "low" : JSONText(level)
+                request["output_config"] = config.json
             }
         default:  // Ollama: think is on, off, or a level its templates read
-            object["think"] = off ? false as Any : (["low", "medium"].contains(level) ? level as Any : true as Any)
+            request["think"] = off ? false : (["low", "medium"].contains(level) ? JSONText(level) : true)
         }
-        if let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) { body = data }
+        body = request.data
     }
 }

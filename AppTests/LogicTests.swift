@@ -1,3 +1,4 @@
+import Combine
 import CryptoKit
 import Foundation
 
@@ -243,6 +244,14 @@ enum LogicTests {
             try expectEqual(ChatStore.withoutWrittenToolCalls("Let me look <tool_call>{\"name\":"), "Let me look", "cut off")
             try expectEqual(ChatStore.withoutWrittenToolCalls("A <function=search>q</function> B"), "A  B", "function form")
             try expectEqual(ChatStore.withoutWrittenToolCalls("plain answer"), "plain answer", "nothing to take out")
+        },
+
+        Test(name: "usage: what is shown for today is redrawn when a new day begins") {
+            var redrawn = false
+            let watching = UsageStore.shared.objectWillChange.sink { redrawn = true }
+            defer { watching.cancel() }
+            NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+            try await waitFor("the redraw", seconds: 5) { redrawn }
         },
 
         Test(name: "updater: versions compare by number") {

@@ -63,7 +63,7 @@ enum WebSearch {
 
     // MARK: Tools as the model sees them
 
-    static let tools: [[String: Any]] = [
+    static let tools: JSONText = [
         ["type": "function", "function": [
             "name": "web_search",
             "description": "Search the web. Returns the top results with title, URL and a snippet. Use it for anything recent, specific or uncertain.",
@@ -82,24 +82,28 @@ enum WebSearch {
     ]
 
     static func payload(_ failure: Failure) -> String {
-        json(["ok": false, "error": ["code": failure.code, "message": failure.message, "user_action_required": failure.needsUser]])
+        json(["ok": false, "error": ["code": JSONText(failure.code), "message": JSONText(failure.message),
+                                     "user_action_required": JSONText(encoding: failure.needsUser)]])
     }
 
     static func payload(_ results: [Result]) -> String {
-        json(["ok": true, "provider": provider.title, "results": results.map { ["title": $0.title, "url": $0.url, "snippet": $0.snippet] }])
+        json(["ok": true, "provider": JSONText(provider.title), "results": JSONText(results.map {
+            ["title": JSONText($0.title), "url": JSONText($0.url), "snippet": JSONText($0.snippet)]
+        })])
     }
 
     static func payload(_ images: [ImageResult]) -> String {
-        json(["ok": true, "provider": provider.title, "images": images.map { ["title": $0.title, "image_url": $0.image, "page_url": $0.page] }])
+        json(["ok": true, "provider": JSONText(provider.title), "images": JSONText(images.map {
+            ["title": JSONText($0.title), "image_url": JSONText($0.image), "page_url": JSONText($0.page)]
+        })])
     }
 
     static func payload(_ page: Page) -> String {
-        json(["ok": true, "url": page.url, "content": page.text, "truncated": page.truncated])
+        json(["ok": true, "url": JSONText(page.url), "content": JSONText(page.text), "truncated": JSONText(encoding: page.truncated)])
     }
 
-    private static func json(_ object: Any) -> String {
-        (try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-    }
+    /// What the model reads, its fields in the order they are written here.
+    private static func json(_ object: JSONText) -> String { object.text }
 
     // MARK: Search
 
